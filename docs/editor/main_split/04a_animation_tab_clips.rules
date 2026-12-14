@@ -1,0 +1,58 @@
+# Move 4, part 1 of the editor/main.cpp split (docs/engine/modularization_plan.md Part B): section 33's second half, the
+# Animation window (DrawAnimationEditor), the imported-model clips (ModelAnimator: edit-mode play and scrub, "Preview in
+# Scene view", "Add animations from file...") and the Object Animator timeline -> editor/AnimationTab.hpp/.cpp.
+# Part 2 (the live preview, the shared timeline widgets and the Character clip editor) follows in the next commit.
+# Check it with (the parent of the move 4a commit):
+#   python3 scripts/check_pure_move.py --base <move 4a commit>~1 --head <move 4a commit> --source editor/main.cpp \
+#       --dest editor/AnimationTab.hpp --dest editor/AnimationTab.cpp --dest editor/MainShared.hpp \
+#       --rules docs/editor/main_split/04a_animation_tab_clips.rules
+
+# Names main.cpp uses: `static` dropped (external linkage), declared in AnimationTab.hpp.
+change: static ModelAnimator* g_maScenePrev = nullptr; ==> ModelAnimator* g_maScenePrev = nullptr;
+change: static void StopModelScenePreview(EditorState& ed) { ==> void StopModelScenePreview(EditorState& ed) {
+change: static void DrawAnimationEditor(EditorState& ed) { ==> void DrawAnimationEditor(EditorState& ed) {
+# main.cpp's forward declaration of StopModelScenePreview becomes the declaration in AnimationTab.hpp.
+change: static void StopModelScenePreview(EditorState& ed); ==> void StopModelScenePreview(okay::editor::EditorState& ed);
+add: ^extern okay::ModelAnimator\* g_maScenePrev;$
+add: ^void DrawAnimationEditor\(okay::editor::EditorState& ed\);$
+add: ^namespace okay \{ class ModelAnimator; \}$
+
+# What the moved code still uses from main.cpp (the first half of the Animation tab, moved in part 2, and the model
+# file picker): `static` dropped there, declared in MainShared.hpp.
+drop: ^static void StopAnimPreview\(\);$
+add: ^void StopAnimPreview\(\);$
+drop: ^static void StopLivePreview\(EditorState& ed\);$
+add: ^void StopLivePreview\(EditorState& ed\);$
+drop: ^static Character\* g_animPreview = nullptr;$
+add: ^Character\* g_animPreview = nullptr;$
+drop: ^static void StopAnimPreview\(\) \{$
+add: ^void StopAnimPreview\(\) \{$
+drop: ^static void StopLivePreview\(EditorState& ed\) \{$
+add: ^void StopLivePreview\(EditorState& ed\) \{$
+drop: ^static Character\* g_livePrevCh   = nullptr;$
+add: ^Character\* g_livePrevCh   = nullptr;$
+drop: ^static void DrawAnimPreview\(EditorState& ed, GameObject\* go,$
+add: ^void DrawAnimPreview\(EditorState& ed, GameObject\* go,$
+drop: ^static std::vector<AnimSceneLine> g_animSceneLines;$
+add: ^std::vector<AnimSceneLine> g_animSceneLines;$
+drop: ^static void ApplyClipToTransform\(const AnimationClip& clip, Transform\* tr, float time, bool loop\) \{$
+add: ^void ApplyClipToTransform\(const AnimationClip& clip, Transform\* tr, float time, bool loop\) \{$
+drop: ^static void OpenModelFileDialog\(const char\* title, bool multi, okay::filedialog::Callback cb\) \{$
+add: ^void OpenModelFileDialog\(const char\* title, bool multi, okay::filedialog::Callback cb\) \{$
+# The default argument moves to the declaration in MainShared.hpp (C++ allows it in one place only).
+drop: ^static void DrawCharacterAnim\(EditorState& ed, GameObject\* go, Character\* ch, int focusBone = -1\) \{$
+add: ^void DrawCharacterAnim\(EditorState& ed, GameObject\* go, Character\* ch, int focusBone\) \{$
+# main.cpp's forward declaration of DrawAnimPreview (with its default arguments) and the onion-skin line type move to
+# MainShared.hpp, with the engine names spelt out (MainShared.hpp has no `using namespace`).
+change: static void DrawAnimPreview(EditorState& ed, GameObject* go, ==> void DrawAnimPreview(okay::editor::EditorState& ed, okay::GameObject* go,
+change: struct AnimSceneLine { Vec3 a, b; ImU32 col; float th; }; ==> struct AnimSceneLine { okay::Vec3 a, b; ImU32 col; float th; };
+add: ^extern bool g_showAnimation;$
+add: ^extern okay::Character\* g_animPreview;$
+add: ^extern okay::Character\* g_livePrevCh;$
+add: ^void StopAnimPreview\(\);$
+add: ^void StopLivePreview\(okay::editor::EditorState& ed\);$
+add: ^void DrawCharacterAnim\(okay::editor::EditorState& ed, okay::GameObject\* go, okay::Character\* ch, int focusBone = -1\);$
+add: ^void ApplyClipToTransform\(const okay::AnimationClip& clip, okay::Transform\* tr, float time, bool loop\);$
+add: ^extern std::vector<AnimSceneLine> g_animSceneLines;$
+add: ^void OpenModelFileDialog\(const char\* title, bool multi, okay::filedialog::Callback cb\);$
+add: ^namespace okay \{ class Character; class AnimationClip; class Transform; \}$

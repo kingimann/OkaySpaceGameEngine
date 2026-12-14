@@ -1,0 +1,1 @@
+bad/atomic_order_store_const.okay:8:16: error OS2086: an Atomic store cannot take Order.Acquire (a store only releases): use Order.Release, Order.SeqCst or Order.Relaxed

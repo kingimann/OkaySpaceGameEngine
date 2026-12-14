@@ -3,6 +3,7 @@
 #include "okay/Math/Mat4.hpp"
 #include "okay/Render/Mesh.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -35,6 +36,17 @@ public:
     void Triangle(int i, Vec3& a, Vec3& b, Vec3& c) const {
         a = m_tri[3 * i]; b = m_tri[3 * i + 1]; c = m_tri[3 * i + 2];
     }
+
+    /// Node i of the tree (0 is the root): its local bounds; a leaf (count > 0) holds triangles [first, first + count),
+    /// an inner node (count 0) has its children at first and first + 1. For code that lays the tree out again, such as
+    /// OkayRenderer's ray tracing (okay/Render/OkayRenderer/RayTracing.hpp), which flattens it for the GPU.
+    void NodeAt(int i, Vec3& mn, Vec3& mx, int& first, int& count) const {
+        const Node& n = m_nodes[(std::size_t)i];
+        mn = n.mn; mx = n.mx; first = n.first; count = n.count;
+    }
+
+    /// Triangle i's place in the Mesh it was built from (its first index at mesh.triangles[3 * SourceTriangle(i)]).
+    int SourceTriangle(int i) const { return m_src[(std::size_t)i]; }
 
     /// Nearest ray hit in LOCAL space. `d` need not be unit length; the returned t is
     /// in units of d. Triangles are two-sided. Returns the hit triangle in `tri`.
@@ -89,6 +101,10 @@ public:
         return best;
     }
 
+    /// The triangle nearest to the point p (Nearest with point-to-box and point-to-triangle distances): its distance,
+    /// or `limit` with `bestTri` -1 when none is within `limit`. Defined after trimesh::ClosestPointOnTriangle below.
+    float NearestToPoint(const Vec3& p, float limit, int& bestTri) const;
+
     /// +1 when the triangles are a closed surface wound outward (every edge shared by exactly two triangles, one in
     /// each direction), -1 when wound inward, 0 when the mesh is open or not a clean surface: only a closed mesh has
     /// an inside. Worked out once (the first time it is asked) and kept until the next Build.
@@ -102,16 +118,40 @@ private:
         int count = 0;    // > 0 for a leaf
     };
     std::vector<Vec3> m_tri;       // 3 corners per triangle, in BVH leaf order
+    std::vector<int> m_src;        // per triangle (leaf order): its triangle in the source mesh
     std::vector<Node> m_nodes;
     Vec3 m_bmin, m_bmax;
     int  m_dropped = 0;
     int BuildRange(std::vector<int>& idx, std::vector<Vec3>& cen, int lo, int hi, int depth);
 };
 
-/// Geometry helpers shared by the collider code.
+/// Geometry helpers shared by the collider code (and OkayRenderer's ray tracing, which walks the same rays on the CPU).
 namespace trimesh {
+/// Slab test of a ray (o, d) against the box [mn, mx] (Kay and Kajiya's slabs): the entry t (>= 0) when it hits within
+/// maxT. `d` need not be unit length; a zero component is a ray parallel to that pair of planes.
+bool RayBox(const Vec3& o, const Vec3& d, const Vec3& mn, const Vec3& mx, float maxT, float& tEnter);
+/// Moller and Trumbore's ray-triangle test (1997), two-sided: t in units of d (d need not be unit length).
+bool RayTri(const Vec3& o, const Vec3& d, const Vec3& a, const Vec3& b, const Vec3& c, float& t);
+
 /// Closest point on triangle (a,b,c) to p (Ericson, Real-Time Collision Detection).
 Vec3 ClosestPointOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& c);
+} // namespace trimesh
+
+inline float TriMesh::NearestToPoint(const Vec3& p, float limit, int& bestTri) const {
+    return Nearest(limit,
+        [&](const Vec3& mn, const Vec3& mx) {
+            const float dx = std::max(std::max(mn.x - p.x, 0.0f), p.x - mx.x), dy = std::max(std::max(mn.y - p.y, 0.0f), p.y - mx.y),
+                        dz = std::max(std::max(mn.z - p.z, 0.0f), p.z - mx.z);
+            return std::sqrt(dx * dx + dy * dy + dz * dz);
+        },
+        [&](int i) {
+            Vec3 a, b, c;
+            Triangle(i, a, b, c);
+            return (trimesh::ClosestPointOnTriangle(p, a, b, c) - p).Magnitude();
+        }, bestTri);
+}
+
+namespace trimesh {
 
 /// Result of a shape-vs-mesh contact: `normal` points from the mesh surface toward
 /// the shape, `penetration` is how far to push the shape along it to separate.

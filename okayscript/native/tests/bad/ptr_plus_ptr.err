@@ -1,0 +1,1 @@
+bad/ptr_plus_ptr.okay:10:17: error OS2012: two pointers cannot be added (`q - p` is how far apart they are)

@@ -1,0 +1,22 @@
+enum DivError { ByZero, Odd }
+function Div(long a, long b) -> long throws DivError {
+    if (b == 0) { throw DivError.ByZero }
+    return a / b
+}
+function Half(long a) -> long throws DivError {
+    return try Div(a, 2)
+}
+long h = Half(10) catch 0
+print(h)
+long z = Div(1, 0) catch -7
+print(z)
+print(1 + (Div(4, 0) catch 2) * 10)
+DivError why = DivError.Odd
+try {
+    long q = try Div(3, 0)
+    print(q)
+} catch (DivError e) {
+    why = e
+}
+print(why)
+print(why == DivError.ByZero)

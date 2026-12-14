@@ -1,0 +1,1 @@
+unsigned char a = 200; unsigned char b = 55; print(a + b); short s = -32768; print(s)

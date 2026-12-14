@@ -1,0 +1,1 @@
+bad/search_by_order_one_argument.okay:6:39: error OS2002: expected a function of 2 parameters, found a lambda with 1 parameter

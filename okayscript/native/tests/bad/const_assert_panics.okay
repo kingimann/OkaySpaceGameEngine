@@ -1,0 +1,10 @@
+module bad
+
+function Half(int n) -> int {
+    return 10 / n
+}
+
+const assert(Half(0) == 5, "half")
+
+function main() {
+}

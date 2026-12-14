@@ -1,0 +1,7 @@
+// The items of a List<unsigned char> field are unsigned chars on both sides, so 250 + 10 overflows (design note 131).
+class Bag {
+    public List<unsigned char> items
+}
+var b = Bag { items = [250] }
+print(b.items[0])
+print(b.items[0] + 10)

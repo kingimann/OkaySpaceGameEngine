@@ -1,0 +1,9 @@
+// The items of a read-only slice field (`const T[]`, design note 212) cannot be changed.
+const double[2] kTable = [1.0, 2.0]
+
+struct Window {
+    public const double[] items
+}
+
+var w = Window { items = kTable }
+w.items[0] = 5.0

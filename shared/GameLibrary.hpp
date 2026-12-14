@@ -52,7 +52,7 @@ private:
 };
 
 /// The play history kept in launcher.cfg.
-struct PlayStat { int count = 0; long last = 0; };
+struct PlayStat { int count = 0; std::int64_t last = 0; };
 struct History {
     std::vector<std::string> favorites;            ///< fav=<path>
     std::vector<std::string> recent;               ///< recent=<path>, most recent first
@@ -69,7 +69,7 @@ std::size_t RecentRank(const History& h, const std::string& path);   ///< 0 = mo
 
 /// A play of `path` at `now` (unix seconds): first in the recently played list (at most 16 kept), its count one more and its
 /// last time `now`. Both programs record a play with this (the launcher's RecordPlayed, OkayConsole through RecordPlayInFile).
-void RecordPlay(History& h, const std::string& path, long now);
+void RecordPlay(History& h, const std::string& path, std::int64_t now);
 /// Fold the play history another program wrote (`disk`, read from launcher.cfg) into `mine`: per game the higher count and the
 /// later time, and the recently played list in order of the last play. Favourites and library folders are left as `mine`
 /// has them (they change only in the launcher). True when `mine` changed.
@@ -78,13 +78,13 @@ bool MergeHistory(History& mine, const History& disk);
 /// (shared/FileLock.hpp, which the launcher's SavePrefs takes too) read it, RecordPlay, write the history's recent= and stat=
 /// lines back with every other line as it was (a temporary file, then renamed). The launcher
 /// folds it in with MergeHistory before it next writes the file. False when the file could not be written.
-bool RecordPlayInFile(const fs::path& launcherCfg, const std::string& path, long now);
+bool RecordPlayInFile(const fs::path& launcherCfg, const std::string& path, std::int64_t now);
 
 /// The key a game's playtime is kept under ("game:<title>", the launcher's SpawnTracked key).
 std::string PlaytimeKeyFor(const std::string& gamePath);
 /// Add `secs` to a playtime entry in playtime.txt and write it back, most played first: read, add, write, so the launcher and
 /// OkayConsole never overwrite each other's time. `out` (optional) gets every entry after the change.
-bool CreditPlaytime(const fs::path& file, const std::string& key, const std::string& title, long secs, long now,
+bool CreditPlaytime(const fs::path& file, const std::string& key, const std::string& title, std::int64_t secs, std::int64_t now,
                     std::vector<okay::PlaytimeEntry>* out = nullptr);
 /// Write every entry (key|title|seconds|last per line; under the file's lock, a temporary file, then renamed).
 bool WritePlaytime(const fs::path& file, const std::vector<okay::PlaytimeEntry>& entries);
@@ -93,7 +93,7 @@ bool WritePlaytime(const fs::path& file, const std::vector<okay::PlaytimeEntry>&
 std::vector<okay::PlaytimeEntry> ReadPlaytime(const fs::path& file);
 std::vector<okay::PlaytimeEntry> PlaytimeFromText(const std::string& text);
 std::string PlaytimeText(const std::vector<okay::PlaytimeEntry>& entries);
-std::map<std::string, long> ReadPlaytimeSeconds(const fs::path& file);
+std::map<std::string, std::int64_t> ReadPlaytimeSeconds(const fs::path& file);
 std::string PlaytimeLabel(std::string s);   ///< safe for the '|' file and the server (at most 120 bytes)
 
 // ---- Starting a game: the same checks in the launcher and OkayConsole --------------------------------------------------
@@ -117,7 +117,7 @@ LaunchCheck CheckGameLaunch(const std::string& scene, bool exported, int antiChe
 /// `installed(path)` says whether a game came from the community folder; `inCollection(path)` filters (null = all in).
 std::vector<okay::launcherlayout::PlayGame> CollectLibrary(const std::vector<fs::path>& scenes, const std::vector<fs::path>& webGames,
                                                             ExportCache& exports, std::uint32_t nowMs, const History& history,
-                                                            const std::map<std::string, long>& playtimeSeconds,
+                                                            const std::map<std::string, std::int64_t>& playtimeSeconds,
                                                             const std::function<bool(const std::string&)>& installed,
                                                             const std::function<bool(const std::string&)>& inCollection = {});
 

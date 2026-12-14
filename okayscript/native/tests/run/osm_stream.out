@@ -1,0 +1,7 @@
+program osm_stream
+from the file: 0 differences, 179 blocks
+the largest block is more than one stored block (65535 bytes): true
+zlib: 0 differences, 2 blocks, true
+osm: block at byte 0: the decompressed data is wrong: the Decompressor refused the zlib data
+osm: block at byte 0: the decompressed data is wrong: 41 bytes, raw_size says 42
+osm: block at byte 0: zlib blobs need okay.compress (not yet in the library): give the reader a Decompressor

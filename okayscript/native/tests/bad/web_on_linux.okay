@@ -1,0 +1,4 @@
+// okay.web is the page of a wasm32 program: importing it for another target is refused (OS2265).
+import okay.web as web
+
+web.Log("never")

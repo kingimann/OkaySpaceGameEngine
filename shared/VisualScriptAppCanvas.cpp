@@ -15,6 +15,7 @@
 // Written from general node-graph editor behaviour and the OkayUI drawing interface; no code, names, icons or look from any other
 // editor (rule 19a).
 #include "VisualScriptAppImpl.hpp"
+#include "EditorLayoutMath.hpp"   // Frame All's rules, shared with the node canvases (UI round 16)
 
 #include <algorithm>
 #include <cctype>
@@ -32,12 +33,12 @@ UI::Color32 Lift(unsigned c, float t) {   // a colour moved towards white by t
     const int r = (int)(c & 0xff), g = (int)((c >> 8) & 0xff), b = (int)((c >> 16) & 0xff);
     return Rgb(r + (int)((255 - r) * t), g + (int)((255 - g) * t), b + (int)((255 - b) * t));
 }
-// `t`'s width drawn at `size` pixels: the UI font's own measure scaled (Font::CalcTextSizeA is a fixed-width estimate, too wide for
-// the proportional UI font, which made blocks wider than their text)
-float TextW(float size, const char* t) { const float base = UI::GetFontSize(); return base > 0.0f ? UI::CalcTextWidth(t) * size / base : 0.0f; }
 }  // namespace
 
-float VisualScriptApp::Impl::scale() const { return kLayout * vsed::State().zoom; }
+// The graph is drawn at kLayout x the person's zoom x the host's UI scale (UI round 12, audit item 47): at 150% the text is half again as
+// big, so the blocks are too, and a block's header, rows and plugs keep their room around the text. The zoom shown (and saved) is the
+// person's own; the stored sizes (ide.sizes) are the same at every UI scale.
+float VisualScriptApp::Impl::scale() const { return kLayout * vsed::State().zoom * uiScale; }
 UI::Vec2 VisualScriptApp::Impl::toScreen(float wx, float wy) const {
     const vsed::VsEditState& s = vsed::State();
     return UI::Vec2(canvas.x0 + s.pan.x + wx * scale(), canvas.y0 + s.pan.y + wy * scale());
@@ -49,17 +50,66 @@ UI::Vec2 VisualScriptApp::Impl::toWorld(float sx, float sy) const {
 
 void VisualScriptApp::Impl::frameAll(bool selectionOnly) {
     vsed::VsEditState& s = st();
-    float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
+    std::vector<Rect> boxes;
     for (const auto& n : s.g.nodes) {
         if (selectionOnly && !s.sel.count(n.id)) continue;
         const vsed::VsBoxF b = vsed::VsLiveBox(s, n);
-        x0 = std::min(x0, b.x); y0 = std::min(y0, b.y); x1 = std::max(x1, b.x + b.w); y1 = std::max(y1, b.y + b.h);
+        boxes.push_back({b.x, b.y, b.x + b.w, b.y + b.h});
     }
+    lastFit.tab = -1;
+    if (boxes.empty()) { s.zoom = 1.0f; s.pan = vsed::VsPoint(40, 40); return; }
+    fitBox(boxes);
+}
+
+bool VisualScriptApp::Impl::minimapShown(float W, float H) const {
+    return settings.showMinimap && !vsed::State().g.nodes.empty() && W > px(320.0f) && H > px(220.0f);
+}
+
+// Frame All (UI round 16, audit item 62: the rules of the Animator, Behavior Tree and Dialogue canvases, editor/EditorLayoutMath.hpp).
+// The graph is fitted with 40 px times the UI scale round it and centred; the zoom stays 0.28 to 1.2 (the person's zoom, the one shown).
+// Round 14's floor: it is never drawn smaller on screen than Frame All at 100% would draw it in the same window (the canvas then
+// `canvasMore100` px wider, the side panes at their 100% widths); when the graph is then wider than the canvas, its leftmost block (where
+// the flow starts) stays in view and the person pans to the rest. Round 15's minimap rule: when a block would land under the minimap,
+// the graph is framed again left of it or above it (FrameCanvasClear). At 100% with no block under the minimap this is the old
+// formula exactly (the same arithmetic, so the same pixels).
+void VisualScriptApp::Impl::fitBox(const std::vector<Rect>& boxes) {
+    namespace el = okay::edlayout;
+    vsed::VsEditState& s = st();
+    float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
+    for (const Rect& b : boxes) { x0 = std::min(x0, b.x0); y0 = std::min(y0, b.y0); x1 = std::max(x1, b.x1); y1 = std::max(y1, b.y1); }
+    if (boxes.empty() || x0 > x1 || y0 > y1) return;
     const float cw = std::max(100.0f, canvas.x1 - canvas.x0), ch = std::max(100.0f, canvas.y1 - canvas.y0);
-    if (x0 > x1) { s.zoom = 1.0f; s.pan = vsed::VsPoint(40, 40); return; }
-    const float z = std::clamp(std::min((cw - 80.0f) / ((x1 - x0) * kLayout), (ch - 80.0f) / ((y1 - y0) * kLayout)), 0.28f, 1.2f);
-    s.zoom = z;
-    s.pan = vsed::VsPoint(cw * 0.5f - (x0 + x1) * 0.5f * kLayout * z, ch * 0.5f - (y0 + y1) * 0.5f * kLayout * z);
+    // the boxes as drawn at zoom 1 and 100% (kLayout x stored units): FrameCanvas* draw them zoom x the UI scale bigger
+    std::vector<el::Rc> drawn;
+    drawn.reserve(boxes.size());
+    std::size_t first = 0;   // the anchor: the leftmost block (the top one of those), where a graph's flow starts
+    for (std::size_t i = 0; i < boxes.size(); ++i) {
+        const Rect& b = boxes[i];
+        drawn.push_back(el::Rc{b.x0 * kLayout, b.y0 * kLayout, b.x1 * kLayout, b.y1 * kLayout});
+        if (b.x0 < boxes[first].x0 || (b.x0 == boxes[first].x0 && b.y0 < boxes[first].y0)) first = i;
+    }
+    const el::Rc anchor = drawn[first];
+    const float sc = el::CanvasUiScale(uiScale);
+    const bool mapOn = minimapShown(canvas.x1 - canvas.x0, canvas.y1 - canvas.y0);
+    const el::CanvasCorner corner = mapOn ? el::CanvasCorner{minimapW() + 2.0f * minimapGap(), minimapH() + 2.0f * minimapGap()} : el::CanvasCorner{};
+    const float cw100 = cw + std::max(0.0f, canvasMore100);
+    const float zLo = FrameAllZoomFloor(uiScale);   // UI round 22 (VS-04): never smaller than readable; the leftmost block stays in view
+    const el::CanvasFrame plain = el::FrameCanvasBounds(x0 * kLayout, y0 * kLayout, x1 * kLayout, y1 * kLayout, cw, ch, sc, cw100, true, anchor.x0,
+                                                        anchor.y0, anchor.x1, anchor.y1, zLo, 1.2f);
+    const float zOld = std::clamp(std::min((cw - 80.0f) / ((x1 - x0) * kLayout), (ch - 80.0f) / ((y1 - y0) * kLayout)) / uiScale, 0.28f, 1.2f);
+    if (uiScale == 1.0f && zOld >= zLo && !el::FrameHitsCorner(plain, sc, drawn, cw, ch, corner)) {   // 100%, fits readably: the old formula
+        const float z = zOld;
+        s.zoom = z;
+        s.pan = vsed::VsPoint(cw * 0.5f - (x0 + x1) * 0.5f * kLayout * z * uiScale, ch * 0.5f - (y0 + y1) * 0.5f * kLayout * z * uiScale);
+    } else {
+        const el::CanvasFrame f = el::FrameCanvasClear(drawn, cw, ch, sc, cw100, true, anchor, corner, zLo, 1.2f);
+        s.zoom = f.zoom * sc / uiScale;   // the same on-screen size when the scale is past FrameCanvas*'s 0.5 to 4
+        s.pan = vsed::VsPoint(f.panX, f.panY);
+    }
+    lastFit.tab = s.tabId;
+    lastFit.boxes = boxes;
+    lastFit.w = canvas.x1 - canvas.x0; lastFit.h = canvas.y1 - canvas.y0;
+    lastFit.zoom = s.zoom; lastFit.panX = s.pan.x; lastFit.panY = s.pan.y;
 }
 
 // ---- the canvas --------------------------------------------------------------------------------------------------------------
@@ -70,6 +120,10 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
     vsed::VsEditGraph& g = s.g;
     // Frame All / Frame Selection: fitted with the blocks' drawn sizes, so a graph never seen yet is fitted again once it is drawn
     static const int kRefit = 2;
+    // the canvas changed size since Frame All (a loading bar came or went) and the view is still the fitted one: fit the same box again
+    if (lastFit.tab == s.tabId && (W != lastFit.w || H != lastFit.h) && s.zoom == lastFit.zoom && s.pan.x == lastFit.panX &&
+        s.pan.y == lastFit.panY)
+        fitBox(std::vector<Rect>(lastFit.boxes));
     if (s.frameAll || s.frameSel) { frameAll(s.frameSel && !s.frameAll); refit = s.frameSel && !s.frameAll ? -kRefit : kRefit; s.frameAll = s.frameSel = false; }
     else if (refit != 0) { frameAll(refit < 0); refit += refit < 0 ? 1 : -1; }
     if (s.focusNode >= 0) {
@@ -83,14 +137,18 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
     helpCard = Rect{};
     {
         const vsed::VsEditNode* sn = g.find(s.selected);
-        if (sn && vsed::VsDefFor(g, *sn) && !s.missing && W > 360 && H > 220) {
+        // UI round 16 (audit item 62): its sizes follow the UI scale (at 150% its title and Hide button were cut in a 100% card)
+        if (sn && vsed::VsDefFor(g, *sn) && !s.missing && W > px(360.0f) && H > px(220.0f)) {
             const bool open = vsed::VsPrefs().helpCardOpen;
-            const float below = settings.showMinimap && !g.nodes.empty() ? 110.0f : 0.0f;   // the minimap keeps the corner
-            const float cw = std::min(360.0f, std::max(220.0f, W - 32.0f)), chh = open ? std::max(120.0f, (H - below) * 0.6f) : 34.0f;
-            helpCard = {X + W - cw - 14.0f, Y + H - below - chh - 14.0f, X + W - 14.0f, Y + H - below - 14.0f};
+            const float below = settings.showMinimap && !g.nodes.empty() ? minimapH() + minimapGap() : 0.0f;   // the minimap keeps the corner
+            const float cw = std::min(px(360.0f), std::max(px(220.0f), W - px(32.0f))),
+                        chh = open ? std::max(px(120.0f), (H - below) * 0.6f) : px(34.0f);
+            const float e = px(14.0f);
+            helpCard = {X + W - cw - e, Y + H - below - chh - e, X + W - e, Y + H - below - e};
         }
     }
     wiredThisFrame = false;
+    eventBannerH = 0.0f; refuseBox = fixButton = Rect{};
     UI::BareNextWindow();
     if (UI::Begin((cfg.idPrefix + "_canvas").c_str(), X, Y, W, H)) {
         const auto& dl = UI::GetWindowDrawList();
@@ -115,7 +173,7 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
                 s.pan = vsed::VsPoint(m.x - X - before.x * scale(), m.y - Y - before.y * scale());
             }
         }
-        const float z = s.zoom, S = scale();
+        const float z = s.zoom * uiScale, S = scale();   // z: the drawn zoom (the person's zoom at the UI scale)
         drawnScale = S;
 
         // ---- the grid ----
@@ -132,23 +190,19 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
         }
 
         // ---- the comment frames: drag the title bar, a corner grip resizes, a right click opens the frame's menu ----
-        const float fs = std::clamp(UI::GetFontSize() * z, 7.0f, 30.0f);
+        const float fs = std::clamp(UI::GetFontSize() * s.zoom, 7.0f, 30.0f * uiScale);   // the UI font is already at the UI scale
         int commentHit = -1, gripHit = -1;
         grips.clear();
         commentRects.clear();
         for (int ci = 0; ci < (int)g.comments.size(); ++ci) {
             const vsed::VsComment& c = g.comments[(std::size_t)ci];
             const UI::Vec2 a = toScreen(c.x, c.y), b = toScreen(c.x + c.w, c.y + c.h);
-            static const UI::Color32 tints[] = {Rgb(90, 110, 140, 60), Rgb(90, 150, 100, 60), Rgb(170, 130, 70, 60),
-                                                Rgb(160, 80, 90, 60), Rgb(120, 90, 160, 60), Rgb(110, 110, 110, 60)};
-            static const UI::Color32 edges[] = {Rgb(90, 110, 140, 200), Rgb(80, 130, 90, 200), Rgb(150, 110, 60, 200),
-                                                Rgb(140, 70, 80, 200), Rgb(110, 80, 150, 200), Rgb(100, 100, 106, 200)};
-            const std::size_t col = (std::size_t)(((c.color % 6) + 6) % 6);
-            dl->AddRectFilled(a, b, tints[col], 6.0f);
-            dl->AddRect(a, b, edges[col], 6.0f, 1.0f);
-            dl->AddText(UI::GetFont(), fs, UI::Vec2(a.x + 8, a.y + 4), kText, c.text.c_str());
+            dl->AddRectFilled(a, b, FrameTint(c.color, false), 6.0f);
+            dl->AddRect(a, b, FrameTint(c.color, true), 6.0f, 1.0f);
             const float gs = std::max(8.0f, 14.0f * z);
-            dl->AddTriangleFilled(UI::Vec2(b.x - gs, b.y - 2), UI::Vec2(b.x - 2, b.y - gs), UI::Vec2(b.x - 2, b.y - 2), edges[col]);
+            // UI round 22 (VS-26): the frame's title cut to the frame at the size it is drawn (it ran past a narrow frame's edge)
+            dl->AddText(UI::GetFont(), fs, UI::Vec2(a.x + 8, a.y + 4), kText, FitAt(c.text, (b.x - a.x) - 16.0f, fs).c_str());
+            dl->AddTriangleFilled(UI::Vec2(b.x - gs, b.y - 2), UI::Vec2(b.x - 2, b.y - gs), UI::Vec2(b.x - 2, b.y - 2), FrameTint(c.color, true));
             grips.push_back({ci, UI::Vec2(b.x - gs * 0.4f, b.y - gs * 0.4f)});
             commentRects.push_back({a.x, a.y, b.x, b.y});
             if (m.x >= b.x - gs && m.x < b.x && m.y >= b.y - gs && m.y < b.y) gripHit = ci;
@@ -298,8 +352,6 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
             dl->AddRectFilled(p0, p1, kBody, round);
             dl->AddRectFilled(p0, UI::Vec2(p1.x, p0.y + headerH), vsed::CatColor(d->cat), round);
             const std::string title = vsed::VsNodeTitle(n, *d);
-            dl->AddText(UI::GetFont(), fs, UI::Vec2(p0.x + pad, p0.y + 6.0f * z), Rgb(250, 250, 252),
-                        Fit(title, std::max(10.0f, (r.x1 - r.x0) - pad * 2 - badgeW)).c_str());
             // the badge (Ready, Needs input, Error) and, under the title, the block's plain sentence or what it needs
             std::string miss;
             const vsed::VsReady ready = vsed::VsBlockReadiness(g, s.issues, n, *d, miss);
@@ -307,6 +359,10 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
             badges[n.id] = badge;
             {
                 const float bw = TextW(fs, badge) + 10.0f * z;
+                // UI round 22 (VS-02): the title is measured at the size it is drawn and ends before this block's own badge (it was
+                // measured at the UI font's size and kept room for the widest badge: titles that fitted were cut when zoomed out)
+                dl->AddText(UI::GetFont(), fs, UI::Vec2(p0.x + pad, p0.y + 6.0f * z), Rgb(250, 250, 252),
+                            FitAt(title, (r.x1 - r.x0) - pad * 1.5f - bw - 6.0f * z, fs).c_str());
                 const UI::Vec2 b0(p1.x - pad * 0.5f - bw, p0.y + 5.0f * z), b1(p1.x - pad * 0.5f, p0.y + 5.0f * z + fs + 4.0f * z);
                 dl->AddRectFilled(b0, b1, ready == vsed::VsReady::Error ? Rgb(150, 48, 44) : ready == vsed::VsReady::Missing ? Rgb(140, 96, 32) : Rgb(36, 110, 72), 4.0f * z);
                 dl->AddText(UI::GetFont(), fs, UI::Vec2(b0.x + 5.0f * z, b0.y + 2.0f * z), Rgb(255, 248, 240), badge);
@@ -315,14 +371,14 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
                 sentences[n.id] = line;
                 if (headerH >= fs * 2.2f && !line.empty())
                     dl->AddText(UI::GetFont(), fs * 0.9f, UI::Vec2(p0.x + pad, p0.y + 10.0f * z + fs), needs ? Rgb(255, 196, 140) : Rgb(230, 236, 244, 210),
-                                Fit(line, (r.x1 - r.x0) - pad * 2).c_str());
+                                FitAt(line, (r.x1 - r.x0) - pad * 2, fs * 0.9f).c_str());
             }
             if (d->param) {
                 const std::string arg = (d->param >= 3 && d->param <= 5) ? vsed::VsStepLine(n) : n.arg.empty() ? std::string(d->paramHint ? d->paramHint : "") : n.arg;
                 const bool keyArg = vsed::IsKeyNode(n.type) && !n.arg.empty();
                 dl->AddRectFilled(UI::Vec2(p0.x + pad, p0.y + headerH + 2), UI::Vec2(p1.x - pad, p0.y + headerH + rowH - 2), kCanvas, 3.0f);
                 dl->AddText(UI::GetFont(), fs, UI::Vec2(p0.x + pad + 4, p0.y + headerH + (rowH - fs) * 0.5f), n.arg.empty() ? kDim : kText,
-                            Fit(keyArg ? "Key: " + vsed::VsKeyLabel(n.arg) : arg, (r.x1 - r.x0) - pad * 2 - 8).c_str());
+                            FitAt(keyArg ? "Key: " + vsed::VsKeyLabel(n.arg) : arg, (r.x1 - r.x0) - pad * 2 - 8, fs).c_str());
             }
             UI::Color32 outline = sel ? kSelect : kLine;
             float thick = sel ? 2.0f : 1.0f;
@@ -368,7 +424,19 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
                     std::string text = label;
                     if (!p.exec && !p.output && !vsed::VsInputWired(g, n.id, p.pin)) {
                         const auto pd = n.pinDefault.find(p.pin);
-                        if (pd != n.pinDefault.end() && !pd->second.empty()) text += " = " + pd->second;
+                        if (pd != n.pinDefault.end() && !pd->second.empty()) {
+                            // UI round 22 (VS-05): "name = value" fits the room left in its row (up to the output's name on the same
+                            // row, or the block's edge); the whole value is in the plug's tip. The block is not made wider for it.
+                            float right = r.x1 - pad * 0.5f;
+                            for (const Plug& o : plugs)
+                                if (o.node == n.id && o.output && std::fabs(o.y - p.y) < 0.5f) {
+                                    const char* ol = o.exec ? d->execOut[(std::size_t)o.pin] : d->dataOut[(std::size_t)o.pin];
+                                    right = std::min(right, o.x - pinR * 2 - TextW(fs, ol ? ol : "") - 8.0f * z);
+                                }
+                            const std::string head = text + " = ";
+                            const float room = right - (p.x + pinR * 2) - TextW(fs, head.c_str());
+                            text = head + FitAt(pd->second, room, fs);
+                        }
                     }
                     const float tw = TextW(fs, text.c_str());
                     const float tx = p.output ? p.x - pinR * 2 - tw : p.x + pinR * 2;
@@ -383,7 +451,7 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
                 const float my = p1.y - bandH;
                 dl->AddRectFilled(UI::Vec2(p0.x + 2.0f * z, my), UI::Vec2(p1.x - 2.0f * z, p1.y - 2.0f * z),
                                   needsPart || !problemNodes.count(n.id) ? Rgb(120, 96, 40, 220) : Rgb(120, 48, 46, 230), round);
-                dl->AddText(UI::GetFont(), fs, UI::Vec2(p0.x + pad, my + 4.0f * z), Rgb(255, 236, 228), Fit(band->second.first, (r.x1 - r.x0) - pad * 2).c_str());
+                dl->AddText(UI::GetFont(), fs, UI::Vec2(p0.x + pad, my + 4.0f * z), Rgb(255, 236, 228), FitAt(band->second.first, (r.x1 - r.x0) - pad * 2, fs).c_str());
                 if (UI::IsMouseHoveringRect(UI::Vec2(p0.x, my), p1) && hovered) UI::SetTooltip("%s", band->second.first.c_str());
                 if (needsPart && vsed::VsAddComponentById && owner) {
                     const vsed::VsReqGap gap = vsed::VsRequirementGap(owner, vsed::VsNodeDocFor(n.type), false);
@@ -436,6 +504,10 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
                     std::string tip = vsed::VsPinTip(*pd, !p->output, p->exec, p->pin);
                     if (!p->exec && !p->output && vsed::VsPinNeedsInput(*pd, p->pin) && !vsed::VsPinFilled(g, *pn, p->pin))
                         tip += "\nRequired: " + vsed::VsMissingHint(*pd, p->pin);
+                    if (!p->exec && !p->output && !vsed::VsInputWired(g, pn->id, p->pin)) {   // the whole typed value (the block may cut it)
+                        const auto tv = pn->pinDefault.find(p->pin);
+                        if (tv != pn->pinDefault.end() && !tv->second.empty()) tip += "\nTyped value: " + tv->second;
+                    }
                     tip += "\nDrag to wire. Alt+click takes its wires away.";
                     UI::SetTooltip("%s", tip.c_str());
                 }
@@ -671,7 +743,7 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
         }
 
         // ---- the minimap (the help card sits above it) ----
-        if (settings.showMinimap && !g.nodes.empty() && W > 320 && H > 220) {
+        if (minimapShown(W, H)) {   // its size, margin and the room it needs follow the UI scale (UI round 16, as the Animator's)
             float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
             for (const auto& kv : blockRects) {
                 const UI::Vec2 a = toWorld(kv.second.x0, kv.second.y0), b = toWorld(kv.second.x1, kv.second.y1);
@@ -679,8 +751,8 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
             }
             const UI::Vec2 va = toWorld(X, Y), vb = toWorld(X + W, Y + H);
             x0 = std::min(x0, va.x); y0 = std::min(y0, va.y); x1 = std::max(x1, vb.x); y1 = std::max(y1, vb.y);
-            const float mw = 160.0f, mh = 100.0f;
-            const float mx0 = X + W - mw - 10, my0 = Y + H - mh - 10;
+            const float mw = minimapW(), mh = minimapH();
+            const float mx0 = X + W - mw - minimapGap(), my0 = Y + H - mh - minimapGap();
             const float k = std::min(mw / std::max(1.0f, x1 - x0), mh / std::max(1.0f, y1 - y0));
             dl->AddRectFilled(UI::Vec2(mx0, my0), UI::Vec2(mx0 + mw, my0 + mh), kStrip, 4.0f);
             auto mp = [&](float wx, float wy) { return UI::Vec2(mx0 + (wx - x0) * k, my0 + (wy - y0) * k); };
@@ -718,12 +790,21 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
                 dl->AddText(UI::Vec2(X + std::max(16.0f, (W - UI::CalcTextWidth(b)) * 0.5f), Y + H * 0.4f + 26), kDim, b);
             } else if (s.needsEvent) {
                 const std::string msg = "Nothing runs yet. Add a block that starts with On (On Start, On Key Pressed) or a Quick block, and plug the first step into it.";
-                const UI::Vec2 b0(X + 18.0f, Y + 16.0f), b1(X + 18.0f + std::min(W - 40.0f, UI::CalcTextWidth(msg.c_str()) + 24.0f), Y + 16.0f + UI::GetTextLineHeight() + 16.0f);
-                dl->AddRectFilled(b0, b1, Rgb(64, 48, 24, 230), 8.0f);
-                dl->AddText(UI::Vec2(b0.x + 12.0f, b0.y + 8.0f), Rgb(245, 214, 150), Fit(msg, b1.x - b0.x - 24.0f).c_str());
+                // UI round 22 (VS-11): the banner wraps to the canvas (up to three lines) and is as tall as its lines; it was one line
+                // cut short in a narrow window, so the advice was lost
+                const float lh = UI::GetTextLineHeight(), inner = px(12.0f);
+                const float maxTextW = std::max(px(80.0f), W - px(40.0f) - 2.0f * inner);
+                const std::vector<std::string> lines = vsed::searchnav::WrapLines(msg, [](const std::string& t) { return UI::CalcTextWidth(t.c_str()); }, maxTextW, 3);
+                float textW = 0.0f;
+                for (const std::string& l : lines) textW = std::max(textW, UI::CalcTextWidth(l.c_str()));
+                const UI::Vec2 b0(X + px(18.0f), Y + px(16.0f)), b1(b0.x + textW + 2.0f * inner, b0.y + lh * (float)lines.size() + px(16.0f));
+                dl->AddRectFilled(b0, b1, Rgb(64, 48, 24, 230), px(8.0f));
+                for (std::size_t li = 0; li < lines.size(); ++li)
+                    dl->AddText(UI::Vec2(b0.x + inner, b0.y + px(8.0f) + lh * (float)li), Rgb(245, 214, 150), lines[li].c_str());
+                eventBannerH = b1.y - Y;
             }
         }
-        if (!s.refHint.empty()) dl->AddText(UI::Vec2(X + 8, Y + 8 + (s.needsEvent ? 40.0f : 0.0f)), Rgb(255, 140, 115), s.refHint.c_str());
+        if (!s.refHint.empty()) dl->AddText(UI::Vec2(X + 8, Y + 8 + (eventBannerH > 0.0f ? eventBannerH : 0.0f)), Rgb(255, 140, 115), s.refHint.c_str());
         if (live && settings.liveValues) {   // the running object, and its error (the block where it happened is outlined)
             const std::string lv = "LIVE: " + liveName;
             dl->AddCircleFilled(UI::Vec2(X + W - UI::CalcTextWidth(lv.c_str()) - 26, Y + 12 + UI::GetTextLineHeight() * 0.5f), 4.0f, Rgb(115, 230, 140));
@@ -736,16 +817,26 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
             }
         }
         if (s.refuseTime > 0 && !s.refuseMsg.empty()) {
-            const float bw = std::min(560.0f, W - 32.0f);
-            const UI::Vec2 a(X + 16, Y + H - 120), b(X + 16 + bw, Y + H - 66);
+            // UI round 22 (VS-11): the box wraps the reason (up to four lines) and is as tall as it; the Fix it button is as wide as
+            // its words. Before, the reason was one line cut to the box and the button a fixed 126 px.
+            const float lh = UI::GetTextLineHeight(), inner = px(10.0f);
+            const bool fix = s.offerOn && !s.offerType.empty();
+            const float fixW = fix ? UI::CalcTextWidth(vsed::VsPlainFixIt()) + px(20.0f) : 0.0f, fixH = lh + px(8.0f);
+            const float bw = std::max(px(120.0f), std::min(px(560.0f), W - px(32.0f)));
+            const float textRoom = std::max(px(40.0f), bw - 2.0f * inner - (fix ? fixW + inner : 0.0f));
+            const std::vector<std::string> lines = vsed::searchnav::WrapLines(s.refuseMsg, [](const std::string& t) { return UI::CalcTextWidth(t.c_str()); }, textRoom, 4);
+            const float bh = std::max(lh * (float)lines.size(), fix ? fixH : 0.0f) + 2.0f * px(8.0f);
+            const UI::Vec2 b(X + px(16.0f) + bw, Y + H - px(66.0f)), a(X + px(16.0f), b.y - bh);
             dl->AddRectFilled(a, b, Rgb(64, 22, 22, 245), 4.0f);
             dl->AddRect(a, b, Rgb(220, 90, 80), 4.0f, 1.0f);
-            dl->AddText(UI::Vec2(a.x + 10, a.y + 8), kText, Fit(s.refuseMsg, bw - (s.offerOn ? 150.0f : 20.0f)).c_str());
-            if (s.offerOn && !s.offerType.empty()) {
-                const UI::Vec2 f0(b.x - 136, a.y + 22), f1(b.x - 10, a.y + 46);
+            for (std::size_t li = 0; li < lines.size(); ++li) dl->AddText(UI::Vec2(a.x + inner, a.y + px(8.0f) + lh * (float)li), kText, lines[li].c_str());
+            refuseBox = Rect{a.x, a.y, b.x, b.y};
+            if (fix) {
+                const UI::Vec2 f0(b.x - inner - fixW, (a.y + b.y - fixH) * 0.5f), f1(b.x - inner, (a.y + b.y + fixH) * 0.5f);
+                fixButton = Rect{f0.x, f0.y, f1.x, f1.y};
                 const bool over = m.x >= f0.x && m.x < f1.x && m.y >= f0.y && m.y < f1.y;
                 dl->AddRectFilled(f0, f1, over ? kHover : kTabOn, 4.0f);
-                dl->AddText(UI::Vec2(f0.x + 10, f0.y + 4), kText, vsed::VsPlainFixIt());
+                dl->AddText(UI::Vec2(f0.x + px(10.0f), f0.y + px(4.0f)), kText, vsed::VsPlainFixIt());
                 if (over && UI::IsMouseClicked(0) && !overlay) { vsed::VsAcceptConvertOffer(s); leftOnEmpty = false; }
             }
         }
@@ -864,7 +955,7 @@ void VisualScriptApp::Impl::runNodeMenu(int id, const std::string& pick) {
 void VisualScriptApp::Impl::openPalette(float sx, float sy, float wx, float wy) {
     vsed::VsEditState& s = st();
     s.paletteWorld = vsed::VsPoint(wx, wy);
-    palOpen = true; palFocus = true; palBuf[0] = 0; palSel = 0; palPlaced = true; palPicks = 0;
+    palOpen = true; palFocus = true; palBuf[0] = 0; palSel = 0; palFirst = 0; palPlaced = true; palPicks = 0;
     palX = sx; palY = sy;
     palShowAll = false; palSearchAll = false;
     if (s.linkPending) palSide = -3;   // a wire dropped on empty space: the whole list, the blocks that fit it
@@ -1075,7 +1166,9 @@ void VisualScriptApp::Impl::drawPalette(float X, float Y, float W, float H) {
         if (palFocus) { UI::SetKeyboardFocusHere(); palFocus = false; }
         const std::string before = palBuf;
         const bool enter = UI::InputTextWithHint("##vsapp_palq", "search: move, wait, key, add...", palBuf, (int)sizeof palBuf, UI::InputText_EnterReturnsTrue);
-        const bool keys = UI::IsItemActive() || enter;   // the list's keys only while its search field has the keyboard (the canvas keeps its own)
+        // the list's keys only while its search field has the keyboard (the canvas keeps its own). UI round 22 (VS-01): "has the keyboard"
+        // is IsItemFocused; IsItemActive is only true while the field is pressed, so Up and Down never moved the highlight
+        const bool keys = UI::IsItemFocused() || UI::IsItemActive() || enter;
         if (before != palBuf) { palSel = 0; palSearchAll = false; }
         // what the list shows: a topic and a level, two plain dropdowns side by side (one under the other in a narrow pane)
         UI::SetCursorScreenPos(UI::Vec2(x + pad, UI::GetCursorScreenPos().y + 6));
@@ -1114,8 +1207,9 @@ void VisualScriptApp::Impl::drawPalette(float X, float Y, float W, float H) {
         const float rowH = lineH * 2 + 12;   // two lines a block: its name, and its topic under it
         const float moreH = palHidden > 0 && !palSearchAll ? UI::GetFrameHeight() + 10 : 0.0f;   // the "Search all blocks" button
         const int fitRows = std::max(1, (int)((y + ph - helpH - moreH - listY) / rowH));
+        namespace sn = vsed::searchnav;
+        const int selBefore = palSel;
         if (keys) {   // Up / Down / PageUp / PageDown move the highlight; Home / End too while nothing is typed (else they edit the text)
-            namespace sn = vsed::searchnav;
             const int count = (int)palRows.size();
             if (UI::IsKeyPressed(UI::KeyId_Down)) palSel = sn::MoveSelection(palSel, count, sn::Move::Down, fitRows);
             if (UI::IsKeyPressed(UI::KeyId_Up)) palSel = sn::MoveSelection(palSel, count, sn::Move::Up, fitRows);
@@ -1125,20 +1219,34 @@ void VisualScriptApp::Impl::drawPalette(float X, float Y, float W, float H) {
             if (!palBuf[0] && UI::IsKeyPressed(UI::KeyId_End)) palSel = sn::MoveSelection(palSel, count, sn::Move::End, fitRows);
             palSel = std::clamp(palSel, 0, std::max(0, count - 1));
         }
-        const int first = std::max(0, std::min(palSel - fitRows + 1, (int)palRows.size() - fitRows));
+        // UI round 22 (audit items VS-01, VS-13): the list keeps its own scroll. The wheel over it moves three rows a notch, the keys
+        // keep the highlighted row in view, and a thin bar on the right shows where the shown rows are. Before, only the keys could
+        // reach a row past the bottom: the wheel did nothing.
         const UI::Vec2 m = UI::GetMousePos();
+        const int count = (int)palRows.size();
+        const bool overList = m.x >= x && m.x < x + pw && m.y >= listY && m.y < listY + rowH * (float)fitRows;
+        if (palSel != selBefore || palBuiltFor != palFirstFor) palFirst = sn::RevealRow(palBuiltFor != palFirstFor ? 0 : palFirst, palSel, count, fitRows);
+        palFirstFor = palBuiltFor;   // the rows were made again (a new search, topic or level): the list starts at its top
+        if (overList && UI::IsWindowHovered() && UI::GetFrameInput().wheel != 0.0f) palFirst = sn::WheelFirstRow(palFirst, UI::GetFrameInput().wheel, count, fitRows);
+        palFirst = sn::FirstRowClamp(palFirst, count, fitRows);
+        const int first = palFirst;
         int clicked = -1, starred = -1;
+        palHover = -1;
         for (int i = first; i < (int)palRows.size() && i < first + fitRows; ++i) {
             const float ry = listY + rowH * (float)(i - first);
             const bool over = m.x >= x && m.x < x + pw && m.y >= ry && m.y < ry + rowH;
             const PalRow& r = palRows[(std::size_t)i];
             const bool fav = std::find(store.fav.begin(), store.fav.end(), r.key) != store.fav.end();
             const bool overStar = over && m.x >= x + pw - 30;
+            if (over) palHover = i;
             if (over && (m.x != palX || m.y != palY) && UI::IsMouseClicked(0)) { if (overStar) starred = i; else clicked = i; }
             if (i == palSel || over) dl->AddRectFilled(UI::Vec2(x + 6, ry + 1), UI::Vec2(x + pw - 6, ry + rowH - 1), i == palSel ? kTabOn : kHover, 5.0f);
             dl->AddCircleFilled(UI::Vec2(x + pad + 4, ry + 6 + lineH * 0.5f), 4.5f, r.arg.empty() ? (UI::Color32)vsed::CatColor(r.def->cat) : Rgb(150, 200, 255));
-            dl->AddText(UI::Vec2(x + pad + 16, ry + 5), kText, Fit(r.title, pw - pad - 16 - 40).c_str());
-            if (!r.place.empty()) dl->AddText(UI::Vec2(x + pad + 16, ry + 7 + lineH), kDim, Fit(r.place, pw - pad - 16 - 40).c_str());
+            const std::string shownTitle = Fit(r.title, pw - pad - 16 - 40), shownPlace = Fit(r.place, pw - pad - 16 - 40);
+            dl->AddText(UI::Vec2(x + pad + 16, ry + 5), kText, shownTitle.c_str());
+            if (!r.place.empty()) dl->AddText(UI::Vec2(x + pad + 16, ry + 7 + lineH), kDim, shownPlace.c_str());
+            if (over && !overStar && (shownTitle != r.title || shownPlace != r.place))   // a cut row: its whole name and topic
+                UI::SetTooltip("%s", (r.place.empty() ? r.title : r.title + "\n" + r.place).c_str());
             // the favourite star: drawn as a small diamond (filled when it is a favourite)
             const UI::Vec2 c(x + pw - 18, ry + rowH * 0.5f);
             const float rr = 5.0f;
@@ -1147,6 +1255,12 @@ void VisualScriptApp::Impl::drawPalette(float X, float Y, float W, float H) {
             else dl->AddQuad(UI::Vec2(c.x, c.y - rr), UI::Vec2(c.x + rr, c.y), UI::Vec2(c.x, c.y + rr), UI::Vec2(c.x - rr, c.y), sc, 1.5f);
             if (overStar) UI::SetTooltip("%s", fav ? "Remove from Favourites" : "Add to Favourites");
         }
+        if (count > fitRows) {   // the position bar: where the shown rows sit in the whole list
+            const float top = listY, len = rowH * (float)fitRows;
+            const float t0 = top + len * (float)first / (float)count, t1 = top + len * (float)std::min(count, first + fitRows) / (float)count;
+            dl->AddRectFilled(UI::Vec2(x + pw - 5, top), UI::Vec2(x + pw - 2, top + len), UI::ColorMulAlpha(kLine, 0.5f), 1.5f);
+            dl->AddRectFilled(UI::Vec2(x + pw - 5, t0), UI::Vec2(x + pw - 2, std::max(t0 + 6.0f, t1)), kDim, 1.5f);
+        }
         if (palRows.empty()) {
             dl->AddText(UI::Vec2(x + pad, listY + 4), kDim, palBuf[0] ? "No block matches. Try another word." : "Nothing in this group yet.");
         }
@@ -1154,12 +1268,14 @@ void VisualScriptApp::Impl::drawPalette(float X, float Y, float W, float H) {
             UI::SetCursorScreenPos(UI::Vec2(x + pad, y + ph - helpH - UI::GetFrameHeight() - 6));
             if (UI::SmallButton(("Search all blocks (" + std::to_string(palHidden) + " more)##vsapp_psall").c_str())) palSearchAll = true;
         }
-        if (palSel >= 0 && palSel < (int)palRows.size()) {   // what the highlighted block does, wrapped (not cut) under the list
-            const std::string help = palRows[(std::size_t)palSel].help;
+        // what the highlighted block does, wrapped (not cut) under the list; the row under the pointer's while the pointer is on the list
+        const int helpRow = palHover >= 0 ? palHover : palSel;
+        if (helpRow >= 0 && helpRow < (int)palRows.size()) {
+            const std::string help = palRows[(std::size_t)helpRow].help;
             dl->AddLine(UI::Vec2(x + 6, y + ph - helpH), UI::Vec2(x + pw - 6, y + ph - helpH), kLine);
             UI::SetCursorScreenPos(UI::Vec2(x + pad, y + ph - helpH + 8));
             UI::PushTextWrapPos(pw - pad);
-            UI::TextDisabled((help.empty() ? palRows[(std::size_t)palSel].title : help).c_str());
+            UI::TextDisabled((help.empty() ? palRows[(std::size_t)helpRow].title : help).c_str());
             UI::PopTextWrapPos();
         }
         const bool outside = !(m.x >= x && m.x < x + pw && m.y >= y && m.y < y + ph);

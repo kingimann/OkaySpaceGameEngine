@@ -1,0 +1,113 @@
+okaybuilder 1 rule
+id okay.core/move.keys
+version 1
+title "Move with keys"
+says "While you hold a key, this object slides that way."
+topic "Move things"
+ask axes Choice all "Which ways can it move?" choices "All four ways~all|Left and right only~lr"
+ask keys Choice arrows "Which keys?" choices "Arrow keys~arrows|W A S D~wasd|Both~both|My own keys~own"
+ask right Key right "Key for right?" when keys==own
+ask left Key left "Key for left?" when keys==own
+ask up Key up "Key for up?" when keys==own and axes==all
+ask down Key down "Key for down?" when keys==own and axes==all
+ask speed Number 5 "How fast (steps a second)?" min 0 max 1000
+claims moves:position
+claims key:{kr1:keys} when keys!=own
+claims key:{kr2:keys} when keys!=own
+claims key:{kl1:keys} when keys!=own
+claims key:{kl2:keys} when keys!=own
+claims key:{ku1:keys} when keys!=own and axes==all
+claims key:{ku2:keys} when keys!=own and axes==all
+claims key:{kd1:keys} when keys!=own and axes==all
+claims key:{kd2:keys} when keys!=own and axes==all
+claims key:{right} when keys==own
+claims key:{left} when keys==own
+claims key:{up} when keys==own and axes==all
+claims key:{down} when keys==own and axes==all
+graph
+N u OnUpdate
+E OnUpdate u
+IF keys==own
+N ra Key {right} exact
+N rb Key {right} exact
+ELSE
+N ra Key {kr1:keys} exact
+N rb Key {kr2:keys} exact
+END
+N ro Or
+W ro A ra Down
+W ro B rb Down
+IF keys==own
+N la Key {left} exact
+N lb Key {left} exact
+ELSE
+N la Key {kl1:keys} exact
+N lb Key {kl2:keys} exact
+END
+N lo Or
+W lo A la Down
+W lo B lb Down
+N c Sub
+W c A ro Out
+W c B lo Out
+N d Mul
+D d B {v:speed}
+W d A c Out
+N e FrameTime
+N f Mul
+W f A d Out
+W f B e dt
+IF keys==own and axes==all
+N ua Key {up} exact
+N ub Key {up} exact
+END
+IF keys!=own and axes==all
+N ua Key {ku1:keys} exact
+N ub Key {ku2:keys} exact
+END
+IF axes==all
+N uo Or
+W uo A ua Down
+W uo B ub Down
+END
+IF keys==own and axes==all
+N da Key {down} exact
+N db Key {down} exact
+END
+IF keys!=own and axes==all
+N da Key {kd1:keys} exact
+N db Key {kd2:keys} exact
+END
+IF axes==all
+N do Or
+W do A da Down
+W do B db Down
+N i Sub
+W i A uo Out
+W i B do Out
+N j Mul
+D j B {v:speed}
+W j A i Out
+N k Mul
+W k A j Out
+W k B e dt
+END
+N t MoveByXYZ
+W t X f Out
+IF axes==all
+W t Y k Out
+ELSE
+D t Y 0
+END
+D t Z 0
+X u 0 t
+IN u
+NOTE "Move with keys: {keys}, {speed} steps a second"
+end
+scenario moves_right
+uses key:right
+disturbs moves:self
+hold answer:right 10
+expect moved self +x
+holds always
+end

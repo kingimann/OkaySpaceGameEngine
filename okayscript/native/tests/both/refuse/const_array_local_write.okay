@@ -1,0 +1,6 @@
+// Nor one declared in a function (OS2022)
+function F() {
+    const int[] L = [1, 2]
+    L[1] += 1
+}
+F()

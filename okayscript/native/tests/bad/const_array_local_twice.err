@@ -1,0 +1,1 @@
+bad/const_array_local_twice.okay:6:17: error OS2004: `L` is declared twice

@@ -1,0 +1,14 @@
+module b
+
+struct Fixed<T, const unsigned long N> {
+    public T[N] items
+    public function Wrong(this) -> long {
+        N x = 3
+        return x
+    }
+}
+
+function main() {
+    var f = Fixed<int, 2>()
+    print(f.Wrong())
+}

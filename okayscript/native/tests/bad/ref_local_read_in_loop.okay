@@ -1,0 +1,23 @@
+module ref_local_read_in_loop
+import okay.collections
+
+// Design note 101: a loop may end a `ref` local it never reads; one it reads is still refused (the next round would
+// read it after its List changed).
+
+struct Box {
+    public List<long> items
+}
+
+function Grow(ref Box b) {
+    b.items.Push(0)
+}
+
+function main() {
+    Box b = Box { items = List<long>() }
+    b.items.Push(1)
+    ref var first = b.items.At(0)
+    for (int i = 0; i < 3; i++) {
+        first += 1
+        Grow(ref b)
+    }
+}

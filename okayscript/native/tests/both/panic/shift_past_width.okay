@@ -1,0 +1,1 @@
+int s = 40; print(1 << s)

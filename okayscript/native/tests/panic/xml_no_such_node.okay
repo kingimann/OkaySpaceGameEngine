@@ -1,0 +1,9 @@
+module xml_no_such_node
+import okay.xml
+
+// design note 185: a node number the document does not have is a panic
+function main() {
+    xml.Document d = xml.Read("<a><b/></a>") catch xml.Document()
+    print(d.Count())
+    print(d.Name(5))
+}

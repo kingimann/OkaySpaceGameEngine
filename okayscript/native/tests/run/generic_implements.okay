@@ -1,5 +1,5 @@
 module generic_implements
-import okay.mem
+
 
 // A generic struct that implements an interface (design note 47): each instance implements it, with the instance's
 // own methods in its vtable; a default body works for instances too.

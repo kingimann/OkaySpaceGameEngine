@@ -1,5 +1,5 @@
 module list_basic
-import okay.math
+
 
 // okay.collections' List<T> (section 22): Push, Pop, At (change in place), Get (read), Insert, RemoveAt, Swap, Clear,
 // Sort (introsort: a sorted, a reversed and a pseudo-random list, and many equal values), a List of Strings and a List

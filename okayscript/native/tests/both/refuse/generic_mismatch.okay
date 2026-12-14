@@ -1,0 +1,6 @@
+// Two different types for one type parameter (natively OS2002; design note 153)
+function Max<T>(T a, T b) -> T {
+    if (a > b) return a
+    return b
+}
+print(Max(3, "x"))

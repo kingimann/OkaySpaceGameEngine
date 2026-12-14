@@ -1,0 +1,7 @@
+List<long> xs = List<long>()
+xs.Push(1)
+print(xs.Keep((x) => {
+    long y = x * 2
+    return y > 1
+}).CountOf())
+print(xs.Keep((x) => { return x > 0 }).CountOf())

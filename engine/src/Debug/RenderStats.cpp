@@ -1,5 +1,6 @@
 #include "okay/Debug/RenderStats.hpp"
 #include "okay/Core/Profiler.hpp"
+#include "okay/Core/NumberParse.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -18,11 +19,12 @@ std::string GpuFrameStats::ToText() const {
     char buf[480];
     std::snprintf(buf, sizeof(buf),
                   "Frame %llu: %u draw calls, %llu tris, %llu verts, %llu instances; switches: material %u, shader %u, texture %u, target %u; "
-                  "uploads %u (%s), read-backs %u (%s), constants %u; textures ~%s, meshes ~%s, gpu %.3f ms",
+                  "uploads %u (%s), read-backs %u (%s), constants %u; textures ~%s, meshes ~%s, gpu %s ms",
                   (unsigned long long)frame, drawCalls, (unsigned long long)triangles, (unsigned long long)vertices,
                   (unsigned long long)instances, materialSwitches, shaderSwitches, textureSwitches, renderTargetSwitches,
                   bufferUploads, FormatBytes((long long)uploadBytes).c_str(), readbacks, FormatBytes((long long)readbackBytes).c_str(),
-                  uniformSets, FormatBytes((long long)textureBytes).c_str(), FormatBytes((long long)meshBytes).c_str(), gpuMs);
+                  uniformSets, FormatBytes((long long)textureBytes).c_str(), FormatBytes((long long)meshBytes).c_str(),
+                  numparse::FixedText(gpuMs, 3).c_str());   // "%.3f", a NaN written the same on every C runtime
     return buf;
 }
 

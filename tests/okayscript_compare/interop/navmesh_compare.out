@@ -8,4 +8,17 @@ nearest polygon: 20000 compared, 0 differ
 points on the mesh: 16686 of 20000
 raycasts: 40000 compared, 0 differ
 raycasts reaching the end: 10139, blocked: 29861 (from off the mesh: 5568)
+random points (20 per mesh, and the area): 401 compared, 0 differ
+random points near a centre: 10000 compared, 0 differ
+sample position: 10000 compared, 0 differ
+random points drawn: 7880, near a centre found: 9399, sampled: 8589
+files written: 400 compared, 0 differ
+files read (written, made of odd records, damaged, random bytes): 28400 compared, 0 differ
+files that loaded: 5700 of 28400
+carve volumes (hulls, circles, Delta): 6000 compared, 0 differ
+carve strips: 6000 compared, 0 differ
+hulls: 4550, circles: 1450, strips made: 51247
+carved meshes: 400 compared, 0 differ
+paths and raycasts on carved meshes: 8000 compared, 0 differ
+polygons cut: 3280, paths found on carved meshes: 1880 of 4000
 identical

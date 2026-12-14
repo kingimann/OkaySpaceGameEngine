@@ -1,0 +1,10 @@
+module b
+
+@c_layout
+struct Named {
+    int id
+    string name
+}
+
+function main() {
+}

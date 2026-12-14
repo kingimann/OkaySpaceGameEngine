@@ -1,0 +1,2 @@
+Map<string_view, int> m = {"a": 1}
+m.Set("b", "x")

@@ -1,0 +1,43 @@
+*/15 * * * * | after 2026-12-12T10:07:30Z | 2026-12-12T10:15:00Z
+*/15 * * * * | after 2026-12-12T10:45:00Z | 2026-12-12T11:00:00Z
+*/15 * * * * | after 2026-12-31T23:50:00Z | 2027-01-01T00:00:00Z
+1-10/3 * * * * | after 2026-12-12T10:07:00Z | 2026-12-12T10:10:00Z
+1-10/3 * * * * | after 2026-12-12T10:10:00Z | 2026-12-12T11:01:00Z
+5/20 * * * * | after 2026-12-12T10:46:00Z | 2026-12-12T11:05:00Z
+0 0 29 2 * | after 2026-03-01T00:00:00Z | 2028-02-29T00:00:00Z
+0 0 29 2 * | after 2096-03-01T00:00:00Z | 2104-02-29T00:00:00Z
+0 0 30 2 * | after 2026-03-01T00:00:00Z | never
+0 0 31 * * | after 2026-04-15T00:00:00Z | 2026-05-31T00:00:00Z
+0 0 31 * * | after 2026-05-31T00:00:00Z | 2026-07-31T00:00:00Z
+59 23 31 12 * | after 2026-12-31T23:59:00Z | 2027-12-31T23:59:00Z
+0 12 * * mon-fri | after 2026-12-12T13:00:00Z | 2026-12-14T12:00:00Z
+30 8 * * sun | after 2026-12-12T00:00:00Z | 2026-12-13T08:30:00Z
+0 0 * * 7 | after 2026-12-12T00:00:00Z | 2026-12-13T00:00:00Z
+0 0 13 * fri | after 2026-12-12T00:00:00Z | 2026-12-13T00:00:00Z
+0 0 13 * fri | after 2026-12-13T00:00:00Z | 2026-12-18T00:00:00Z
+0 0 29 2 mon | after 2026-02-01T00:00:00Z | 2026-02-02T00:00:00Z
+0 0 1 * * | after 2026-12-12T00:00:00Z | 2027-01-01T00:00:00Z
+0 0 1 jan,JUL * | after 2027-01-01T00:00:00Z | 2027-07-01T00:00:00Z
+@hourly | after 2026-12-12T10:00:00Z | 2026-12-12T11:00:00Z
+@weekly | after 2026-12-12T10:00:00Z | 2026-12-13T00:00:00Z
+@yearly | after 2026-12-12T10:00:00Z | 2027-01-01T00:00:00Z
+  0	6  * * *   | after 2026-12-12T07:00:00Z | 2026-12-13T06:00:00Z
+* * * * | expected 5 fields, found 4
+* * * * * * | expected 5 fields, found 6
+60 * * * * | minute: a value outside 0-59
+* 24 * * * | hour: a value outside 0-23
+* * 0 * * | day of month: a value outside 1-31
+* * 32 * * | day of month: a value outside 1-31
+* * * 13 * | month: a value outside 1-12
+* * * * 8 | day of week: a value outside 0-7
+* * * foo * | month: not a number or a known name
+* * * * mon-sun | day of week: a range whose start is after its end
+10-5 * * * * | minute: a range whose start is after its end
+*/0 * * * * | minute: a step must be a whole number of at least 1
+*/x * * * * | minute: a step must be a whole number of at least 1
+1,,2 * * * * | minute: not a number or a known name
+-5 * * * * | minute: not a number or a known name
+@often | not a known @ name (@yearly, @annually, @monthly, @weekly, @daily, @midnight, @hourly)
+true
+false
+1250

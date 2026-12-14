@@ -1,0 +1,19 @@
+module twice
+
+// A module with its own C interface (an `export "C"` function and an `export "C"` list), as the engine ports have
+// (design note 89). A program that imports it builds for every target: on linux-x64 the C functions are there as C
+// functions; in a windows-x64 or linux-arm64 program, where no C program calls in, they are ordinary functions.
+public struct Pair {
+    public int a
+    public int b
+    public function Sum(this) -> int { return a + b }
+}
+public function Twice(int x) -> int { return x * 2 }
+
+export "C" function okay_twice_one(int x) -> int { return Twice(x) + 1 }
+export "C" "okay_twice_" {
+    twice = Twice
+    sum = Pair.Sum
+}
+// The module's own code may call its C functions, on every target.
+public function ViaC(int x) -> int { return okay_twice_one(x) + okay_twice_twice(x) }

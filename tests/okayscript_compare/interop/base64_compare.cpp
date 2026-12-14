@@ -38,7 +38,7 @@ std::string Text(b64::Alphabet a) {
     const char* other = "=+/-_ \n\r\t.!~A0z";
     std::vector<uint8_t> b = Bytes(rnd.Below(60));
     bool pad = rnd.Below(2) != 0;
-    std::string t = b64::Encode(b, a, pad);
+    std::string t = b64::EncodeCpp(b.data(), b.size(), a, pad);
     switch (rnd.Below(8)) {
     case 0: case 1: break;                                                                  // as encoded
     case 2: if (!t.empty()) t[rnd.Below(uint32_t(t.size()))] = other[rnd.Below(16)]; break; // one changed
@@ -66,7 +66,7 @@ int main() {
         std::vector<uint8_t> b = Bytes(i < 64 ? size_t(i) : rnd.Below(300));
         b64::Alphabet a = rnd.Below(2) ? b64::Alphabet::Url : b64::Alphabet::Standard;
         bool pad = rnd.Below(2) != 0;
-        std::string want = b64::Encode(b, a, pad);
+        std::string want = b64::EncodeCpp(b.data(), b.size(), a, pad);
         uint64_t n = okay_base64_encode(b.data(), b.size(), out.data(), out.size(), int32_t(a), pad);
         if (std::string(out.begin(), out.begin() + long(n)) != want) {
             if (bad < 5) std::printf("  encode #%d: C++ %s, OkayScript %.*s\n", i, want.c_str(), int(n), (const char*)out.data());
@@ -85,7 +85,7 @@ int main() {
     bad = 0;
     for (int i = 0; i < kCount; ++i) {
         std::vector<uint8_t> want;
-        b64::DecodeLenient(texts[i], want, alphabets[i]);
+        b64::DecodeLenientCpp(texts[i].data(), texts[i].size(), want, alphabets[i]);
         uint64_t n = okay_base64_decode_lenient(texts[i].data(), texts[i].size(), out.data(), out.size(), int32_t(alphabets[i]));
         if (std::vector<uint8_t>(out.begin(), out.begin() + long(n)) != want) ++bad;
     }
@@ -93,7 +93,7 @@ int main() {
     bad = 0;
     for (int i = 0; i < kCount; ++i) {
         std::vector<uint8_t> want;
-        bool ok = b64::DecodePadded(texts[i], want, alphabets[i]);
+        bool ok = b64::DecodePaddedCpp(texts[i].data(), texts[i].size(), want, alphabets[i]);
         uint64_t n = 0;
         bool got = okay_base64_decode_padded(texts[i].data(), texts[i].size(), out.data(), out.size(), &n, int32_t(alphabets[i]));
         accepted += ok;
@@ -107,7 +107,7 @@ int main() {
     bad = 0;
     for (int i = 0; i < kCount; ++i) {
         std::vector<uint8_t> want;
-        bool ok = b64::DecodeUnpadded(texts[i], want, alphabets[i]);
+        bool ok = b64::DecodeUnpaddedCpp(texts[i].data(), texts[i].size(), want, alphabets[i]);
         uint64_t n = 0;
         bool got = okay_base64_decode_unpadded(texts[i].data(), texts[i].size(), out.data(), out.size(), &n, int32_t(alphabets[i]));
         accepted += ok;
@@ -118,18 +118,22 @@ int main() {
 
     if (TimingWanted()) {
         std::vector<uint8_t> big = Bytes(1 << 20);
-        std::string text = b64::Encode(big);
+        std::string text = b64::EncodeCpp(big.data(), big.size());
         std::vector<uint8_t> dec, buf(text.size() + 16);
         volatile uint64_t sink = 0;
-        double a = BestSeconds([&] { sink = b64::Encode(big).size(); });
+        double a = BestSeconds([&] { sink = b64::EncodeCpp(big.data(), big.size()).size(); });
         double b = BestSeconds([&] { sink = okay_base64_encode(big.data(), big.size(), buf.data(), buf.size(), 0, true); });
         TimingLine("encode 1 MiB", a, b, double(big.size()), "byte");
-        a = BestSeconds([&] { dec.clear(); b64::DecodeLenient(text, dec); sink = dec.size(); });
+        a = BestSeconds([&] { dec.clear(); b64::DecodeLenientCpp(text.data(), text.size(), dec); sink = dec.size(); });
         b = BestSeconds([&] { sink = okay_base64_decode_lenient(text.data(), text.size(), buf.data(), buf.size(), 0); });
         TimingLine("lenient 1 MiB", a, b, double(big.size()), "byte");
-        a = BestSeconds([&] { sink = b64::DecodePadded(text, dec); });
+        a = BestSeconds([&] { sink = b64::DecodePaddedCpp(text.data(), text.size(), dec); });
         b = BestSeconds([&] { uint64_t n; sink = okay_base64_decode_padded(text.data(), text.size(), buf.data(), buf.size(), &n, 0); });
         TimingLine("padded 1 MiB", a, b, double(big.size()), "byte");
+        std::string url = b64::EncodeCpp(big.data(), big.size(), b64::Alphabet::Url, false);
+        a = BestSeconds([&] { sink = b64::DecodeUnpaddedCpp(url.data(), url.size(), dec, b64::Alphabet::Url); });
+        b = BestSeconds([&] { uint64_t n; sink = okay_base64_decode_unpadded(url.data(), url.size(), buf.data(), buf.size(), &n, 1); });
+        TimingLine("unpadded 1 MiB", a, b, double(big.size()), "byte");
         (void)sink;
     }
     std::printf("%s\n", DifferTotal() ? "DIFFERENT" : "identical");

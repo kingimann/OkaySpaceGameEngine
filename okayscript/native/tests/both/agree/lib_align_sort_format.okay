@@ -1,0 +1,15 @@
+// design note 184: text alignment and digit groups, PartialSort and Reverse, DateTime.Format on both sides
+import okay.text
+import okay.time
+print($"[{text.AlignLeft("ab", 5)}] [{text.AlignRight("42", 5, '0')}] [{text.AlignCenter("ab", 5, '*')}] [{"héllo".AlignRight(7)}] [{text.AlignLeft("toolong", 3)}]")
+print($"{text.GroupDigits(-1234567)} {text.GroupDigits(0)} {text.GroupDigits(999)} {text.GroupDigits(1000, '.')} {text.GroupDigits(-9223372036854775808)}")
+List<long> xs = [9, 3, 7, 1, 8, 2, 6, 4, 5, 0]
+xs.PartialSort(3)
+print($"{xs[0]} {xs[1]} {xs[2]}")
+xs.Reverse()
+print(xs.Join(","))
+List<string> names = ["d", "a", "c", "b"]
+names.PartialSortBy(2, (string a, string b) => a > b)
+print($"{names[0]} {names[1]}")
+time.DateTime t = time.FromUnix(1700000000, 120000000)
+print(t.Format("%a %d %b %Y %H:%M:%S.%L (%A, %B, day %j) %I %p %% %q"))

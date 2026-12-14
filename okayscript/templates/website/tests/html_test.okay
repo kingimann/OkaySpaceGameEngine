@@ -1,0 +1,16 @@
+module html_test
+import okay.test
+import okay.text
+import html
+
+@test
+function EscapesMarkup() {
+    test.Equal(html.Escape("<a href=\"x\">Tom & Jerry's</a>").AsStr(), "&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&#39;s&lt;/a&gt;")
+}
+
+@test
+function PageHasTitleAndBody() {
+    string page = html.Page("Site", "A < B", "<p>hi</p>\n")
+    test.True(text.Contains(page.AsStr(), "<title>A &lt; B - Site</title>"))
+    test.True(text.Contains(page.AsStr(), "<p>hi</p>"))
+}

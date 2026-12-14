@@ -1,6 +1,6 @@
 module simd_float
 
-import okay.math
+
 
 // f32x4 and f64x2 (design note 61): every operation, printed as a mix of the lanes' bits (h = h * 1000003 + bits,
 // as unsigned long, wrapping). The expected lines are the IEEE 754 results rounded to nearest, lane by lane; Min is

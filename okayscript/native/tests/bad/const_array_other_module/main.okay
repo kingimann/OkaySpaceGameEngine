@@ -1,0 +1,6 @@
+module main
+import tables
+
+function main() {
+    tables.SEEDS[0] = 1
+}

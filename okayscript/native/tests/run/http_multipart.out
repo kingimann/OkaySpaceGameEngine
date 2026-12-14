@@ -1,0 +1,24 @@
+[title] file false [] text/plain 12 bytes [Hello, world]
+[photo] file true [cat "1".png] image/png 25 bytes [‰PNG
+--XyZnot-a-boundary]
+[empty] file true [] text/plain 0 bytes []
+title = Hello, world, missing = none
+photo found true
+[title] file false [] text/plain 12 bytes [Hello, world]
+[photo] file true [cat "1".png] image/png 25 bytes [‰PNG
+--XyZnot-a-boundary]
+[empty] file true [] text/plain 0 bytes []
+title = Hello, world, missing = none
+photo found true
+bad message: the body is not multipart/form-data
+bad message: a multipart body needs a boundary of 1 to 70 characters
+bad message: the boundary is not in the body
+bad message: a part with no Content-Disposition name
+bad message: a part does not end with the boundary
+[a] file false [] text/plain 0 bytes []
+title = none, missing = none
+photo found false
+attachment; filename="report.pdf"
+attachment; filename="ra_p port __.pdf"; filename*=UTF-8''ra%22p%20port%20%C3%A9.pdf
+x.txt
+a;b

@@ -1,0 +1,10 @@
+// Warnings are printed after the mistakes of the same run (design note 117); the exit code is the mistake's.
+module with_error
+
+function Work(int a, int spare) -> int {
+    return a + missing
+}
+
+function main() {
+    print(Work(1, 2))
+}

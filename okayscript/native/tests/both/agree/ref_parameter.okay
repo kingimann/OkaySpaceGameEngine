@@ -1,0 +1,7 @@
+// A `ref` parameter changes the caller's variable on both sides (design note 139; it was a VM refusal before).
+function Bump(ref long n) {
+    n += 1
+}
+long a = 1
+Bump(ref a)
+print(a)

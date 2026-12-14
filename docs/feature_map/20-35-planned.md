@@ -809,7 +809,7 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **Docs:** `docs/engine/optimization_tools.md`
 - **Tests:** `optimize_simplify`, `visibility_lod`
 - **Status:** Partial - `LODGroup` is a component with an Inspector, distances or screen size, Generate LODs and Scene-view rings. OpenGL, Direct3D 11, Direct3D 12 and the software renderer pick the level with `SelectLod`. The mip budget is still unused.
-- **Exists today:** A Mesh Renderer with an LOD Group switches meshes by distance or screen size in every backend. Hysteresis uses the last choice. Skinned meshes stay on the full mesh. Generate builds 100/50/25/10 percent levels.
+- **Exists today:** A Mesh Renderer with an LOD Group switches meshes by distance or screen size in every backend. Hysteresis uses that camera's last choice (one memory per camera). OkayRenderer cross-fades a change of level with a dither ("Smooth detail changes"); the other backends switch in one frame. Skinned meshes stay on the full mesh. Generate builds 100/50/25/10 percent levels. Imported meshes get screen-size groups. The quality level's "Detail of far objects" scales every group's switch points (`visibility::LodBias`).
 - **Work packages:**
   1. M - `LODGroup` component (levels, thresholds, fade) with serializer entry and Inspector. Depends on: #574 (on main).
   2. M - Software, GL and D3D11 visibility passes pick the level with `SelectLod` per camera and shadow pass. Depends on: package 1.
@@ -1075,15 +1075,16 @@ About 61 sub-areas. Work packages use S (a day or less), M (a few days), L (a we
 - **What:** Small level-dressing pieces: a picture projected onto walls and floors, and a rope or wire that hangs between two points.
 - **Parts:**
   - 29.4.1 Decal projector - `Components/Decal` - projects a picture along the object's forward axis onto the surfaces inside its box, as a thin mesh cut from the triangles it touches (follows bumps and corners, draws in every renderer); built on Project, not every frame
+  - 29.4.3 Projected decal in OkayRenderer - `Components/Decal`, `Render/OkayRenderer/Decals` - drawn every frame in the lit program (no cut mesh there): base colour, a normal picture and roughness inside the box, fading by angle (`maxAngle`, `angleFade`), toward the box's far end and by camera distance (`fadeDistance`); follows a moving or parented object; with compute every decal in view (up to 256) through the light clusters, without it the 8 that look largest; pictures in tiles of the lit program's data picture (no extra sampler)
   - 29.4.2 Cable - `Components/Cable` - a parabola with sag between this object (or a named one) and another, laid on a Line Renderer; follows its end objects in the editor and in Play; visual only
-- **Code:** `Components/Decal`, `Components/Cable`, `Render/SurfaceRaycast`, `editor/LevelTools.*`
+- **Code:** `Components/Decal`, `Components/Cable`, `Render/SurfaceRaycast`, `Render/OkayRenderer/Decals`, `editor/LevelTools.*`
 - **API:** `Decal::Project`, `Cable::Curve`, `Cable::Rebuild`, `Cable::Length`
 - **Editor:** GameObject > Effects > Decal Projector, GameObject > Effects > Cable, Add Component > Rendering, Inspector with a Project button
 - **Docs:** `docs/editor/level_tools.md`
-- **Tests:** `foliage`, `save_coverage`
-- **Status:** Works - both are covered by the `foliage` suite (geometry, save and load); the cable and decal were shown in the real editor.
-- **Exists today:** Decals do not follow surfaces that move after projection (press Project again); cables have no physics (Joint3D is the physical one).
-- **Open:** soft edge fade by angle, decals on skinned meshes, a rope that swings.
+- **Tests:** `foliage`, `save_coverage`, `okay_renderer_gl` (decals: only inside the box, the angle fade, a moving parent, 64 through the clusters)
+- **Status:** Works - both are covered by the `foliage` suite (geometry, save and load); the cable and decal were shown in the real editor. OkayRenderer's projected decal is tested on Linux / OpenGL only.
+- **Exists today:** In the old renderers decals do not follow surfaces that move after projection (press Project again; OkayRenderer projects every frame); cables have no physics (Joint3D is the physical one); OkayRenderer draws up to 256 decals at once where the device has compute (8 without).
+- **Open:** decals on skinned meshes in the old renderers, a rope that swings.
 - **Related:** 29.2, 2.6, 6.1
 - **Words:** decal, projector, stain, crack, bullet hole, sign, cable, rope, wire, sag, power line, hanging
 - **Seen as:** need a dirt patch on a wall; wires between poles are straight lines

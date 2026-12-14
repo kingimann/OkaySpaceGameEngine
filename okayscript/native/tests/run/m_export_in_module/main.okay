@@ -1,0 +1,7 @@
+// Imports a module that has `export "C"` functions and calls them as plain functions (design note 89).
+import twice
+
+function main() {
+    var p = twice.Pair { a = 3, b = 4 }
+    print($"{twice.Twice(21)} {p.Sum()} {twice.ViaC(5)}")
+}

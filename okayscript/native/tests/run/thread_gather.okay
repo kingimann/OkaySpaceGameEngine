@@ -1,6 +1,6 @@
 module thread_gather
 import okay.thread
-import okay.text
+
 
 // thread.Gather (design note 71): n tasks on threads, every one ended before Gather returns, the results in order of
 // their index. The lambda reads the caller's locals in place (a List, a string, a struct): nothing is copied.

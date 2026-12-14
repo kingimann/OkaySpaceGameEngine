@@ -1,0 +1,8 @@
+# The project file of an OkayScript TCP server (`okayscript new server template_project`).
+[project]
+name = "template_project"
+version = "0.1.0"
+kind = "server"
+main = "src/main.okay"
+
+[dependencies]

@@ -16,12 +16,18 @@
 namespace okayscript {
 namespace native {
 
-enum class Target { LinuxX64, LinuxArm64, WindowsX64 };
+// Wasm32: a WebAssembly module for a browser (OkayCodegen wasm/module.hpp, docs/design/okayscript_wasm.md); its system
+// calls keep their Linux x86-64 numbers and go to the JavaScript loader the compiler writes beside the module.
+enum class Target { LinuxX64, LinuxArm64, WindowsX64, Wasm32 };
 
-// "linux-x64", "linux-arm64", "windows-x64".
+// "linux-x64", "linux-arm64", "windows-x64", "wasm32".
 const char* TargetName(Target t);
+// What `when os == ...` and `when arch == ...` test, and the program text `os` and `arch` (design notes 48 and 157):
+// "linux", "windows" or "web"; "x64", "arm64" or "wasm32".
+const char* TargetOs(Target t);
+const char* TargetArch(Target t);
 bool ParseTarget(const std::string& name, Target& t);
-// The names, for messages: "linux-x64, linux-arm64, windows-x64".
+// The names, for messages: "linux-x64, linux-arm64, windows-x64, wasm32".
 std::string TargetNames();
 // The machine this compiler runs on, the default of --target: windows-x64 for okayscript.exe, linux-x64 otherwise.
 inline Target HostTarget() {

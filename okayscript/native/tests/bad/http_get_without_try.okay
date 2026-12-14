@@ -1,0 +1,8 @@
+module http_get_without_try
+import okay.http
+
+// Get can fail with an HttpError (no connection, a malformed answer), so it needs try or catch (OS2090)
+function main() {
+    var answer = http.Get("http://127.0.0.1:1/")
+    print(answer.status)
+}

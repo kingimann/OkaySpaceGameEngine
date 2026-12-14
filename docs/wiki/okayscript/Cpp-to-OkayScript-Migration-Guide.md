@@ -78,8 +78,8 @@ Hello, world!
 ```
 
 There is no `main` to write: the program's top-level statements run in order, and `return n` there gives the exit
-code (an explicit `function main()` returning nothing or `int` also works). `print` takes one value (an integer, float, `bool`,
-`char` or `string_view`) and adds a newline; it is always there, no import.
+code (an explicit `function main()` returning nothing or `int` also works). `print` takes a value (an integer, float, `bool`,
+`char` or `string_view`; several are written with a space between them) and adds a newline; it is always there, no import.
 
 ## Variables, numbers and casts
 
@@ -146,6 +146,30 @@ Rules that differ from C++:
 - `print` of a float writes the shortest text that reads back as the same number, and always shows it is a float
   (`3.0`, `2.5`, not `3.000000`).
 - `+ - *` overflow panics in a debug build and wraps with `--release`; see the last row of this page's first table.
+- `~x` is C++'s `~x` without the promotion: on an `unsigned char` it stays an `unsigned char` (`~(uint8_t)15` is the
+  `int` -16 in C++, 240 here).
+- `std::min(a, b)` and `std::max(a, b)` are `math.MinOrFirst(a, b)` and `math.MaxOrFirst(a, b)` (the first argument
+  when neither is smaller, so the same NaN and -0 answers); `math.Min`/`Max` are IEEE 754's minimumNumber/
+  maximumNumber, which differ from them only on NaN and two zeros. `std::nearbyint(x)` and `std::rint(x)` (default
+  rounding) are `math.RoundEven(x)`; `std::round(x)` is `math.Round(x)`.
+- `static constexpr int kTable[] = {..};` is `const int[] kTable = [..]` at module level (read only; copy it to change
+  it).
+
+```okayscript run
+import okay.math
+
+const unsigned char[] kMasks = [1, 2, 4, 8]
+unsigned char m = kMasks[3]
+print(~m)
+print(math.MinOrFirst(math.NAN, 2.0))
+print(math.RoundEven(2.5))
+```
+
+```output
+247
+nan
+2.0
+```
 
 ## Structs and methods
 
@@ -446,7 +470,8 @@ one
 0
 ```
 
-No template specialization, no non-type parameters (`template <int N>`), no variadic templates, no SFINAE.
+No template specialization, no variadic templates, no SFINAE. A non-type parameter (`template <std::size_t N>`) is a
+`const` type parameter: `struct Fixed<T, const unsigned long N>` ([Functions and Control Flow](Functions-and-Control-Flow#const-type-parameters)).
 
 ## Virtual functions: interfaces
 
@@ -504,7 +529,8 @@ text (a pointer and a length, like `std::string_view`); `string` owns its bytes 
 
 | C++ | OkayScript |
 |---|---|
-| `v.push_back(x)`, `v.pop_back()`, `v.size()` | `l.Push(x)`, `l.Pop()`, `l.Length()` |
+| `v.push_back(x)`, `v.pop_back()`, `v.size()` | `l.Add(x)` (or `Push`), `l.RemoveLast()` (or `Pop`), `l.Count()` (or `Length()`) |
+| `std::vector<int> v = {1, 2}`, `std::find(..) != end` | `List<int> l = [1, 2]`, `l.Contains(x)` (design note 126) |
 | `v[i]` (read), `v[i] = x` | `l[i]` or `l.Get(i)`; `l.At(i) = x` or `l[i] = x` |
 | `v.insert`, `v.erase(v.begin()+i)` | `l.Insert(i, x)`, `l.RemoveAt(i)` |
 | `std::sort(v.begin(), v.end())`, with a comparator | `l.Sort()`, `l.SortBy((a, b) => a > b)` |
@@ -831,14 +857,15 @@ function main() {
 main.okay:7:5: error OS2084: `counter` is a module variable that every thread shares, and `Bump` runs on the thread `spawn Bump` starts (main.okay:11) and uses it without synchronization (a data race): make it `threadlocal`, an Atomic or a Mutex, or give the thread its own value
 ```
 
-Not there yet: spawning a lambda or a method (write a function that takes the value with `own`), `std::condition_variable`
-style waits other than Channel, read-write locks, thread pools, timed waits. See [Multithreading and
-Async](Multithreading-and-Async).
+Not there yet: spawning a method (write a function that takes the value with `own`). `std::condition_variable` is
+`sync.Condition`, `std::shared_mutex` is `sync.RwLock`, `std::call_once` is `sync.Once`, `try_lock_for` is
+`Mutex.LockFor`, and a thread pool is `thread.Pool`. See [Multithreading and Async](Multithreading-and-Async).
 
 ## Raw pointers: unsafe and ptr<T>
 
 `ptr<T>` is a raw pointer. Holding one is safe; using it (`*p`, `p[i]`, `&x`, pointer arithmetic, casts between
-pointers and integers) needs an `unsafe` block or `unsafe` function (OS2009). Arithmetic counts elements, as in C.
+pointers and integers) needs an `unsafe` block or `unsafe` function (OS2009). Arithmetic counts elements, as in C,
+and so does `q - p`; C's `void*` is `ptr<void>` (cast to a `ptr<T>` before use).
 
 ```okayscript run
 struct Four { public int a; public int b; public int c; public int d }
@@ -912,14 +939,15 @@ Use this list before porting. "Planned" items have a place in the design note
 | SIMD types and intrinsics | **Experimental**: `f32x4`, `i32x4` and eight more vector types with operators and methods, no intrinsic names ([Data Types and Variables](Data-Types-and-Variables#vectors-simd)) | scalar code where a conversion is missing |
 | `printf`-style formatting, `$"..."` interpolation | not done | `string.Append`, `AppendI64`, `AppendF64` |
 | `dynamic_cast` with inheritance chains | `is`/`as` on interface values only | |
-| Variadic templates, template specialization, non-type template parameters | not done | |
+| Variadic templates, template specialization | not done | (non-type template parameters are `const` type parameters, 2026-12-10) |
 | Macros, the preprocessor | not in the language | functions and `const` |
 | Borrow check of a `string_view` taken from a `string` | **Incomplete**: not checked (design note 22.6) | do not keep `s.AsStr()` after `s` changes or ends |
 | Cycle collection for shared objects | not done | `weak` for back links |
 | A file read part by part at an offset (seek), buffered `okay.io` | **Incomplete** (design note 28.5) | read whole files or use `File` writes/reads in order |
 | Arrays over 1 MiB on the stack | **Planned** (23.2 row 23) | `List<T>` |
 | Calling C++ classes or mangled names | not planned: C functions only | wrap C++ in `extern "C"` functions |
-| macOS, Windows on ARM, WebAssembly targets | parked (CLAUDE.md rule 14) | |
+| macOS, Windows on ARM targets | parked (CLAUDE.md rule 14) | |
+| WebAssembly (`--target wasm32`) | **Experimental**: no files or sockets in a page | the native targets for those |
 
 ## Upgrading older OkayScript: okayscript migrate
 

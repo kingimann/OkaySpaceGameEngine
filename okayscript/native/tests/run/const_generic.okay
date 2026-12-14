@@ -1,0 +1,86 @@
+module const_generic
+
+// `const` generic parameters (design note 122): a number known while compiling, instead of a type.
+const SIZE = 3
+
+// A fixed-size array type generic over its length.
+struct Fixed<T, const unsigned long N> {
+    public T[N] items
+
+    public function Length(this) -> unsigned long {
+        return N
+    }
+    public function Total(this) -> T {
+        T sum = items[0]
+        for i in 1..N {
+            sum += items[i]
+        }
+        return sum
+    }
+}
+
+// a type made from the parameter: twice as long, the items repeated (T and N worked out from `Fixed<T, N>`)
+function Doubled<T, const unsigned long N>(Fixed<T, N> f) -> Fixed<T, N * 2> {
+    var out = Fixed<T, N * 2>()
+    for i in 0..N {
+        out.items[i] = f.items[i]
+        out.items[i + N] = f.items[i]
+    }
+    return out
+}
+
+// N worked out from the array given (`long[N]`)
+function Sum<const unsigned long N>(long[N] a) -> long {
+    long s = 0
+    for i in 0..N {
+        s += a[i]
+    }
+    return s
+}
+
+// written at the call: a signed one, and a negative number
+function Scaled<const int K>(int x) -> int {
+    return x * K
+}
+
+// a `const` parameter given on to another generic
+function Ones<const unsigned long N>() -> Fixed<long, N> {
+    var f = Fixed<long, N>()
+    for i in 0..N {
+        f.items[i] = 1
+    }
+    return f
+}
+
+enum Slot<const int Id> {
+    Empty,
+    Full(int value)
+}
+
+function SlotId<const int Id>(Slot<Id> _s) -> int {
+    return Id
+}
+
+function main() {
+    Fixed<int, 4> a = Fixed<int, 4> { items = [1, 2, 3, 4] }
+    print(a.Length())            // 4
+    print(a.Total())             // 10
+    Fixed<int, 2 + 2> b = a      // the same type: 2 + 2 is 4
+    print(b.Total())             // 10
+    Fixed<int, 8> d = Doubled(a)
+    print(d.Length())            // 8
+    print(d.Total())             // 20
+    Fixed<long, SIZE> c = Fixed<long, SIZE>()   // a module constant
+    c.items = [5, 6, 7]
+    print(c.Total())             // 18
+    Fixed<double, SIZE * 2> e = Fixed<double, 6>()
+    print(e.Length())            // 6
+    long[5] five = [1, 2, 3, 4, 5]
+    print(Sum(five))             // 15: N is 5
+    print(Sum<2>([7, 8]))        // 15
+    print(Scaled<3>(7))          // 21
+    print(Scaled<-2>(7))         // -14
+    print(Ones<6>().Total())     // 6
+    Slot<7> s = Slot<7>.Full(1)
+    print(SlotId(s))             // 7
+}

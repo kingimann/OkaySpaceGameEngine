@@ -1,0 +1,6 @@
+// A tuple from a call is unpacked into as many names as it has items (OS2162, design note 218).
+function Three() -> (long, long, long) {
+    return (1, 2, 3)
+}
+var (a, b) = Three()
+print(a + b)

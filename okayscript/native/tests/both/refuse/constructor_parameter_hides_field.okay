@@ -1,0 +1,8 @@
+// A constructor's parameter may not hide a field either: give it another name (OS2004, design note 144).
+class P {
+    public long x = 0
+    public constructor(long x) {
+        this.x = x
+    }
+}
+print(P(3).x)

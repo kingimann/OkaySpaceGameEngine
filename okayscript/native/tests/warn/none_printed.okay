@@ -1,0 +1,23 @@
+// --no-warnings (design note 117): nothing is printed.
+// Not reported: a name that starts with `_`, a variable that is read, one whose type has cleanup (a string frees its
+// text when it ends: holding it is a use), and a variable only a lambda reads.
+module none_printed
+
+function Work(int a) -> int {
+    var never = a * 2
+    var _kept = a * 3
+    var written = 0
+    written = a
+    written = a + 1
+    var read = a + 2
+    string text = string("held")
+    var seen = 5
+    var f = () => seen + 1
+    return read + f()
+}
+
+function main() {
+    print(Work(1))
+    var (first, second) = (1, 2)
+    print(first)
+}

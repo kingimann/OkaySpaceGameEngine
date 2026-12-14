@@ -1,0 +1,5 @@
+// An enum's case given to a long (design note 193): natively "expected long, found Color" (write `c as long`).
+enum Color { Red, Green }
+Color c = Color.Green
+long n = c
+print(n)

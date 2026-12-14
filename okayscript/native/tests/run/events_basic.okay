@@ -17,7 +17,7 @@ function Announce(string_view who, int lastHit) {
     print($"{who} died (last hit {lastHit})")
 }
 
-function Count(string_view who, int lastHit) {
+function Count(string_view _who, int _lastHit) {
     print("count")
 }
 

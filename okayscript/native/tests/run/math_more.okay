@@ -1,0 +1,122 @@
+module math_more
+import okay.math
+
+// design note 170: Expm1, Log1p, Sinh, Cosh, Tanh, Asinh, Acosh, Atanh, Cbrt, Ldexp, Frexp and NextAfter. The values
+// below are exact (whole cube roots, powers of two, signed zeros, infinities, NaN: ISO C Annex F F.10), or checked
+// against identities worked out by hand: sinh^2 - cosh^2 = -1 near 0, tanh = sinh/cosh, asinh(sinh x) = x and so on,
+// within a few ulps over 2,000 arguments. tests/math/run_math.sh compares every one with the C library on a million.
+
+unsigned long state = 88172645463325252
+
+function Next() -> unsigned long {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 7)
+    state = state ^ (state << 17)
+    return state
+}
+
+// in [lo, hi)
+function Uniform(double lo, double hi) -> double {
+    return lo + (hi - lo) * (((Next() >> 11) as long as double) * 1.1102230246251565e-16)
+}
+
+// |a - b| within n units of b's size (2^-52 relative)
+function Near(double a, double b, double n) -> bool {
+    return math.Abs(a - b) <= n * 2.220446049250313e-16 * math.Max(math.Abs(b), 2.2250738585072014e-308)
+}
+
+function main() {
+    // exact values
+    print(math.Cbrt(27.0))
+    print(math.Cbrt(-0.125))
+    print(math.Cbrt(math.Ldexp(1.0, -999)) == math.Ldexp(1.0, -333))
+    print(math.Cbrt(-0.0))
+    print(math.Cbrt(math.INF))
+    print(math.Cbrt(64.0 as float))
+    print(math.Expm1(0.0))
+    print(math.Expm1(-0.0))
+    print(math.Expm1(-math.INF))
+    print(math.Expm1(1000.0))
+    print(math.Expm1(1.0e-20))
+    print(math.Log1p(-1.0))
+    print(math.Log1p(-2.0))
+    print(math.Log1p(-0.0))
+    print(math.Log1p(1.0e-20))
+    print(math.Sinh(-0.0))
+    print(math.Sinh(-1000.0))
+    print(math.Cosh(0.0))
+    print(math.Cosh(-math.INF))
+    print(math.Tanh(-math.INF))
+    print(math.Tanh(30.0))
+    print(math.Asinh(-0.0))
+    print(math.Acosh(1.0))
+    print(math.Acosh(0.5))
+    print(math.Atanh(1.0))
+    print(math.Atanh(-1.0))
+    print(math.Atanh(2.0))
+    print(math.Ldexp(1.0, -1074))
+    print(math.Ldexp(1.0, -1075))
+    print(math.Ldexp(3.0, -1075))
+    print(math.Ldexp(1.5, 1023))
+    print(math.Ldexp(1.0, 1024))
+    print(math.Ldexp(-5.0, 3))
+    print(math.Ldexp(5e-324, 1074))
+    print(math.Ldexp(3.0 as float, -150))
+    long e = 0
+    print(math.Frexp(48.0, ref e))
+    print(e)
+    print(math.Frexp(-5e-324, ref e))
+    print(e)
+    print(math.Frexp(0.0, ref e))
+    print(e)
+    print(math.Frexp(0.75 as float, ref e))
+    print(e)
+    print(math.NextAfter(1.0, 2.0))
+    print(math.NextAfter(1.0, 0.0))
+    print(math.NextAfter(0.0, -1.0))
+    print(math.NextAfter(-0.0, 0.0))
+    print(math.NextAfter(1.7976931348623157e308, math.INF))
+    print(math.NextAfter(1.0 as float, 2.0 as float))
+    print(math.IsNan(math.NextAfter(math.NAN, 1.0)))
+    // identities over 2,000 arguments each
+    long bad = 0
+    for i in 0..2000 {
+        double x = Uniform(-20.0, 20.0)
+        double s = math.Sinh(x)
+        double c = math.Cosh(x)
+        if (!Near(math.Tanh(x), s / c, 3.0)) {
+            bad++
+        }
+        if (x > 0.0 && !Near(c + s, math.Exp(x), 4.0)) {  // for x < 0 the sum cancels
+            bad++
+        }
+        if (!Near(math.Asinh(s), x, 4.0)) {
+            bad++
+        }
+        if (x > 0.0 && x < 18.0 && !Near(math.Acosh(c), x, 1.0e4)) {  // acosh's slope is large near 1: c's rounding grows
+            bad++
+        }
+        double t = Uniform(-0.99, 0.99)
+        if (!Near(math.Tanh(math.Atanh(t)), t, 4.0)) {
+            bad++
+        }
+        double small = Uniform(-1.0, 1.0) * math.Exp2(-Uniform(1.0, 60.0))
+        if (!Near(math.Log1p(math.Expm1(small)), small, 3.0)) {
+            bad++
+        }
+        double big = Uniform(-1.0, 1.0) * math.Exp2(Uniform(-1000.0, 1000.0))
+        double r = math.Cbrt(big)
+        if (!Near(r * r * r, big, 4.0)) {
+            bad++
+        }
+        long ex = 0
+        double m = math.Frexp(big, ref ex)
+        if (math.Ldexp(m, ex) != big || math.Abs(m) < 0.5 || math.Abs(m) >= 1.0) {
+            bad++
+        }
+        if (math.NextAfter(math.NextAfter(big, math.INF), -math.INF) != big) {
+            bad++
+        }
+    }
+    print($"identities: {bad} wrong")
+}

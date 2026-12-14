@@ -1,0 +1,8 @@
+module bad_const_array
+
+// design note 155: what a constant array inside a function holds is known while compiling: a local variable is not
+function main() {
+    int n = 4
+    const int[] L = [1, n]
+    print(L[0])
+}

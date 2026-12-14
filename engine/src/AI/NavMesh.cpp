@@ -1,4 +1,5 @@
 #include "okay/AI/NavMesh.hpp"
+#include "okay/Core/NumberParse.hpp"
 #include "okay/Core/SafeCast.hpp"
 
 #include <algorithm>
@@ -470,61 +471,68 @@ bool NavMesh::RandomPointNear(const Vec3& center, float radius, std::uint32_t& s
 
 // ---- Files --------------------------------------------------------------------
 
+// Numbers are written with numparse's GText ("%g") and FixedText ("%.4f") and read with numparse::StreamReader (what
+// std::istringstream's >> does with libstdc++ in the "C" locale), so a file is written and read the same on every
+// platform; the OkayScript port (okayscript/engine/ai/navmesh_file.okay) does the same.
 std::string NavMesh::Serialize() const {
-    std::ostringstream out;
-    char buf[160];
-    out << "okaynav 1\n";
-    std::snprintf(buf, sizeof(buf), "settings %g %g %g %g %g %g\n", settings.agentRadius, settings.agentHeight,
-                  settings.maxSlope, settings.maxStep, settings.cellSize, settings.cellHeight);
-    out << buf;
-    std::snprintf(buf, sizeof(buf), "bounds %.4f %.4f %.4f %.4f %.4f %.4f\n", boundsMin.x, boundsMin.y, boundsMin.z,
-                  boundsMax.x, boundsMax.y, boundsMax.z);
-    out << buf;
-    out << "verts " << vertices.size() << "\n";
-    for (const Vec3& v : vertices) { std::snprintf(buf, sizeof(buf), "v %.4f %.4f %.4f\n", v.x, v.y, v.z); out << buf; }
-    out << "polys " << polys.size() << "\n";
-    for (const Poly& p : polys) out << "p " << p.v[0] << " " << p.v[1] << " " << p.v[2] << " " << p.v[3] << " " << p.area << "\n";
-    out << "links " << links.size() << "\n";
-    for (const Link& l : links) {
-        std::snprintf(buf, sizeof(buf), "l %d %d %.4f %.4f %.4f %.4f %.4f %.4f\n", l.from, l.to,
-                      l.a.x, l.a.y, l.a.z, l.b.x, l.b.y, l.b.z);
-        out << buf;
-    }
-    return out.str();
+    std::string out;
+    out += "okaynav 1\n";
+    out += "settings " + numparse::GText(settings.agentRadius) + " " + numparse::GText(settings.agentHeight) + " " +
+           numparse::GText(settings.maxSlope) + " " + numparse::GText(settings.maxStep) + " " +
+           numparse::GText(settings.cellSize) + " " + numparse::GText(settings.cellHeight) + "\n";
+    auto f4 = [](float v) { return numparse::FixedText(v, 4); };
+    out += "bounds " + f4(boundsMin.x) + " " + f4(boundsMin.y) + " " + f4(boundsMin.z) + " " + f4(boundsMax.x) + " " +
+           f4(boundsMax.y) + " " + f4(boundsMax.z) + "\n";
+    out += "verts " + std::to_string(vertices.size()) + "\n";
+    for (const Vec3& v : vertices) out += "v " + f4(v.x) + " " + f4(v.y) + " " + f4(v.z) + "\n";
+    out += "polys " + std::to_string(polys.size()) + "\n";
+    for (const Poly& p : polys)
+        out += "p " + std::to_string(p.v[0]) + " " + std::to_string(p.v[1]) + " " + std::to_string(p.v[2]) + " " +
+               std::to_string(p.v[3]) + " " + std::to_string(p.area) + "\n";
+    out += "links " + std::to_string(links.size()) + "\n";
+    for (const Link& l : links)
+        out += "l " + std::to_string(l.from) + " " + std::to_string(l.to) + " " + f4(l.a.x) + " " + f4(l.a.y) + " " +
+               f4(l.a.z) + " " + f4(l.b.x) + " " + f4(l.b.y) + " " + f4(l.b.z) + "\n";
+    return out;
 }
 
 bool NavMesh::Deserialize(const std::string& text, std::string* error) {
     Clear();
-    std::istringstream in(text);
+    numparse::StreamReader in(text);
     std::string tag; int version = 0;
-    if (!(in >> tag >> version) || tag != "okaynav") { if (error) *error = "not an okaynav file"; return false; }
+    in.Word(tag); in.Int(version);
+    if (in.failed || tag != "okaynav") { if (error) *error = "not an okaynav file"; return false; }
     if (version != 1) { if (error) *error = "unsupported okaynav version"; return false; }
-    std::size_t nv = 0, np = 0, nl = 0;
-    while (in >> tag) {
+    std::uint64_t nv = 0, np = 0, nl = 0;
+    for (;;) {
+        in.Word(tag);
+        if (in.failed) break;
         if (tag == "settings") {
-            in >> settings.agentRadius >> settings.agentHeight >> settings.maxSlope >> settings.maxStep
-               >> settings.cellSize >> settings.cellHeight;
+            in.Float(settings.agentRadius); in.Float(settings.agentHeight); in.Float(settings.maxSlope);
+            in.Float(settings.maxStep); in.Float(settings.cellSize); in.Float(settings.cellHeight);
         } else if (tag == "bounds") {
-            in >> boundsMin.x >> boundsMin.y >> boundsMin.z >> boundsMax.x >> boundsMax.y >> boundsMax.z;
+            in.Float(boundsMin.x); in.Float(boundsMin.y); in.Float(boundsMin.z);
+            in.Float(boundsMax.x); in.Float(boundsMax.y); in.Float(boundsMax.z);
         } else if (tag == "verts") {
-            in >> nv; if (nv > 50000000u) { if (error) *error = "too many vertices"; return false; }
-            vertices.reserve(nv);
+            in.Size(nv); if (nv > 50000000u) { if (error) *error = "too many vertices"; return false; }
+            vertices.reserve((std::size_t)nv);
         } else if (tag == "v") {
-            Vec3 v; in >> v.x >> v.y >> v.z;
-            if (in && !(std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z))) {
+            Vec3 v; in.Float(v.x); in.Float(v.y); in.Float(v.z);
+            if (!in.failed && !(std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z))) {
                 if (error) *error = "non-finite vertex";   // would make the cell grid's size garbage
                 Clear(); return false;
             }
             vertices.push_back(v);
         } else if (tag == "polys") {
-            in >> np; if (np > 50000000u) { if (error) *error = "too many polygons"; return false; }
-            polys.reserve(np);
+            in.Size(np); if (np > 50000000u) { if (error) *error = "too many polygons"; return false; }
+            polys.reserve((std::size_t)np);
         } else if (tag == "p") {
-            Poly p; in >> p.v[0] >> p.v[1] >> p.v[2] >> p.v[3];
+            Poly p; in.Int(p.v[0]); in.Int(p.v[1]); in.Int(p.v[2]); in.Int(p.v[3]);
             {   // the area is a fifth number older files do not have
-                std::string rest; std::getline(in, rest);
-                std::istringstream rs(rest); int area = 0;
-                if (rs >> area) p.area = std::clamp(area, 0, kNavAreaCount - 1);
+                std::string rest; in.Line(rest);
+                numparse::StreamReader rs(rest); int area = 0;
+                rs.Int(area);
+                if (!rs.failed) p.area = std::clamp(area, 0, kNavAreaCount - 1);
             }
             for (int k = 0; k < 4; ++k)
                 if (p.v[k] < 0 || p.v[k] >= (int)vertices.size()) {
@@ -533,19 +541,20 @@ bool NavMesh::Deserialize(const std::string& text, std::string* error) {
                 }
             polys.push_back(p);
         } else if (tag == "links") {
-            in >> nl; if (nl > 50000000u) { if (error) *error = "too many links"; return false; }
-            links.reserve(nl);
+            in.Size(nl); if (nl > 50000000u) { if (error) *error = "too many links"; return false; }
+            links.reserve((std::size_t)nl);
         } else if (tag == "l") {
-            Link l; in >> l.from >> l.to >> l.a.x >> l.a.y >> l.a.z >> l.b.x >> l.b.y >> l.b.z;
+            Link l; in.Int(l.from); in.Int(l.to);
+            in.Float(l.a.x); in.Float(l.a.y); in.Float(l.a.z); in.Float(l.b.x); in.Float(l.b.y); in.Float(l.b.z);
             if (l.from < 0 || l.to < 0 || l.from >= (int)polys.size() || l.to >= (int)polys.size()) {
                 if (error) *error = "link polygon out of range";
                 Clear(); return false;
             }
             links.push_back(l);
         } else {
-            std::string rest; std::getline(in, rest);   // a record a newer build wrote
+            std::string rest; in.Line(rest);   // a record a newer build wrote
         }
-        if (!in && !in.eof()) {
+        if (in.failed && !in.ended) {
             if (error) *error = "malformed okaynav data";
             Clear(); return false;
         }

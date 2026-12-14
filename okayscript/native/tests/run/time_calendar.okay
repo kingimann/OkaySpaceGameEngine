@@ -1,0 +1,122 @@
+module time_calendar
+import okay.time
+
+// design note 120: okay.time's lengths of time (Duration), adding them and months and years to a DateTime, ISO 8601
+// week dates, RFC 3339 text with an offset, and reading text by a Format pattern. Every expected value was worked out
+// by hand from the Gregorian calendar and ISO 8601's week rule (Thursday decides the week's year); the comments say how
+// where it is not plain.
+
+function D(long y, int m, int d, int h = 0, int mi = 0, int s = 0, int ns = 0) -> time.DateTime {
+    return time.DateTime { year = y, month = m, day = d, hour = h, minute = mi, second = s, nanosecond = ns }
+}
+
+function Read(string_view text, string_view pattern) {
+    time.DateTime t = D(1, 1, 1)
+    if (time.ParseFormat(text, pattern, ref t)) {
+        print($"{text} | {pattern} -> {t.Iso()}")
+    } else {
+        print($"{text} | {pattern} -> refused ({t.Iso()} kept)")
+    }
+}
+
+function Week(long y, int m, int d) {
+    print($"{D(y, m, d).Iso()} is {D(y, m, d).IsoWeek().Iso()}")
+}
+
+function FromWeek(long y, int w, int wd) {
+    time.DateTime t = D(1, 1, 1)
+    if (time.FromWeekDate(y, w, wd, ref t)) {
+        print($"{y}-W{w}-{wd} -> {t.Iso()}")
+    } else {
+        print($"{y}-W{w}-{wd} -> refused")
+    }
+}
+
+function main() {
+    // ---- Duration
+    print(time.Seconds(90).Iso())                    // PT1M30S
+    print(time.Hours(26).Plus(time.Minutes(3)).Plus(time.Seconds(4)).Plus(time.Milliseconds(500)).Iso())
+    time.Duration half = time.Milliseconds(-500)     // seconds -1, nanosecond 500000000
+    print($"{half.seconds} {half.nanosecond} {half.Iso()} {half.TotalNanoseconds()} {half.IsNegative()}")
+    print($"{time.Nanoseconds(0).Iso()} {time.Days(1).Iso()} {time.Nanoseconds(-1).Iso()} {time.Nanoseconds(1500000001).Iso()}")
+    print($"{time.Seconds(1) < time.Milliseconds(1500)} {time.Milliseconds(-1) < time.Nanoseconds(0)} {time.Hours(1) == time.Minutes(60)}")
+    print(time.Seconds(5).Minus(time.Milliseconds(5250)).Iso())  // -0.25 s
+    // 2024-02-28T12:00:00.25Z to 2024-03-01T00:00:00Z: 24 h to 29 Feb 12:00, 12 h more, less 0.25 s
+    time.DateTime t1 = D(2024, 2, 28, 12, 0, 0, 250000000)
+    time.DateTime t2 = D(2024, 3, 1)
+    print($"{t2.Since(t1).Iso()} {t1.Since(t2).Iso()} {t1 < t2} {t2.Compare(t1)}")
+
+    // ---- adding
+    time.DateTime base = time.FromUnix(1700000000)   // 2023-11-14T22:13:20Z
+    print(base.AddSeconds(7200).Iso())               // past midnight: 2023-11-15T00:13:20Z
+    print(base.AddDays(-14).Iso())                   // 2023-10-31T22:13:20Z
+    print(time.DateTime().Add(time.Milliseconds(-1)).Iso())
+    print(D(2024, 3, 1, 0, 30).Subtract(time.Hours(1)).Iso())  // into the leap day
+    print(base.Add(time.Days(1)).Since(base).Iso())
+
+    // ---- months and years: the day is cut to the month's last day
+    time.DateTime jan31 = D(2024, 1, 31, 10)
+    print($"{jan31.AddMonths(1).Iso()} {jan31.AddMonths(2).Iso()} {jan31.AddMonths(13).Iso()}")
+    print($"{D(2024, 3, 31).AddMonths(-1).Iso()} {D(2023, 3, 31).AddMonths(-1).Iso()}")
+    print($"{D(2024, 12, 15).AddMonths(1).Iso()} {D(2024, 1, 15).AddMonths(-1).Iso()} {D(2024, 1, 15).AddMonths(-25).Iso()}")
+    time.DateTime leap = D(2024, 2, 29, 23, 59, 59, 5000000)
+    print($"{leap.AddYears(1).Iso()} {leap.AddYears(4).Iso()} {leap.AddYears(-2025).Iso()}")
+
+    // ---- ISO 8601 week dates
+    Week(2020, 12, 31)   // a Thursday: 2020-W53-4
+    Week(2021, 1, 3)     // a Sunday whose Thursday is 2020-12-31: 2020-W53-7
+    Week(2024, 12, 30)   // a Monday whose Thursday is 2025-01-02: 2025-W01-1
+    Week(2021, 1, 4)
+    Week(2008, 12, 29)
+    Week(2010, 1, 3)
+    print($"weeks: 2015 {time.WeeksInYear(2015)}, 2020 {time.WeeksInYear(2020)}, 2021 {time.WeeksInYear(2021)}, 2024 {time.WeeksInYear(2024)}, 2026 {time.WeeksInYear(2026)}")
+    FromWeek(2020, 53, 4)
+    FromWeek(2025, 1, 1)
+    FromWeek(2009, 53, 7)
+    FromWeek(2021, 53, 1)   // 2021 has 52 weeks
+    FromWeek(2020, 0, 1)
+    FromWeek(2020, 1, 8)
+
+    // ---- RFC 3339 with an offset
+    time.DateTime noon = time.FromUnix(1719835200)   // 2024-07-01T12:00:00Z
+    print($"{noon.IsoOffset(7200)} {noon.IsoOffset(-19800)} {noon.IsoOffset(0)} {noon.IsoOffset(3208)}")
+    print(D(2024, 1, 1, 0, 0, 0, 120000000).IsoOffset(-3600))
+    time.DateTime p = time.DateTime()
+    int off = 99
+    print($"{time.ParseIsoOffset("2024-07-01T14:00:00+02:00", ref p, ref off)} {p.Iso()} {off} {p.IsoOffset(off)}")
+    print($"{time.ParseIsoOffset("2024-07-01T06:30:00.5-05:30", ref p, ref off)} {p.Iso()} {off}")
+    print($"{time.ParseIsoOffset("2024-07-02", ref p, ref off)} {p.Iso()} {off}")
+    off = 99
+    print($"{time.ParseIsoOffset("2024-07-01T14:00:00+24:00", ref p, ref off)} {p.Iso()} {off}")
+    print($"{time.ParseIsoOffset("2024-07-01T14:00:00", ref p, ref off)} {off}")
+
+    // ---- reading by a pattern
+    Read("Tue 14 Nov 2023 22:13", "%a %d %b %Y %H:%M")
+    Read("Wed 14 Nov 2023 22:13", "%a %d %b %Y %H:%M")   // 14 Nov 2023 was a Tuesday
+    Read("20240229", "%Y%m%d")
+    Read("20230229", "%Y%m%d")
+    Read("2023-318", "%Y-%j")                           // day 318 of 2023 is 14 November
+    Read("2023-366", "%Y-%j")
+    Read("2024-366", "%Y-%j")
+    Read("2023-11-15 (day 318)", "%Y-%m-%d (day %j)")   // the day of the year does not agree
+    Read("12:30 AM", "%I:%M %p")
+    Read("12:30 PM", "%I:%M %p")
+    Read("12:30", "%I:%M")                               // %I needs %p
+    Read("13 AM", "%H %p")
+    Read("2024-02-29 08:30:05.250", "%Y-%m-%d %H:%M:%S.%L")
+    Read("2024%", "%Y%%")
+    Read("2024-02-29x", "%Y-%m-%d")
+    Read("12345-01-01", "%Y-%m-%d")
+    Read("-0044-03-15", "%Y-%m-%d")
+    Read("Monday, March 04 2024", "%A, %B %d %Y")
+    Read("monday, March 04 2024", "%A, %B %d %Y")       // case counts
+    Read("2024-1-5", "%Y-%m-%d")                         // 2 digits each
+    Read("24:00", "%H:%M")
+    Read("Mo\u{e9}", "%a")                            // not English, and the name's end inside a character
+    Read("100%x 2024", "100%x %Y")                       // an unknown mark is read as Format writes it
+    string_view pattern = "%A, %B %d %Y %I:%M:%S.%L %p (day %j)"
+    time.DateTime w = D(2023, 11, 14, 22, 13, 20, 123000000)
+    string written = w.Format(pattern)
+    time.DateTime back = time.DateTime()
+    print($"{written} read back: {time.ParseFormat(written.AsStr(), pattern, ref back) && back == w}")
+}

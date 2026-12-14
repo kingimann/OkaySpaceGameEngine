@@ -222,8 +222,11 @@ void TestHostile() {
         Bytes f = Header(4, 4, 1, PF_FOURCC, "DX10", 0, 0, 0, 0, 0); Dx10(f, dxgi); f = with(f);
         err.clear(); CHECK(!ReadDds(f.data(), f.size(), &img, &err) && !err.empty());
     }
-    Bytes cube = Header(4, 4, 1, PF_FOURCC, "DX10", 0, 0, 0, 0, 0); Dx10(cube, 71, 0x4); cube = with(cube);
-    err.clear(); CHECK(!ReadDds(cube.data(), cube.size(), &img, &err) && !err.empty());
+    // (A DX10 cube map is read now: TestCubesAndBptc.) A cube whose six faces are not all there is refused.
+    Bytes cube = Header(4, 4, 1, PF_FOURCC, "DXT1", 0, 0, 0, 0, 0, 0x200 | 0x400 | 0x800); cube = with(cube);
+    err.clear(); CHECK(!ReadDds(cube.data(), cube.size(), &img, &err) && err.find("missing faces") != std::string::npos);
+    Bytes s96 = Header(4, 4, 1, PF_FOURCC, "DX10", 0, 0, 0, 0, 0); Dx10(s96, 96); s96 = with(s96);   // signed BC6H
+    err.clear(); CHECK(!ReadDds(s96.data(), s96.size(), &img, &err) && err.find("signed BC6H") != std::string::npos);
     Bytes arr = Header(4, 4, 1, PF_FOURCC, "DX10", 0, 0, 0, 0, 0); Dx10(arr, 71, 0, 6); arr = with(arr);
     err.clear(); CHECK(!ReadDds(arr.data(), arr.size(), &img, &err) && !err.empty());
     // premultiplied DXT2 / DXT4 would draw too dark: refused with a message
@@ -495,12 +498,73 @@ void TestImportCache() {
 
 } // namespace
 
+void TestCubesAndBptc() {
+    RUN_SUITE("cube maps, BC6H and BC7 (file layout only)");
+    std::string err;
+    // BC6H (DXGI 95) and BC7 (98, 99 sRGB): 16-byte blocks, read as they are.
+    for (std::uint32_t dxgi : {95u, 98u, 99u}) {
+        Bytes f = Header(8, 4, 1, PF_FOURCC, "DX10", 0, 0, 0, 0, 0); Dx10(f, dxgi);
+        for (int i = 0; i < 2 * 16; ++i) f.push_back(std::uint8_t(i * 7));
+        DdsImage img;
+        CHECK(ReadDds(f.data(), f.size(), &img, &err));
+        CHECK(img.format == (dxgi == 95 ? DdsFormat::BC6H : DdsFormat::BC7) && img.srgb == (dxgi == 99) && img.faces == 1);
+        CHECK(img.mips.size() == 1 && img.mips[0].size() == 32 && img.mips[0][1] == 7);
+        CHECK(DdsLevelBytes(img.format, 8, 4) == 32 && DdsLevelBytes(img.format, 1, 1) == 16 && DdsNeedsGpuDecode(img.format));
+        // No CPU decoder: refused with the reason.
+        std::vector<std::uint8_t> rgba;
+        std::string why;
+        CHECK(!DdsLevelToRGBA8(img, 0, &rgba, &why) && why.find("BPTC") != std::string::npos);
+        if (dxgi == 98) EveryTruncation(f, "bc7 8x4");
+        // Written back: the same bytes read again.
+        const Bytes w = WriteDds(img);
+        DdsImage again;
+        CHECK(!w.empty() && ReadDds(w.data(), w.size(), &again, &err) && again.format == img.format && again.srgb == img.srgb &&
+              again.mips == img.mips);
+    }
+    // Cube maps: the caps2 flags with all six faces (BC1 4x4, 3 levels each), and the DX10 header's TEXTURECUBE (BC7).
+    {
+        Bytes f = Header(4, 4, 3, PF_FOURCC, "DXT1", 0, 0, 0, 0, 0, 0x200 | 0xFC00);
+        for (int face = 0; face < 6; ++face)
+            for (int l = 0; l < 3; ++l)
+                for (int i = 0; i < 8; ++i) f.push_back(std::uint8_t(face * 16 + l * 4 + i));
+        DdsImage img;
+        CHECK(ReadDds(f.data(), f.size(), &img, &err));
+        CHECK(img.faces == 6 && img.Levels() == 3 && img.mips.size() == 18);
+        if (img.mips.size() == 18) CHECK(img.mips[5][0] == 1 * 16 + 2 * 4 && img.mips[17][7] == 5 * 16 + 2 * 4 + 7);   // face 1 level 2, face 5 level 2
+        // A cube cut off anywhere is refused (each face must be whole).
+        for (std::size_t cut : {f.size() - 1, f.size() - 30, std::size_t(128 + 10)}) {
+            Bytes t(f.begin(), f.begin() + (std::ptrdiff_t)cut);
+            DdsImage bad;
+            err.clear();
+            CHECK(!ReadDds(t.data(), t.size(), &bad, &err) && !err.empty());
+        }
+        const Bytes w = WriteDds(img);
+        DdsImage again;
+        CHECK(!w.empty() && ReadDds(w.data(), w.size(), &again, &err) && again.faces == 6 && again.mips == img.mips);
+        // Face 0's level as RGBA8 (the picture a CPU renderer shows for a cube).
+        std::vector<std::uint8_t> rgba;
+        CHECK(DdsLevelToRGBA8(img, 0, &rgba) && rgba.size() == 64);
+        CHECK(!DdsLevelToRGBA8(img, 3, &rgba));   // levels count per face
+    }
+    {
+        Bytes f = Header(4, 4, 1, PF_FOURCC, "DX10", 0, 0, 0, 0, 0); Dx10(f, 98, 0x4);
+        for (int i = 0; i < 6 * 16; ++i) f.push_back(std::uint8_t(i));
+        DdsImage img;
+        CHECK(ReadDds(f.data(), f.size(), &img, &err) && img.faces == 6 && img.format == DdsFormat::BC7 && img.mips.size() == 6);
+        Bytes rect = Header(8, 4, 1, PF_FOURCC, "DXT1", 0, 0, 0, 0, 0, 0x200 | 0xFC00);
+        for (int i = 0; i < 6 * 16; ++i) rect.push_back(0);
+        err.clear();
+        CHECK(!ReadDds(rect.data(), rect.size(), &img, &err) && err.find("square") != std::string::npos);
+    }
+}
+
 int main() {
     TestBc3FourColour();
     TestDxt3File();
     TestUncompressedMasks();
     TestDx10Variants();
     TestHostile();
+    TestCubesAndBptc();
     TestCacheLoadsDds();
     TestBc2RoundTrip();
     TestBudgets();

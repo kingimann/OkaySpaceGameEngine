@@ -1,0 +1,1 @@
+bad/ref_local_read_in_loop.okay:21:18: error OS2059: `first` moves out here inside a loop, so the next round would use it moved (set it again before the round ends, or `break` after the move)

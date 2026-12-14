@@ -1,0 +1,11 @@
+// `panic` takes any text (design note 211), not only a literal: here an interpolated string and a string_view variable.
+function Check(long id, long limit) {
+    string_view what = "over the limit"
+    if (id > limit) {
+        panic($"id {id} is {what} {limit}")
+    }
+}
+
+Check(3, 10)
+print("checked")
+Check(12, 10)

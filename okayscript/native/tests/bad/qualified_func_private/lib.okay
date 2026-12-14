@@ -1,0 +1,9 @@
+module lib
+
+function Hidden(int x) -> int {
+    return x
+}
+
+public function Shown(int x) -> int {
+    return Hidden(x)
+}

@@ -1,0 +1,1 @@
+bad/ct_math_negative_size.okay:4:6: error OS2021: an array needs at least 1 element, not -3

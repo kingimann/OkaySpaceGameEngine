@@ -1,0 +1,1 @@
+bad/generic_value_wrong_type.okay:5:18: error OS2002: expected (int) => int, found (long) => long

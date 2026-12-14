@@ -1,0 +1,195 @@
+module tls_client_server
+import okay.net as net
+import okay.tls as tls
+import okay.https as https
+import okay.http as http
+import okay.fs as fs
+import okay.os as os
+import okay.thread
+
+// okay.tls and okay.https over loopback (design note 198), run by run_tls.sh with OKAY_TLS_DIR (a test CA, a server
+// certificate for localhost and 127.0.0.1, a CA nothing trusts) and OKAY_TLS_PORT (openssl s_server -WWW).
+
+function Dir(string_view name) -> string {
+    string d = string("")
+    os.Env("OKAY_TLS_DIR", ref d)
+    return fs.Join(d.AsStr(), name)
+}
+
+function Trusting(string_view ca) -> tls.ClientConfig {
+    tls.ClientConfig c = tls.ClientConfig()
+    c.caFile = Dir(ca)
+    return c
+}
+
+function Answer(http.Request q) -> http.Response {
+    if (q.Path() == "/big") {
+        string b = string("")
+        for (int i = 0; i < 200000; i++) {
+            b.PushByte((97 + i % 26) as unsigned char)
+        }
+        return http.NewResponse(200, b)
+    }
+    return http.NewResponse(200, $"secure {q.method.AsStr()} {q.Path()} {q.body.AsStr()}".AsStr())
+}
+
+// The reason of a TLS refusal, cut to what the test can rely on.
+function Kind(net.NetError e) -> string {
+    match (e) {
+        Tls => {
+            string why = tls.LastError()
+            string_view w = why.AsStr()
+            if (w.Find("certificate verify failed") >= 0 || w.Find("(certificate:") >= 0) {
+                return string(if (w.Find("hostname mismatch") >= 0 || w.Find("IP address mismatch") >= 0) "refused: wrong host"
+                              else "refused: certificate not trusted")
+            }
+            return string("refused: TLS")
+        }
+        _ => return string(net.ErrorText(e))
+    }
+}
+
+function HttpKind(http.HttpError e) -> string {
+    match (e) {
+        Net(n) => return Kind(n)
+        _ => return http.ErrorText(e)
+    }
+}
+
+// A raw TLS server for one connection: reads the request's head and answers with `reply` exactly (chunked here).
+function RawServe(own net.TcpListener l, own tls.Server srv, own string reply) -> long {
+    try {
+        net.TcpStream c = try tls.Accept(l, srv, 5000)
+        string got = string("")
+        while (got.AsStr().Find("\r\n\r\n") < 0) {
+            if (try c.Read(ref got, 4096) == 0) {
+                break
+            }
+        }
+        try c.Write(reply)
+        try c.Close()
+    } catch (net.NetError e) {
+        print($"raw server: {Kind(e)}")
+    }
+    return 0
+}
+
+function main() {
+    tls.Server srv = tls.NewServer(Dir("server.pem"), Dir("server.key")) catch tls.Server()
+    print($"server context: {srv.IsOpen()}")
+    try {
+        tls.Server bad = try tls.NewServer(Dir("server.pem"), Dir("wrong.key"))
+        print(bad.IsOpen())
+    } catch (net.NetError e) {
+        print($"mismatched key: {Kind(e)}")
+    }
+    try {
+        tls.Server none = try tls.NewServer(Dir("missing.pem"), Dir("server.key"))
+        print(none.IsOpen())
+    } catch (net.NetError e) {
+        print($"missing chain: {Kind(e)}")
+    }
+
+    net.TcpListener listener = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+    net.Address at = listener.LocalAddress() catch net.Any4(0)
+    // connections: get, post, big, the plain client, untrusted CA, wrong host, IP host, system store
+    var h = spawn () => https.Serve(listener, srv, Answer, 8, 5000) catch 0
+    string base = string($"https://localhost:{at.port}")
+    try {
+        http.Response a = try https.Get($"{base.AsStr()}/hello".AsStr(), 5000, Trusting("ca.pem"))
+        print($"get: {a.status} {a.body.AsStr()}")
+        http.Response p = try https.Post($"{base.AsStr()}/up".AsStr(), "text/plain", "data", 5000, Trusting("ca.pem"))
+        print($"post: {p.status} {p.body.AsStr()}")
+        http.BodyReader big = try https.OpenGet($"{base.AsStr()}/big".AsStr(), 5000, Trusting("ca.pem"))
+        unsigned long total = 0
+        unsigned long largest = 0
+        while (true) {
+            string part = string("")
+            unsigned long n = try big.Read(ref part, 4096)
+            if (n == 0) {
+                break
+            }
+            total = total + n
+            if (n > largest) {
+                largest = n
+            }
+        }
+        print($"streamed: {total} bytes in parts of at most {largest}")
+    } catch (http.HttpError e) {
+        print($"unexpected: {HttpKind(e)}")
+    }
+    // a plain-text client to the TLS server: its handshake fails, the server goes on
+    try {
+        http.Response plain = try http.Get($"http://127.0.0.1:{at.port}/".AsStr(), 2000)
+        print(plain.status)
+    } catch (http.HttpError e) {
+        print("plain http to a TLS server: refused")
+    }
+    try {
+        http.Response u = try https.Get($"{base.AsStr()}/".AsStr(), 5000, Trusting("other_ca.pem"))
+        print(u.status)
+    } catch (http.HttpError e) {
+        print($"untrusted CA: {HttpKind(e)}")
+    }
+    try {
+        net.TcpStream s = try net.Connect(at)
+        s.SetTimeout(5000)
+        try tls.StartClient(ref s, "not-localhost.test", Trusting("ca.pem"))
+        print(s.IsTls())
+    } catch (net.NetError e) {
+        print($"wrong host: {Kind(e)}")
+    }
+    try {
+        http.Response ip = try https.Get($"https://127.0.0.1:{at.port}/ip".AsStr(), 5000, Trusting("ca.pem"))
+        print($"by IP address: {ip.status} {ip.body.AsStr()}")
+    } catch (http.HttpError e) {
+        print($"by IP address: {HttpKind(e)}")
+    }
+    try {
+        http.Response sys = try https.Get($"{base.AsStr()}/".AsStr(), 5000)
+        print(sys.status)
+    } catch (http.HttpError e) {
+        print($"the system's store (no test CA in it): {HttpKind(e)}")
+    }
+    print($"server answered {h.Join()} requests")
+
+    // chunked over TLS, read a part at a time
+    net.TcpListener l2 = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+    net.Address at2 = l2.LocalAddress() catch net.Any4(0)
+    tls.Server srv2 = tls.NewServer(Dir("server.pem"), Dir("server.key")) catch tls.Server()
+    string chunked = string("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+    for (int i = 0; i < 50; i++) {
+        chunked.Append("a\r\n0123456789\r\n")
+    }
+    chunked.Append("0\r\n\r\n")
+    var raw = spawn RawServe(l2, srv2, chunked)
+    try {
+        http.BodyReader r = try https.OpenGet($"https://localhost:{at2.port}/c".AsStr(), 5000, Trusting("ca.pem"))
+        string all = string("")
+        unsigned long parts = 0
+        while (try r.Read(ref all, 7) > 0) {
+            parts++
+        }
+        print($"chunked over TLS: {all.Length()} bytes in {parts} parts, done {r.Done()}")
+    } catch (http.HttpError e) {
+        print($"chunked over TLS: {HttpKind(e)}")
+    }
+    raw.Join()
+
+    // an independent server: openssl s_server -WWW
+    string port = string("")
+    os.Env("OKAY_TLS_PORT", ref port)
+    try {
+        http.Response o = try https.Get($"https://localhost:{port.AsStr()}/hello.txt".AsStr(), 5000, Trusting("ca.pem"))
+        print($"openssl s_server: {o.status} {o.body.AsStr()}")
+    } catch (http.HttpError e) {
+        print($"openssl s_server: {HttpKind(e)}")
+    }
+    try {
+        http.Response o = try https.Get($"https://localhost:{port.AsStr()}/hello.txt".AsStr(), 5000, Trusting("other_ca.pem"))
+        print(o.status)
+    } catch (http.HttpError e) {
+        print($"openssl s_server, untrusted CA: {HttpKind(e)}")
+    }
+    tls.Close(ref srv)
+}

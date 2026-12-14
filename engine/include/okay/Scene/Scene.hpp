@@ -540,6 +540,12 @@ public:
         float cloudDensity = 0.6f;    // 0..1 opacity of the cloud layer
         float cloudSpeed   = 1.0f;    // drift speed multiplier
         float cloudScale   = 1.0f;    // noise scale (bigger = larger clouds)
+        // The Procedural sky's air (OkayRenderer, docs/rendering/okay_renderer.md "Sky: atmosphere and clouds"): on, the
+        // sky's colours come from how air scatters sunlight and the clouds are volumetric; off, the gradient above.
+        // Saved as `skyair` when not the defaults.
+        bool  skyAtmosphere = true;
+        float skySunStrength = 16.0f;                         // the sun's brightness above the air (the sky's light)
+        Color skyGroundAlbedo = Color{0.3f, 0.3f, 0.3f, 1.0f};  // the ground's colour as the air sees it (light it gives back)
 
         // ---- Post-processing (GPU renderers; the software renderer keeps its
         // own output). With everything off / neutral the frame is untouched. ----
@@ -561,6 +567,25 @@ public:
             float ssaoPower = 1.0f;                                  // 1 = today; above 1 darker creases and crisper, below 1 wider and lighter
             bool  dof = false;
             float dofFocus = 10.0f, dofRange = 8.0f;
+            // ---- Camera effects (OkayRenderer; docs/rendering/okay_renderer.md "Camera effects"). Saved as `postcam`
+            // when not the defaults; off / neutral by default (the lens flare below is on), so no existing scene changes
+            // beyond the flare. ----
+            bool  autoExposure = false;          // exposure measured from the frame each frame, the eye adapting over time
+            float exposureCompensation = 0.0f;   // EV added to the measured exposure (+1 twice as bright)
+            float adaptationSpeed = 1.5f;        // how fast the eye adapts (per second; darkening at half this)
+            std::string gradingLut;              // a 3D lookup table: a .cube file or an N^2 x N picture ("" none)
+            float lutStrength = 1.0f;            // 0 the frame as it is .. 1 fully through the table
+            float dofFStop = 0.0f;               // depth of field from a lens: f-number (0: the focus range above)
+            float dofFocalLength = 50.0f;        // mm
+            float dofSensorHeight = 24.0f;       // mm (full frame)
+            bool  motionBlur = false;            // per-object motion blur from the frame's motion
+            float motionBlurShutter = 0.5f;      // share of the frame time the shutter is open (0.5: 180 degrees)
+            float filmGrain = 0.0f;              // 0 none .. 1 strong
+            float grainSize = 1.0f;              // pixels per grain
+            // Lens flare (OkayRenderer, round 9): dim copies and a ring of the brightest light, and the sun's star while
+            // it is in view and not hidden. On by default (rule 17); saved in `postcam` only when changed.
+            bool  lensFlare = true;
+            float lensFlareStrength = 1.0f;      // 0 none .. 1 normal .. 4 strong
         };
         PostSettings post;
 

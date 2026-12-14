@@ -1,0 +1,76 @@
++OK
+-ERR unknown command 'foo'
+-WRONGTYPE Operation against a key holding the wrong kind of value
+-NOAUTH
+:0
+:-42
+:7
+:1000
+"hello"
+""
+(nil)
+"a\r\nb"
+"\x00\xff\x7f"
+(nil)
+[]
+["hello", "world"]
+[:1, :2, :3]
+[:1, :2, :3, :4, "hello"]
+[[:1, :2, :3], [+Hello, -World]]
+["hello", (nil), "world"]
+[[[[]]]]
+(nil)
+,1.23
+,10.0
+,-1500.0
+,inf
+,-inf
+#t
+#f
+(3492890328409238509324850943850943825024385
+(-12
+-SYNTAX invalid syntax
+=txt:"Some string"
+{+first: :1, +second: :2}
+{}
+~[+orange, +apple, #t, :100, :999]
+>[+pubsub, +message, +somechannel, +this is the message]
+[:2039123, :9543892]
+[:1, :2]
++after an empty attribute
+"Hello word"
+""
+[:1, :2, :3]
+{+a: :1, +b: :2}
+[~["x", []], :5]
+{"key": [(nil), {#f: =mkd:"*a*"}]}
+46 replies, 869 splits and byte by byte: 0 wrong
+back to back in 7-byte pieces: 46 replies, 46 the same, 0 bytes left, in a reply: false
+a 100000-byte bulk string in 4096-byte pieces: 100000 bytes
+unknown type: protocol error: a reply of unknown type byte 63
+bulk without its CRLF: protocol error: a bulk string not followed by CRLF
+integer with a letter: protocol error: an integer reply that is not a whole number
+empty length: protocol error: a length that is not a count
+boolean x: protocol error: a boolean that is not 't' or 'f'
+bulk length -2: protocol error: a length that is not a count
+array count -2: protocol error: a length that is not a count
+map count -1: protocol error: a length that is not a count
+end outside a streamed aggregate: protocol error: '.' outside a streamed aggregate
+end of a counted array: protocol error: '.' outside a streamed aggregate
+big number with a letter: protocol error: a big number that is not digits
+verbatim without its format: protocol error: a verbatim string without its three-letter format and ':'
+null with text: protocol error: a null with something after '_'
+double that is no number: protocol error: a double that is not a number
+streamed string chunk without ;: protocol error: a streamed string's chunk does not start with ';'
+streamed map with a lone key: protocol error: a streamed map with a key and no value
+bulk over 512 MB: protocol error: a bulk string is longer than 512 MB
+300 arrays deep: protocol error: a reply nested deeper than the limit
+not yet complete: (incomplete)
+"*3\r\n$3\r\nSET\r\n$3\r\nkey\r\n$15\r\na\r\n*1\r\n$4\r\nPING\r\n"
+"*2\r\n$3\r\nGET\r\n$0\r\n\r\n"
+"*4\r\n$4\r\nHSET\r\n$1\r\nh\r\n$2\r\nf\x00\r\n$2\r\n\xc3\xa9\r\n"
+read back: ["SET", "key", "a\r\n*1\r\n$4\r\nPING"], bytes left 0
+OK
+none
+true
+BUSYKEY: Target key name already exists.

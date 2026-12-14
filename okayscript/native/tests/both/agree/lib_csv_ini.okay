@@ -1,0 +1,57 @@
+import okay.csv
+import okay.ini
+
+// okay.csv and okay.ini on both sides (design note 182): reading, writing, and each ReadError with its place
+var rows = csv.Read("name,score\r\n\"Smith, J\",10\n\"say \"\"hi\"\"\",\n") catch List<List<string>>()
+print(rows.Count())
+foreach (row in rows) {
+    print($"{row.Count()}: [{row.Join("|")}]")
+}
+print(csv.Write(rows) == "name,score\r\n\"Smith, J\",10\r\n\"say \"\"hi\"\"\",\r\n")
+var semi = csv.Read("a;b\n1;2", ';') catch List<List<string>>()
+print($"{semi.Count()} {semi[1][1]}")
+try {
+    var broken = try csv.Read("a,b\nc,\"d\ne")
+    print(broken.Count())
+} catch (csv.ReadError e) {
+    print(csv.Describe(e))
+}
+try {
+    var broken = try csv.Read("ab\"c")
+    print(broken.Count())
+} catch (csv.ReadError e) {
+    print(csv.Describe(e))
+}
+try {
+    var broken = try csv.Read("\"ab\"c")
+    print(broken.Count())
+} catch (csv.ReadError e) {
+    print(csv.Describe(e))
+}
+
+string_view text = "top = 1\n; a comment\n[window]\nwidth = 1280\ntitle = \"  My Game \\\"2\\\"  \"\n\n[audio]\nvolume=0.5\n"
+try {
+    var cfg = try ini.Read(text)
+    print(cfg.Get("window", "width"))
+    print($"[{cfg.Get("window", "title")}]")
+    print(cfg.Get("audio", "volume", "1"))
+    print(cfg.Get("audio", "music", "on"))
+    print($"{cfg.Has("", "top")} {cfg.Has("window", "top")}")
+    print(cfg.Sections().Join(","))
+    print(cfg.Keys("window").Join(","))
+    cfg.Set("audio", "music", "off")
+    print(cfg.Remove("window", "width"))
+    print(cfg.Remove("window", "width"))
+    print(cfg.Write())
+} catch (ini.ReadError e) {
+    print(ini.Describe(e))
+}
+string_view[3] bad = ["[open\n", "a = 1\njust text\n", "k = \"unclosed\n"]
+foreach (b in bad) {
+    try {
+        var cfg = try ini.Read(b)
+        print(cfg.Sections().Count())
+    } catch (ini.ReadError e) {
+        print(ini.Describe(e))
+    }
+}

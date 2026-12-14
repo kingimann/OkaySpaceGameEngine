@@ -49,7 +49,7 @@ update from upstream can carry it over.
 
 | File | Change | Why |
 |---|---|---|
-| (none) | | |
+| `bgfx/src/renderer_gl.cpp`, `renderer_d3d11.cpp`, `renderer_d3d12.cpp`, `renderer_vk.cpp`, `renderer_mtl.cpp`, `renderer_webgpu.cpp` | each program's record of its uniforms (`m_constantBuffer` / `constantBuffer`) is made with 8192 bytes instead of 1024 (lines marked `// okay:`) | the record takes about 10 bytes per uniform and its writer silently drops what does not fit, so a program past about 100 uniforms (OkayRenderer's lit with a custom surface's properties) left a cut record that crashed the next draw's uniform upload (found 2026-12-07 on OpenGL) |
 
 The build settings that differ from upstream's GENie build live in `CMakeLists.txt`, not in the sources:
 `BGFX_CONFIG_MULTITHREADED=0` (OkayRenderer calls bgfx from one thread), `BX_CONFIG_DEBUG=0` (bgfx takes its debug setting from it; `-DOKAY_BGFX_DEBUG=ON` turns both on, and then `OKAY_RENDERER_TRACE=1` prints bgfx's trace), the

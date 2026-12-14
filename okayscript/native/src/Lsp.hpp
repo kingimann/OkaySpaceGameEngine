@@ -7,10 +7,15 @@
 // What it does (all over the compiler's own front end, Frontend.hpp, so the editor shows exactly what
 // `okayscript check` says):
 //   initialize, initialized, shutdown, exit
-//   textDocument/didOpen, didChange (whole text each time), didClose, didSave
-//   textDocument/publishDiagnostics   the checker's error: code, message and the range of the word it points at.
-//                                     The checker stops at the first mistake, so there is at most one per check; a
-//                                     mistake in an imported file is shown in that file and at the import.
+//   textDocument/didOpen, didChange (ranges or the whole text: TextDocumentSyncKind.Incremental), didClose, didSave
+//   textDocument/publishDiagnostics   every mistake of the run and the warnings (design note 117): code, message (a
+//                                     "did you mean" as its second line) and the range of the word it points at; a
+//                                     mistake in an imported file is shown in that file and at the import. A module
+//                                     file without `main` is checked as a module.
+//   textDocument/references, documentHighlight   the places that mean the same declaration (as rename finds them)
+//   textDocument/signatureHelp        the function whose call the cursor is in, and the parameter it is at
+//   workspace/symbol                  the top-level names of the open documents' folders that contain the query
+//   textDocument/codeAction           the quick fix of a "did you mean"
 //   textDocument/hover                the type of a variable, field or expression name, a function's signature, a
 //                                     struct's fields, a constant's value
 //   textDocument/definition           where a variable, function, struct, enum, case, field, constant or module is
@@ -23,7 +28,8 @@
 //                                     constants and module variables
 // Script files (no `module` line) get the script language's own checks (okayscript::ValidateSource) and its
 // completion (okayscript::CompleteAt, Complete.hpp).
-// While the file has a mistake, hover, definition and completion use the last version of it that checked cleanly.
+// Hover, definition and completion work in a file whose mistakes are inside function bodies (the checker goes on);
+// while it does not parse or a declaration is wrong they use the last version that had neither.
 
 namespace okayscript {
 namespace native {

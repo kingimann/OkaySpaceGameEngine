@@ -1,0 +1,50 @@
+module text_hex_percent
+
+// design note 176: HexEncode/HexDecode (RFC 4648 section 8) and PercentEncode/PercentDecode (RFC 3986 sections 2.1
+// and 2.3) in okay.text. Expected values worked out by hand: 'A' is 0x41, ' ' 0x20, '/' 0x2F, 'ü' is C3 BC in UTF-8.
+// The decoders refuse broken text and leave `out` as it was; 1,000 random byte strings go through both ways.
+
+unsigned long state = 88172645463325252
+
+function Next() -> unsigned long {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 7)
+    state = state ^ (state << 17)
+    return state
+}
+
+function main() {
+    string bytes = string("")
+    bytes.PushByte(0)
+    bytes.PushByte(255)
+    bytes.Append(" Ab")
+    print(HexEncode(bytes.AsStr()))
+    print(HexEncode(bytes.AsStr(), true))
+    string out = string("kept:")
+    print($"{HexDecode("4f4B", ref out)} {out}")
+    print($"{HexDecode("abc", ref out)} {HexDecode("zz", ref out)} {out}")
+    print(PercentEncode("a b/ü~-._"))
+    print(PercentEncode("a b", true))
+    string d = string("")
+    print($"{PercentDecode("a%20b%2f%C3%BC", ref d)} [{d}]")
+    string p = string("")
+    print($"{PercentDecode("a+b", ref p, true)} [{p}]")
+    string q = string("")
+    print($"{PercentDecode("a+b", ref q)} [{q}]")
+    string r = string("x")
+    print($"{PercentDecode("%4", ref r)} {PercentDecode("%zz", ref r)} {PercentDecode("100%", ref r)} [{r}]")
+    long same = 0
+    for t in 0..1000 {
+        string s = string("")
+        for k in 0..(Next() % 12) {
+            s.PushByte((Next() % 256) as unsigned char)
+        }
+        string h = string("")
+        string u = string("")
+        if (HexDecode(HexEncode(s.AsStr()).AsStr(), ref h) && h == s &&
+            PercentDecode(PercentEncode(s.AsStr(), (t % 2) == 0).AsStr(), ref u, (t % 2) == 0) && u == s) {
+            same++
+        }
+    }
+    print($"round trips: {same} of 1000")
+}

@@ -3,12 +3,13 @@ import okay.math
 import grid_path as gp
 
 // The engine's navmesh queries (engine/src/AI/NavMesh.cpp: NavMesh::Finalize with BuildGrid, and NavMesh::FindPath,
-// FindNearestPoly and Raycast with what they call: PolysNear, Contains, HeightAt, FindPolyPath, PortalLeftRight and
-// StringPull) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md sections 80 and 81;
-// docs/status/okayscript_migration.md, "AI and navigation"). The C++ stays the engine's code; nothing in the engine calls
-// this yet. A Mesh keeps the arrays, the lookup grid and the search's scratch lists between queries, as the C++ NavMesh
-// does; Build makes one from the arrays before Finalize, FromFinalized from arrays Finalize filled in. The bake, the
-// carve, random points and the file format are not ported.
+// FindNearestPoly, SamplePosition, Raycast, RandomPoint, RandomPointNear and Area with what they call: PolysNear,
+// Contains, HeightAt, FindPolyPath, PortalLeftRight and StringPull) in OkayScript, a comparative port
+// (docs/scripting/okayscript_systems_design.md sections 80, 81 and 102; docs/status/okayscript_migration.md, "AI and
+// navigation"). The C++ stays the engine's code; nothing in the engine calls this yet. A Mesh keeps the arrays, the
+// bake settings, the lookup grid, the area sums and the search's scratch lists between queries, as the C++ NavMesh does;
+// Build makes one from the arrays before Finalize, FromFinalized from arrays Finalize filled in. The carve is
+// navmesh_carve.okay and the .okaynav file navmesh_file.okay; the bake is not ported.
 //
 // Written from our own C++ (the same float operations in the same order, the same constants) and general algorithms:
 // A* over the polygon graph (Hart, Nilsson and Raphael, 1968), with the search standing at the start point, at the
@@ -28,6 +29,22 @@ public struct Vec3 {
     public float x
     public float y
     public float z
+}
+
+// okay::NavMeshBuildSettings, laid out the same (24 bytes).
+public struct Settings {
+    public float agentRadius
+    public float agentHeight
+    public float maxSlope
+    public float maxStep
+    public float cellSize
+    public float cellHeight
+}
+
+// NavMeshBuildSettings' defaults.
+public function DefaultSettings() -> Settings {
+    return Settings { agentRadius = 0.4, agentHeight = 1.8, maxSlope = 45.0, maxStep = 0.4, cellSize = 0.25,
+                      cellHeight = 0.2 }
 }
 
 // okay::NavMesh::Poly, laid out the same (64 bytes).
@@ -73,20 +90,20 @@ public struct Filter {
 const int AREA_COUNT = 32
 
 // ---- std::min, std::max, std::clamp and fabs as the C++ calls them (the same answer for NaN and -0)
-function MinF(float a, float b) -> float {
+public function MinF(float a, float b) -> float {
     if (b < a) { return b }
     return a
 }
-function MaxF(float a, float b) -> float {
+public function MaxF(float a, float b) -> float {
     if (a < b) { return b }
     return a
 }
-function ClampF(float v, float lo, float hi) -> float {
+public function ClampF(float v, float lo, float hi) -> float {
     if (v < lo) { return lo }
     if (hi < v) { return hi }
     return v
 }
-function ClampI(int v, int lo, int hi) -> int {
+public function ClampI(int v, int lo, int hi) -> int {
     if (v < lo) { return lo }
     if (hi < v) { return hi }
     return v
@@ -100,9 +117,9 @@ function SafeInt(float f) -> int {
     return v as int
 }
 
-function Add(Vec3 a, Vec3 b) -> Vec3 { return Vec3 { x = a.x + b.x, y = a.y + b.y, z = a.z + b.z } }
-function Sub(Vec3 a, Vec3 b) -> Vec3 { return Vec3 { x = a.x - b.x, y = a.y - b.y, z = a.z - b.z } }
-function Scale(Vec3 a, float s) -> Vec3 { return Vec3 { x = a.x * s, y = a.y * s, z = a.z * s } }
+public function Add(Vec3 a, Vec3 b) -> Vec3 { return Vec3 { x = a.x + b.x, y = a.y + b.y, z = a.z + b.z } }
+public function Sub(Vec3 a, Vec3 b) -> Vec3 { return Vec3 { x = a.x - b.x, y = a.y - b.y, z = a.z - b.z } }
+public function Scale(Vec3 a, float s) -> Vec3 { return Vec3 { x = a.x * s, y = a.y * s, z = a.z * s } }
 function Mid(Vec3 a, Vec3 b) -> Vec3 { return Scale(Add(a, b), 0.5) }
 // 2D cross product on the XZ plane: above 0 when v points to the right of u (seen from above, walking along u).
 function Cross2(Vec3 u, Vec3 v) -> float { return u.x * v.z - u.z * v.x }
@@ -128,13 +145,14 @@ const float EDGE_EPS = 0.001   // Raycast's "on this side" and "inside this port
 const float NUDGE = 0.00001     // Raycast's step past a crossed side (1e-5f)
 const unsigned int STAMP_LAST = 4294967295
 
-function U(int i) -> unsigned long { return i as unsigned long }
+public function U(int i) -> unsigned long { return i as unsigned long }
 
 // A mesh with everything the queries keep between calls (okay::NavMesh's arrays after Finalize, its lookup grid and its
 // Scratch): the C interface's handle points at one. Make one with Build (from the C++'s arrays before Finalize: only
 // the corners, the areas and the links' from, to, a and b are read) or FromFinalized (from arrays Finalize already
 // filled in); the queries take it by `ref` and reuse its lists, so a query allocates nothing once they have grown.
 public struct Mesh {
+    public Settings settings
     public List<Vec3> vertices
     public List<Poly> polys
     public List<Link> links
@@ -147,6 +165,8 @@ public struct Mesh {
     public float gridCell
     public List<int> gridStart
     public List<int> gridItems
+    // NavMesh::m_cumArea: the running sum of the polygons' XZ areas (RandomPoint's weights; the last one is Area).
+    public List<float> cumArea
     // NavMesh::Scratch: the search's per-polygon state, valid where epoch[i] == stamp (so a query clears nothing), the
     // de-duplication marks of PolysNear (valid where mark[i] == markStamp), the open list and the result lists.
     public List<float> g
@@ -167,11 +187,12 @@ public struct Mesh {
     public List<int> legs
 }
 
-function EmptyMesh() -> Mesh {
+// A mesh with nothing in it (NavMesh's state after Clear): the default settings, no polygons.
+public function EmptyMesh() -> Mesh {
     var zero = Vec3 { x = 0.0, y = 0.0, z = 0.0 }
-    return Mesh { vertices = List<Vec3>(), polys = List<Poly>(), links = List<Link>(), boundsMin = zero,
+    return Mesh { settings = DefaultSettings(), vertices = List<Vec3>(), polys = List<Poly>(), links = List<Link>(), boundsMin = zero,
                   boundsMax = zero, gridW = 0, gridH = 0, gridCell = 2.0, gridStart = List<int>(),
-                  gridItems = List<int>(), g = List<float>(), parent = List<int>(), parentLink = List<int>(),
+                  gridItems = List<int>(), cumArea = List<float>(), g = List<float>(), parent = List<int>(), parentLink = List<int>(),
                   epoch = List<unsigned int>(), closed = List<bool>(), mark = List<unsigned int>(), stamp = 0,
                   markStamp = 0, heap = gp.OpenList { items = List<gp.Entry>() }, near = List<int>(),
                   pathPolys = List<int>(), pathLinks = List<int>(), left = List<Vec3>(), right = List<Vec3>(),
@@ -221,11 +242,14 @@ public function FromFinalized(Vec3[] vertices, Poly[] polys, Link[] links, Vec3 
     m.boundsMin = boundsMin
     m.boundsMax = boundsMax
     BuildGrid(ref m)
+    SumAreas(ref m)
     SizeScratch(ref m)
     return m
 }
 
-function Finalize(ref Mesh m) {
+// NavMesh::Finalize on a mesh whose vertices, polygon corners and areas and links are filled in (every corner and every
+// link's `from` in range: Valid).
+public function Finalize(ref Mesh m) {
     unsigned long np = m.polys.Length()
     for (unsigned long i = 0; i < np; i++) {
         Poly p = m.polys[i]
@@ -288,7 +312,20 @@ function Finalize(ref Mesh m) {
         m.boundsMax = Vec3 { x = 0.0, y = 0.0, z = 0.0 }
     }
     BuildGrid(ref m)
+    SumAreas(ref m)
     SizeScratch(ref m)
+}
+
+// The running sum of the polygons' XZ areas, in float as the C++ adds them.
+function SumAreas(ref Mesh m) {
+    m.cumArea.Clear()
+    m.cumArea.Reserve(m.polys.Length())
+    float acc = 0.0
+    for (unsigned long i = 0; i < m.polys.Length(); i++) {
+        Poly p = m.polys[i]
+        acc = acc + (p.maxX - p.minX) * (p.maxZ - p.minZ)
+        m.cumArea.Push(acc)
+    }
 }
 
 // The scratch lists sized once for the mesh (the end of NavMesh::Finalize).
@@ -385,7 +422,7 @@ function BuildGrid(ref Mesh m) {
 }
 
 // The polygons whose grid cells touch the box, each once, in polygon order, into m.near.
-function PolysNear(ref Mesh m, float minX, float minZ, float maxX, float maxZ) {
+public function PolysNear(ref Mesh m, float minX, float minZ, float maxX, float maxZ) {
     m.near.Clear()
     if (m.gridW <= 0 || m.gridH <= 0) { return }
     if (maxX < m.boundsMin.x || minX > m.boundsMax.x || maxZ < m.boundsMin.z || minZ > m.boundsMax.z) { return }
@@ -415,14 +452,14 @@ function PolysNear(ref Mesh m, float minX, float minZ, float maxX, float maxZ) {
 }
 
 // Whether the XZ point is inside polygon `poly`'s bounds (with kEps to spare).
-function Contains(ref Mesh m, int poly, float x, float z) -> bool {
+public function Contains(ref Mesh m, int poly, float x, float z) -> bool {
     if (poly < 0 || U(poly) >= m.polys.Length()) { return false }
     Poly p = m.polys[U(poly)]
     return x >= p.minX - EPS && x <= p.maxX + EPS && z >= p.minZ - EPS && z <= p.maxZ + EPS
 }
 
 // Ground height on polygon `poly` at an XZ point (bilinear across its corners).
-function HeightAt(ref Mesh m, int poly, float x, float z) -> float {
+public function HeightAt(ref Mesh m, int poly, float x, float z) -> float {
     if (poly < 0 || U(poly) >= m.polys.Length()) { return 0.0 }
     Poly p = m.polys[U(poly)]
     float w = p.maxX - p.minX
@@ -862,6 +899,90 @@ public function Raycast(ref Mesh m, Vec3 from, Vec3 to, ref Vec3 hit, ref int la
     }
     hit = to
     return true
+}
+
+// NavMesh::SamplePosition: the closest point on the mesh within maxDistance across and twice that in height; -1 (and
+// `out` unchanged) when there is none.
+public function SamplePosition(ref Mesh m, Vec3 p, float maxDistance, ref Vec3 out) -> int {
+    var ext = Vec3 { x = maxDistance, y = maxDistance * 2.0, z = maxDistance }
+    return FindNearestPoly(ref m, p, ext, ref out)
+}
+
+// NavMesh::Area: the walkable XZ area (the last running sum), 0 for an empty mesh.
+public function Area(ref Mesh m) -> float {
+    unsigned long n = m.cumArea.Length()
+    if (n == 0) { return 0.0 }
+    return m.cumArea[n - 1]
+}
+
+// NavMesh's Rand01: a 32-bit linear congruential step (multiplier 1664525, increment 1013904223), then the top 24 of
+// the low 32 bits as a fraction in [0, 1).
+public function Rand01(ref unsigned int seed) -> float {
+    seed = seed *% 1664525 +% 1013904223
+    return ((seed >> 8) & 16777215) as float / 16777216.0
+}
+
+// std::lower_bound over the running sums: the first index whose sum is not below r, by the C++ library's halving steps
+// (the same steps give the same index even where a NaN breaks the order).
+function LowerBound(ref Mesh m, float r) -> unsigned long {
+    unsigned long first = 0
+    unsigned long len = m.cumArea.Length()
+    while (len > 0) {
+        unsigned long half = len >> 1
+        unsigned long middle = first + half
+        if (m.cumArea[middle] < r) {
+            first = middle + 1
+            len = len - half - 1
+        } else {
+            len = half
+        }
+    }
+    return first
+}
+
+// NavMesh::RandomPoint: a polygon picked by area (one draw), then a point in its rectangle (one draw for x, one for z)
+// at the ground height there. False (nothing drawn) for an empty mesh or one with no area.
+public function RandomPoint(ref Mesh m, ref unsigned int seed, ref Vec3 out) -> bool {
+    unsigned long n = m.polys.Length()
+    if (n == 0 || m.cumArea.Length() == 0) { return false }
+    float total = m.cumArea[m.cumArea.Length() - 1]
+    if (total <= 0.0) { return false }
+    float r = Rand01(ref seed) * total
+    unsigned long pi = LowerBound(ref m, r)
+    if (pi >= n) { pi = n - 1 }
+    Poly p = m.polys[pi]
+    float fx = Rand01(ref seed)
+    float x = p.minX + (p.maxX - p.minX) * fx
+    float fz = Rand01(ref seed)
+    float z = p.minZ + (p.maxZ - p.minZ) * fz
+    out = Vec3 { x = x, y = HeightAt(ref m, pi as int, x, z), z = z }
+    return true
+}
+
+const float TWO_PI = 6.2831853        // RandomPointNear's 6.2831853f
+const float NEAR_SLACK = 0.001       // RandomPointNear's 1e-3f
+
+// NavMesh::RandomPointNear: up to 12 tries of a point in the disc (an angle, then a distance from the square root of a
+// draw, so the points are even over the area) snapped to the mesh and kept when within the radius across; else the
+// point on the mesh nearest the centre (within the radius, at least 1).
+public function RandomPointNear(ref Mesh m, Vec3 center, float radius, ref unsigned int seed, ref Vec3 out) -> bool {
+    float rad = radius
+    if (rad < 0.0) { rad = 0.0 }
+    for k in 0..12 {
+        float a = Rand01(ref seed) * TWO_PI
+        float d = math.Sqrt(Rand01(ref seed)) * rad
+        var c = Vec3 { x = center.x + math.Cos(a) * d, y = center.y, z = center.z + math.Sin(a) * d }
+        var s = Vec3 { x = 0.0, y = 0.0, z = 0.0 }
+        if (SamplePosition(ref m, c, MaxF(rad * 0.5, 0.5), ref s) >= 0) {
+            float dx = s.x - center.x
+            float dz = s.z - center.z
+            if (math.Sqrt(dx * dx + dz * dz) <= rad + NEAR_SLACK) {
+                out = s
+                return true
+            }
+        }
+    }
+    return SamplePosition(ref m, center, MaxF(rad, 1.0), ref out) >= 0
 }
 
 // ---- The first interface (round 1): the C++'s finalized arrays on every call. It makes a Mesh (copies the arrays,

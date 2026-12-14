@@ -1,0 +1,2 @@
+// Without a message (OS2262)
+const assert(1 + 1 == 3)

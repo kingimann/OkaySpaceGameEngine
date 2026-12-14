@@ -1,0 +1,4 @@
+// `s[i]` past the end of a string_view panics on both sides (design note 216).
+string_view s = "hey"
+print(s[2])
+print(s[3])

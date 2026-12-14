@@ -704,6 +704,13 @@ UI::Rect FramedBar(float frac, const char* text, UI::Color32 fill, float width =
 UI::Color32 Rgbf(float r, float g, float b) { return UI::RGBA(B(r), B(g), B(b)); }
 } // namespace
 
+// UI round 13 (audit item 54): the next text goes on the same line when all of it fits there, else on the next line (in a narrow
+// Profiler, or at 150%, "16.7ms=60FPS  33.3ms=30FPS" and the "| avg ... peak" readout ran off the panel's right edge).
+static void SameLineIfFits(const char* text) {
+    UI::SameLine();
+    if (UI::GetContentRegionAvail().x + 0.5f < UI::CalcTextWidth(text)) UI::NewLine();
+}
+
 ProfilerResult DrawProfiler(ProfilerModel& m, float x, float y, float w, float h) {
     ProfilerResult res;
     const int n = ProfilerFrameCount(m);
@@ -727,7 +734,7 @@ ProfilerResult DrawProfiler(ProfilerModel& m, float x, float y, float w, float h
                 res.frameSlider = UI::GetItemRect();
             }
         } else UI::TextDisabled("(pause to scrub frames)");
-        UI::SameLine(); UI::TextDisabled("16.7ms=60FPS  33.3ms=30FPS");
+        SameLineIfFits("16.7ms=60FPS  33.3ms=30FPS"); UI::TextDisabled("16.7ms=60FPS  33.3ms=30FPS");
 
         // ---- the timeline graphs, oldest to newest ----
         const std::string ov = ProfilerOverlay(m);
@@ -755,9 +762,9 @@ ProfilerResult DrawProfiler(ProfilerModel& m, float x, float y, float w, float h
         char t[128];
         std::snprintf(t, sizeof(t), "Frame %.2f ms (%.0f FPS)", m.frameMs, m.frameMs > 0.001 ? 1000.0 / m.frameMs : 0.0);
         UI::Text(t);
-        std::snprintf(t, sizeof(t), "CPU %.2f", m.cpuMs); UI::SameLine(); UI::TextColored(140, 204, 255, t);
-        std::snprintf(t, sizeof(t), "GPU %.2f", m.gpuMs); UI::SameLine(); UI::TextColored(255, 199, 115, t);
-        std::snprintf(t, sizeof(t), "| avg %.2f  peak %.2f", m.avg, m.peak); UI::SameLine(); UI::Text(t);
+        std::snprintf(t, sizeof(t), "CPU %.2f", m.cpuMs); SameLineIfFits(t); UI::TextColored(140, 204, 255, t);
+        std::snprintf(t, sizeof(t), "GPU %.2f", m.gpuMs); SameLineIfFits(t); UI::TextColored(255, 199, 115, t);
+        std::snprintf(t, sizeof(t), "| avg %.2f  peak %.2f", m.avg, m.peak); SameLineIfFits(t); UI::Text(t);
         std::snprintf(t, sizeof(t), "Meshes %d    Triangles %d    Particles %d", m.meshes, m.triangles, m.particles);
         UI::Text(t);
 
@@ -1062,6 +1069,14 @@ PostProcessResult DrawPostProcess(PostProcessModel& m, float x, float y, float w
         box("Filmic Rendering (linear lighting + tonemap)", &p.filmic, &res.filmic);
         tip(kFilmicTip);
         slider("Exposure", &p.exposure, 0.1f, 4.0f, "%.2f", &res.exposure);
+        box("Automatic Exposure", &p.autoExposure);
+        tip("Measure the picture's brightness every frame and adjust, as an eye or a camera does (OkayRenderer, needs compute).");
+        if (p.autoExposure) {
+            slider("Exposure Compensation (EV)", &p.exposureCompensation, -4.0f, 4.0f, "%.2f");
+            tip("Brighter or darker than the measured exposure, in camera stops: +1 is twice as bright.");
+            slider("Adaptation Speed", &p.adaptationSpeed, 0.1f, 10.0f, "%.2f");
+            tip("How fast the eye adjusts after the light changes (per second). Adjusting to darkness takes twice as long.");
+        }
         {
             int t = p.tonemap >= 0 && p.tonemap < 3 ? p.tonemap : -1;
             UI::SetNextItemWidth(WithLabel(itemW, "Tonemap"));
@@ -1092,6 +1107,16 @@ PostProcessResult DrawPostProcess(PostProcessModel& m, float x, float y, float w
             slider3("Gain", p.gain, -0.5f, 0.5f);
             tip(kGainTip);
         }
+        {   // the grading look-up table: a file path (a .cube file or an N^2 x N picture)
+            static char lutBuf[260];
+            if (p.gradingLut != lutBuf) { std::snprintf(lutBuf, sizeof lutBuf, "%s", p.gradingLut.c_str()); }
+            UI::SetNextItemWidth(WithLabel(itemW, "Colour Look-up Table"));
+            if (UI::InputTextWithHint("Colour Look-up Table", "a .cube file or a strip picture", lutBuf, (int)sizeof(lutBuf),
+                                      UI::InputText_EnterReturnsTrue)) { p.gradingLut = lutBuf; ch = true; }
+            tip("Colour grading through a 3D look-up table (LUT): a .cube file from a grading tool, or a picture N x N wide "
+                "and N tall. Leave empty for none. Press Enter to use it.");
+            if (!p.gradingLut.empty()) slider("Look-up Table Strength", &p.lutStrength, 0.0f, 1.0f, "%.2f");
+        }
         slider("Vignette", &p.vignette, 0.0f, 1.0f, "%.2f", &res.vignette);
         tip(kVignetteTip);
         if (p.vignette > 0.0f) {
@@ -1116,12 +1141,34 @@ PostProcessResult DrawPostProcess(PostProcessModel& m, float x, float y, float w
             UI::SetNextItemWidth(WithLabel(itemW, "Focus Range"));
             if (UI::DragFloat("Focus Range", &p.dofRange, 0.1f, 0.1f, 500.0f, "%.1f")) ch = true;
             tip(kDofRangeTip);
+            slider("Aperture (f-stop)", &p.dofFStop, 0.0f, 22.0f, "%.1f");
+            tip("The lens opening as an f-number: smaller numbers blur more outside the focus distance, with round bokeh "
+                "highlights (OkayRenderer). 0 uses the focus range instead.");
+            if (p.dofFStop > 0.0f) {
+                slider("Focal Length (mm)", &p.dofFocalLength, 8.0f, 400.0f, "%.0f");
+                slider("Sensor Height (mm)", &p.dofSensorHeight, 4.0f, 60.0f, "%.1f");
+            }
         }
-        UI::Spacing(0.0f);
-        UI::PushTextWrapPos(0.0f);
-        UI::TextDisabled(kPostRendererNote);
-        UI::PopTextWrapPos();
-        res.note = UI::GetItemRect();
+        box("Motion Blur", &p.motionBlur);
+        tip("Blur moving objects along their motion, as a camera's open shutter does (OkayRenderer).");
+        if (p.motionBlur) {
+            slider("Shutter", &p.motionBlurShutter, 0.05f, 1.0f, "%.2f");
+            tip("The share of a frame the shutter stays open: 0.5 is a film camera's 180 degrees; more blurs longer.");
+        }
+        slider("Film Grain", &p.filmGrain, 0.0f, 1.0f, "%.2f");
+        tip("Fine moving noise like film's grain, strongest in the mid-tones. 0 is off.");
+        if (p.filmGrain > 0.0f) slider("Grain Size", &p.grainSize, 0.5f, 4.0f, "%.1f");
+        box("Lens Flare", &p.lensFlare);
+        tip("Faint coloured copies and a ring of the brightest light, as a camera lens reflects it inside, and a star of rays "
+            "around the sun while it is in view and not hidden (OkayRenderer).");
+        if (p.lensFlare) slider("Flare Strength", &p.lensFlareStrength, 0.0f, 4.0f, "%.2f");
+        if (m.rendererNote) {   // only while it applies (the editor: not with OkayRenderer on a graphics card, which draws all of this)
+            UI::Spacing(0.0f);
+            UI::PushTextWrapPos(0.0f);
+            UI::TextDisabled(kPostRendererNote);
+            UI::PopTextWrapPos();
+            res.note = UI::GetItemRect();
+        }
         res.contentHeight = ContentHeight(top);
         UI::PopStyleVar();
     }
@@ -1353,6 +1400,11 @@ HierarchyResult DrawHierarchy(const HierarchyModel& m, HierarchyState& st, float
         const UI::DrawList& dl = UI::GetWindowDrawList();
         OkPen pen{dl};
         const float spaceW = UI::CalcTextWidth("     ");
+        // UI round 15 (audit item 8): the list's fixed sizes follow m.uiScale (whole pixels); at 1 they are the old numbers exactly
+        const HierRowMetrics hm = HierMetrics(m.uiScale);
+        const float hs = hm.scale;
+        auto P = [hs](float px) { return hs == 1.0f ? px : std::round(px * hs); };
+        const float eyeW = hm.eyeW;
         const UI::Vec2 bang = UI::CalcTextSize("!");
         const bool shift = UI::IsKeyDown(UI::KeyId_Shift), ctrl = UI::IsKeyDown(UI::KeyId_Ctrl);
         const UI::Vec2 mouse = UI::GetMousePos();
@@ -1399,7 +1451,7 @@ HierarchyResult DrawHierarchy(const HierarchyModel& m, HierarchyState& st, float
                 dl.AddLine(UI::Vec2{origin.x, ry + fs + 1.0f}, UI::Vec2{origin.x + listW, ry + fs + 1.0f}, UI::GetColorU32(UI::Col_Separator), 1.0f);
                 continue;
             }
-            const float rx = m.searching ? origin.x : origin.x + row.depth * 22.0f;   // Dear ImGui's IndentSpacing in the editor
+            const float rx = m.searching ? origin.x : origin.x + row.depth * P(22.0f);   // Dear ImGui's IndentSpacing in the editor
             const float rw = origin.x + listW - rx;
             UI::PushID(ri);
             UI::SetCursorScreenPos(UI::Vec2{m.searching ? rx - 6.0f : rx, m.searching ? ry - 4.0f : ry});
@@ -1410,12 +1462,12 @@ HierarchyResult DrawHierarchy(const HierarchyModel& m, HierarchyState& st, float
             overRow = overRow || hovered;
             res.rowIndex.push_back(ri); res.rows.push_back(rr);
             const float x1 = rr.x + rr.w;
-            const bool inEye = !m.searching && mouse.x >= x1 - kHierEyeW && mouse.x <= x1;
-            const bool inLock = !m.searching && mouse.x >= x1 - kHierEyeW * 2.0f && mouse.x < x1 - kHierEyeW;
-            const bool inArrow = !m.searching && row.childCount > 0 && mouse.x >= rx && mouse.x < rx + fs + 24.0f;
-            res.arrows.push_back(row.childCount > 0 && !m.searching ? UI::Rect{rx, rr.y, fs + 24.0f, rr.h} : UI::Rect{});
-            res.eyes.push_back(m.searching ? UI::Rect{} : UI::Rect{x1 - kHierEyeW, rr.y, kHierEyeW, rr.h});
-            res.locks.push_back(m.searching ? UI::Rect{} : UI::Rect{x1 - kHierEyeW * 2.0f, rr.y, kHierEyeW, rr.h});
+            const bool inEye = !m.searching && mouse.x >= x1 - eyeW && mouse.x <= x1;
+            const bool inLock = !m.searching && mouse.x >= x1 - eyeW * 2.0f && mouse.x < x1 - eyeW;
+            const bool inArrow = !m.searching && row.childCount > 0 && mouse.x >= rx && mouse.x < rx + fs + P(24.0f);
+            res.arrows.push_back(row.childCount > 0 && !m.searching ? UI::Rect{rx, rr.y, fs + P(24.0f), rr.h} : UI::Rect{});
+            res.eyes.push_back(m.searching ? UI::Rect{} : UI::Rect{x1 - eyeW, rr.y, eyeW, rr.h});
+            res.locks.push_back(m.searching ? UI::Rect{} : UI::Rect{x1 - eyeW * 2.0f, rr.y, eyeW, rr.h});
             // the band, the highlight, the arrow
             if (!m.searching && (row.objectIndex & 1) != 0)
                 dl.AddRectFilled(UI::Vec2{origin.x, ry}, UI::Vec2{origin.x + listW, ry + rowH}, UI::RGBA(255, 255, 255, 5));
@@ -1426,15 +1478,15 @@ HierarchyResult DrawHierarchy(const HierarchyModel& m, HierarchyState& st, float
             if (m.searching) { iconX = rx + 2.0f; textX = rx; }
             else {
                 if (row.childCount > 0) {   // Dear ImGui's arrow: 0.7 of a text line, 12 pixels in
-                    const float acx = rx + 12.0f + fs * 0.5f, acy = ry + fs * 0.15f + fs * 0.5f * 0.70f;
+                    const float acx = rx + P(12.0f) + fs * 0.5f, acy = ry + fs * 0.15f + fs * 0.5f * 0.70f;
                     UI::DrawChevron(dl, UI::Vec2{acx, acy}, fs * 0.45f, row.open ? 1 : 0, tc);
                 }
-                iconX = rx + fs + 24.0f; textX = iconX;
+                iconX = rx + fs + P(24.0f); textX = iconX;
             }
             // the name, cut before the eye, the padlock and the problems marker
             const std::string tail = m.searching ? std::string() : HierTail(row.childCount, row.active);
-            const float room = m.searching ? rw - spaceW - (row.diag ? 28.0f : 6.0f)
-                                           : rw - (fs + 24.0f) - spaceW - UI::CalcTextWidth(tail.c_str()) - kHierEyeW * 2.0f - 8.0f - (row.diag ? 22.0f : 0.0f);
+            const float room = m.searching ? rw - spaceW - (row.diag ? P(28.0f) : P(6.0f))
+                                           : rw - (fs + P(24.0f)) - spaceW - UI::CalcTextWidth(tail.c_str()) - eyeW * 2.0f - P(8.0f) - (row.diag ? P(22.0f) : 0.0f);
             const bool renaming = st.renameId != 0 && st.renameId == row.id;
             const std::string shown = HierEllipsize(row.name, room, [](const std::string& t) { return UI::CalcTextWidth(t.c_str()); });
             if (!renaming) {
@@ -1452,28 +1504,28 @@ HierarchyResult DrawHierarchy(const HierarchyModel& m, HierarchyState& st, float
             const float ty0 = m.searching ? ry : rr.y, ty1 = m.searching ? ry + fs : rr.y + rr.h;
             if (m.searching) {   // the parents after the name, dim, so same-named results can be told apart
                 if (!row.path.empty()) {
-                    const float nx = rx + UI::CalcTextWidth(("     " + shown).c_str()) + 12.0f;
+                    const float nx = rx + UI::CalcTextWidth(("     " + shown).c_str()) + P(12.0f);
                     dl.AddText(UI::Vec2{nx, ry + 1.0f + kRowTextDy}, UI::GetColorU32(UI::Col_TextDisabled, 0.75f), ("in " + row.path).c_str());
                 }
-                HierDrawBadges(pen, row.badges, x1, ty0, ty1, 0.0f);
-                HierDrawDiag(pen, row.diag, x1 - 48.0f, (ty0 + ty1) * 0.5f, bang.x, bang.y);
+                HierDrawBadges(pen, row.badges, x1, ty0, ty1, 0.0f, hm);
+                HierDrawDiag(pen, row.diag, x1 - hm.diagFromRight, (ty0 + ty1) * 0.5f, bang.x, bang.y, hm);
             } else {
-                if (row.selected) dl.AddRectFilled(UI::Vec2{rr.x, rr.y}, UI::Vec2{rr.x + 3.0f, rr.y + rr.h}, kAccent);   // the accent bar
-                const float labelEnd = rx + fs + 24.0f + UI::CalcTextWidth(("     " + shown + tail).c_str()) + 8.0f;
-                HierDrawBadges(pen, row.badges, x1 - kHierEyeW * 2.0f, ty0, ty1, labelEnd);
-                HierDrawDiag(pen, row.diag, x1 - 48.0f, (ty0 + ty1) * 0.5f, bang.x, bang.y);
-                HierDrawEye(pen, row.active, x1, ty0, ty1);
-                HierDrawLock(pen, row.locked, hovered, x1, ty0, ty1);
+                if (row.selected) dl.AddRectFilled(UI::Vec2{rr.x, rr.y}, UI::Vec2{rr.x + P(3.0f), rr.y + rr.h}, kAccent);   // the accent bar
+                const float labelEnd = rx + fs + P(24.0f) + UI::CalcTextWidth(("     " + shown + tail).c_str()) + P(8.0f);
+                HierDrawBadges(pen, row.badges, x1 - eyeW * 2.0f, ty0, ty1, labelEnd, hm);
+                HierDrawDiag(pen, row.diag, x1 - hm.diagFromRight, (ty0 + ty1) * 0.5f, bang.x, bang.y, hm);
+                HierDrawEye(pen, row.active, x1, ty0, ty1, hm);
+                HierDrawLock(pen, row.locked, hovered, x1, ty0, ty1, hm);
                 if (hovered && inEye) UI::SetTooltip("%s", HierEyeTip(row.active));
                 if (hovered && inLock) UI::SetTooltip("%s", HierLockTip(row.locked));
             }
-            if (!row.diagTip.empty() && row.diag > 0 && UI::IsMouseHoveringRect(UI::Vec2{x1 - 57.0f, ty0}, UI::Vec2{x1 - 39.0f, ty1})) UI::SetTooltip("%s", row.diagTip.c_str());
+            if (!row.diagTip.empty() && row.diag > 0 && UI::IsMouseHoveringRect(UI::Vec2{x1 - hm.diagFromRight - P(9.0f), ty0}, UI::Vec2{x1 - hm.diagFromRight + P(9.0f), ty1})) UI::SetTooltip("%s", row.diagTip.c_str());
             // ---- the mouse on the row
             if (renaming) {   // the name becomes a field: Enter or leaving it renames, Escape gives up
                 UI::SetCursorScreenPos(UI::Vec2{textX + spaceW - 4.0f, ry - 2.0f});
                 FieldColors fc_;
                 UI::PushStyleVar(UI::StyleVar_FramePadding, UI::Vec2{4.0f, 1.0f});
-                UI::SetNextItemWidth(std::max(60.0f, x1 - kHierEyeW * 2.0f - (textX + spaceW - 4.0f)));
+                UI::SetNextItemWidth(std::max(P(60.0f), x1 - eyeW * 2.0f - (textX + spaceW - 4.0f)));
                 if (st.renameAge == 0) UI::SetKeyboardFocusHere();
                 const bool enter = UI::InputText("##rename", st.renameBuf, (int)sizeof st.renameBuf, UI::InputText_EnterReturnsTrue);
                 UI::PopStyleVar();

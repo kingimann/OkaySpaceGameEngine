@@ -1,0 +1,114 @@
+// OkayRenderer: the light clusters (docs/rendering/okay_renderer.md, stage 6, piece 2). The camera's view is cut into a
+// grid of clusters: tiles across the screen (in the view-projection's x and y) times depth slices (exponential between
+// near and far, so near slices are thin and far ones deep). One invocation per cluster tests every light of the frame
+// against the cluster's box and writes the list of those that can reach it; lit.okayshader (CLUSTERED) then loops over
+// its pixel's cluster's list only, instead of every light. Written from the clustered shading idea (Olsson, Billeter
+// and Assarsson 2012, "Clustered Deferred and Forward Shading"), in our own form: the cluster's sides are the planes
+// through the eye where clip x / w and y / w equal the tile's edges, its ends the slice's depths along the camera's
+// forward axis; a light is in when its sphere (the range, plus a rectangle panel's half diagonal) is not wholly
+// outside one of the six planes. A directional light is in every cluster. The test is conservative (a sphere near a
+// corner can be kept), never loses a light the pixel would see.
+// Uniforms and buffers: as lit.okayshader's CLUSTERED ones (u_cluster*, lights); clusters is written here: record
+// c * stride holds the count of lights (x) and of decals (y), the next ones a light index each (x), then a decal index
+// each. At most 32 entries per cluster (lights first, in the light list's order, then decals in theirs), at most 1024
+// lights and 256 decals in all. Decals (Decal) are tested by their box's bounding sphere (their record 0), the same way.
+shader "Okay/LightClusters";
+program;
+
+uniform vec4 u_clusterX;       // the view-projection's row 0 (world -> clip x)
+uniform vec4 u_clusterY;       // row 1 (clip y)
+uniform vec4 u_clusterW;       // row 3 (clip w)
+uniform vec4 u_clusterD;       // the depth plane: xyz the camera's forward, w -forward.eye
+uniform vec4 u_clusterGrid;    // x tiles across, y tiles up, z depth slices, w lights
+uniform vec4 u_clusterDepth;   // x near, y far, z log(far / near), w the records per cluster (1 + 32)
+uniform vec4 u_decalCount;     // y 1: the decals are in the lights buffer, z their first record, w how many (8 records each)
+buffer lights read;            // 8 records per light: position (w type), direction (w range), colour, cone, rectangle, ...
+buffer clusters write;
+
+compute(64) {
+    float c = globalId.x;
+    float tiles = u_clusterGrid.x * u_clusterGrid.y;
+    if (c < tiles * u_clusterGrid.z) {
+        float sl = floor(c / tiles);
+        float rest = c - sl * tiles;
+        float ty = floor(rest / u_clusterGrid.x);
+        float tx = rest - ty * u_clusterGrid.x;
+        // The tile's edges in clip x / w and y / w; the outer tiles reach past the screen (a pixel there is clamped in).
+        float x0 = tx / u_clusterGrid.x * 2.0 - 1.0;
+        float x1 = x0 + 2.0 / u_clusterGrid.x;
+        float y0 = ty / u_clusterGrid.y * 2.0 - 1.0;
+        float y1 = y0 + 2.0 / u_clusterGrid.y;
+        if (tx < 0.5) x0 = -1000.0;
+        if (tx > u_clusterGrid.x - 1.5) x1 = 1000.0;
+        if (ty < 0.5) y0 = -1000.0;
+        if (ty > u_clusterGrid.y - 1.5) y1 = 1000.0;
+        // The slice's depths; the first reaches the eye, the last has no far end.
+        float zn = u_clusterDepth.x * exp(u_clusterDepth.z * sl / u_clusterGrid.z);
+        float zf = u_clusterDepth.x * exp(u_clusterDepth.z * (sl + 1.0) / u_clusterGrid.z);
+        if (sl < 0.5) zn = -1000000.0;
+        if (sl > u_clusterGrid.z - 1.5) zf = 1000000000.0;
+        // The four side planes (inside where >= 0), each scaled to unit length so a distance compares with a radius.
+        vec4 pl0 = u_clusterX - u_clusterW * x0;
+        vec4 pl1 = u_clusterW * x1 - u_clusterX;
+        vec4 pl2 = u_clusterY - u_clusterW * y0;
+        vec4 pl3 = u_clusterW * y1 - u_clusterY;
+        pl0 = pl0 / max(length(pl0.xyz), 0.000001);
+        pl1 = pl1 / max(length(pl1.xyz), 0.000001);
+        pl2 = pl2 / max(length(pl2.xyz), 0.000001);
+        pl3 = pl3 / max(length(pl3.xyz), 0.000001);
+        float dl = max(length(u_clusterD.xyz), 0.000001);
+        float base = c * u_clusterDepth.w;
+        float n = 0.0;
+        for a in 0..64 {
+          if (a * 16.0 < u_clusterGrid.w && n < 32.0) {   // a block of 16 lights at a time: none past the frame's lights
+            for b in 0..16 {
+                float li = a * 16.0 + b;
+                if (li < u_clusterGrid.w && n < 32.0) {
+                    vec4 lp = lights[li * 8.0];
+                    bool hit = true;
+                    if (lp.w > 0.5) {
+                        // The light's reach: its range (where its falloff ends), a rectangle panel's half diagonal on
+                        // top, and a small margin for the rounding between this test and the pixel's cluster.
+                        vec4 lr = lights[li * 8.0 + 4.0];
+                        float rad = max(lights[li * 8.0 + 1.0].w, 0.0);
+                        if (lp.w > 2.5 && lr.x > 0.0 && lr.y > 0.0) rad += length(lr.xy);
+                        rad = rad * 1.01 + 0.01;
+                        vec4 q = vec4(lp.xyz, 1.0);
+                        float d = dot(u_clusterD, q) / dl;
+                        if (dot(pl0, q) < -rad || dot(pl1, q) < -rad || dot(pl2, q) < -rad || dot(pl3, q) < -rad) hit = false;
+                        if (d < zn - rad || d > zf + rad) hit = false;
+                    }
+                    if (hit) {
+                        clusters[base + 1.0 + n] = vec4(li, 0.0, 0.0, 0.0);
+                        n += 1.0;
+                    }
+                }
+            }
+          }
+        }
+        float nl = n;
+        if (u_decalCount.y > 0.5) {
+            for a in 0..16 {
+              if (a * 16.0 < u_decalCount.w && n < 32.0) {
+                for b in 0..16 {
+                    float di = a * 16.0 + b;
+                    if (di < u_decalCount.w && n < 32.0) {
+                        vec4 ds = lights[u_decalCount.z + di * 8.0];   // the box's bounding sphere
+                        float rad = ds.w * 1.01 + 0.01;
+                        vec4 q = vec4(ds.xyz, 1.0);
+                        float d = dot(u_clusterD, q) / dl;
+                        bool hit = true;
+                        if (dot(pl0, q) < -rad || dot(pl1, q) < -rad || dot(pl2, q) < -rad || dot(pl3, q) < -rad) hit = false;
+                        if (d < zn - rad || d > zf + rad) hit = false;
+                        if (hit) {
+                            clusters[base + 1.0 + n] = vec4(di, 0.0, 0.0, 0.0);
+                            n += 1.0;
+                        }
+                    }
+                }
+              }
+            }
+        }
+        clusters[base] = vec4(nl, n - nl, 0.0, 0.0);
+    }
+}

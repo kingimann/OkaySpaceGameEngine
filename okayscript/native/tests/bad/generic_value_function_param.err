@@ -1,0 +1,1 @@
+bad/generic_value_function_param.okay:6:9: error OS2011: `Run` cannot be used as a value: its type parameter `F` is a function type, made from the lambda a call gives it; call it instead

@@ -78,35 +78,35 @@ void ScriptIdeApp::Impl::openRename(const std::string& word) {
 
 void ScriptIdeApp::Impl::drawRename(float X, float Y, float W, float H) {
     float bx = 0, by = 0;
-    const float bw = std::min(640.0f, W - 40.0f), bh = std::min(400.0f, H - 40.0f);
+    const float bw = std::min(px(640.0f), W - 40.0f), bh = std::min(px(400.0f), H - 40.0f);
     if (beginDialog(cfg.idPrefix + "_rename", X, Y, W, H, bw, bh, bx, by)) {
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted(("Rename " + renameFrom + " to").c_str());
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 2));
-        UI::SetNextItemWidth(bw - 28);
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(2.0f)));
+        UI::SetNextItemWidth(bw - px(28.0f));
         if (renameFocus) { UI::SetKeyboardFocusHere(); renameFocus = false; }
         const bool enter = UI::InputText("##renameto", renameBuf, (int)sizeof renameBuf, UI::InputText_EnterReturnsTrue);
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 2));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(2.0f)));
         UI::Checkbox("In every script of the project (not only this file)", &renameAll);
         const std::string want = renameFrom + "\n" + renameBuf + "\n" + (renameAll ? "1" : "0");
         if (want != renamePlanned) { renamePlan = planRename(renameFrom, renameBuf, renameAll); renamePlanned = want; }
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 2));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(2.0f)));
         if (!renamePlan.error.empty()) UI::TextColored(232, 102, 92, renamePlan.error.c_str());
         else UI::TextDisabled((std::to_string(renamePlan.count) + " places in " + std::to_string(renamePlan.newTexts.size()) + " files").c_str());
-        UI::SetCursorScreenPos(UI::Vec2(bx - 4, UI::GetCursorScreenPos().y + 2));
-        const float listH = std::max(40.0f, by + bh - 60.0f - UI::GetCursorScreenPos().y);
-        if (UI::BeginChild((cfg.idPrefix + "_renamelist").c_str(), bw - 20, listH, true)) {
+        UI::SetCursorScreenPos(UI::Vec2(bx - px(4.0f), UI::GetCursorScreenPos().y + px(2.0f)));
+        const float listH = std::max(px(40.0f), by + bh - px(60.0f) - renameBelow - UI::GetCursorScreenPos().y);
+        if (UI::BeginChild((cfg.idPrefix + "_renamelist").c_str(), bw - px(20.0f), listH, true)) {
             for (std::size_t i = 0; i < renamePlan.changes.size() && i < 500; ++i) {
                 const RenameChange& c = renamePlan.changes[i];
                 const Doc* t = byKey(c.file);
                 const std::string where = (t && t->path.empty() ? t->label : relative(c.file)) + ":" + std::to_string(c.line);
                 UI::TextDisabled(where.c_str());
-                UI::TextColored(232, 102, 92, ("- " + Fit(c.before, bw - 60)).c_str());
-                UI::TextColored(98, 180, 110, ("+ " + Fit(c.after, bw - 60)).c_str());
+                UI::TextColored(232, 102, 92, ("- " + Fit(c.before, bw - px(60.0f))).c_str());
+                UI::TextColored(98, 180, 110, ("+ " + Fit(c.after, bw - px(60.0f))).c_str());
             }
         }
         UI::EndChild();
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
         const bool ok = renamePlan.error.empty() && renamePlan.count > 0;
         if ((UI::Button("Rename##apply") || enter) && ok) {
             applyRename(renameFrom, renameBuf, renameAll);
@@ -114,6 +114,10 @@ void ScriptIdeApp::Impl::drawRename(float X, float Y, float W, float H) {
         }
         UI::SameLine();
         if (UI::Button("Cancel##rename") || UI::IsKeyPressed(UI::KeyId_Escape, false)) renameOpen = false;
+        // the buttons keep the box's padding under them: at 150% the list's room for them (60 px at 100%, scaled) was too little and
+        // they sat on the box's bottom edge; the list gives up what they ran over, from the next frame on (nothing at 100%)
+        const float boxBottom = by - px(12.0f) + bh, over = UI::GetItemRectMax().y - (boxBottom - px(12.0f));
+        if (over > 0.5f) renameBelow = std::min(renameBelow + over, px(200.0f));
     }
     UI::End();
 }
@@ -149,19 +153,23 @@ bool ScriptIdeApp::Impl::applyFix(const QuickFix& f) {
 void ScriptIdeApp::Impl::drawQuickFixes() {
     Doc* d = activeDoc();
     if (!d || fixes.empty()) { fixesOpen = false; return; }
-    const UI::Vec2 at = d->code.Edit().CaretScreenPosBelow();
     const float rowH = UI::GetTextLineHeight() + 8.0f;
-    float w = 200.0f;
+    float w = px(200.0f);
     for (const QuickFix& f : fixes) w = std::max(w, UI::CalcTextWidth(f.title.c_str()) + 30.0f);
+    if (appW > 0.0f) w = std::min(w, std::max(px(200.0f), appW));   // a long fix is cut to the app's width (Fit below)
     const float h = rowH * (float)fixes.size() + 8.0f;
+    const okayscriptide::CaretPopup at = caretBox(d->code.Edit(), w, h);   // under the caret; above it at the app's bottom edge
+    caretList.on = true; caretList.at = at; caretList.h = h;
     const auto& fg = PopupBox(at.x, at.y, w, h);
     const UI::Vec2 m = UI::GetMousePos();
     int pick = -1;
     for (std::size_t i = 0; i < fixes.size(); ++i) {
         const float ry = at.y + 4 + rowH * (float)i;
+        const bool hover = m.x >= at.x && m.x < at.x + w && m.y >= ry && m.y < ry + rowH;
         if ((int)i == fixSel) fg->AddRectFilled(UI::Vec2(at.x + 3, ry), UI::Vec2(at.x + w - 3, ry + rowH), kHover, 3.0f);
-        fg->AddText(UI::Vec2(at.x + 12, ry + 4), kText, fixes[i].title.c_str());
-        if (m.x >= at.x && m.x < at.x + w && m.y >= ry && m.y < ry + rowH && UI::IsMouseClicked(0)) pick = (int)i;
+        else if (hover) fg->AddRectFilled(UI::Vec2(at.x + 3, ry), UI::Vec2(at.x + w - 3, ry + rowH), RowHoverFill(), 3.0f);
+        fg->AddText(UI::Vec2(at.x + 12, ry + 4), kText, Fit(fixes[i].title, w - 24.0f).c_str());
+        if (hover && UI::IsMouseClicked(0)) pick = (int)i;
     }
     if (!fixesFresh) {
         if (UI::IsKeyPressed(UI::KeyId_Down)) fixSel = (fixSel + 1) % (int)fixes.size();
@@ -268,12 +276,16 @@ void ScriptIdeApp::Impl::updateSignature(Doc& d) {
 void ScriptIdeApp::Impl::drawSignature(Doc& d) {
     if (sigText.empty()) return;
     UI::CodeEdit& e = d.code.Edit();
-    const UI::Vec2 below = e.CaretScreenPosBelow();
     const float lh = UI::GetTextLineHeight(), rowH = lh + 4.0f;
     const float h = rowH * (sigDoc.empty() ? 1.0f : 2.0f) + 8.0f;
     float w = std::max(UI::CalcTextWidth(sigText.c_str()), UI::CalcTextWidth(sigDoc.c_str())) + 20.0f;
-    w = std::min(w, 520.0f);
-    const float x = below.x, y = below.y - e.LineHeight() - h - 2.0f;
+    w = std::min(w, appW > 0.0f ? std::min(px(520.0f), appW) : px(520.0f));
+    // above the caret's line, 2 px clear of it; under the line when there is no room above (line 1 under the tabs). While the
+    // completion list or the quick fixes are open at the caret it takes the side they are not on, and is left out when it would
+    // have to cover them
+    const okayscriptide::CaretPopup at = caretNote(e, w, h, 2.0f);
+    if (!at.shown) return;
+    const float x = at.x, y = at.y;
     const auto& fg = PopupBox(x, y, w, h);
     fg->AddText(UI::Vec2(x + 10, y + 4), Rgb(255, 214, 140), Fit(sigText, w - 20).c_str());
     if (!sigDoc.empty()) fg->AddText(UI::Vec2(x + 10, y + 4 + rowH), kDim, Fit(sigDoc, w - 20).c_str());

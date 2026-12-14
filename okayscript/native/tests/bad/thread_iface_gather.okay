@@ -1,0 +1,21 @@
+module thread_iface_gather
+
+// CRASH-1: a lambda thread.Gather runs on several threads captures an interface value whose type may be a class.
+import okay.thread
+
+interface I { function V(this) -> long }
+
+class D : I {
+    public long v
+    public constructor() { v = 1 }
+    public function V(this) -> long { return v }
+}
+
+function Run(I x) -> List<long> {
+    return thread.Gather(8, (i) => x.V())
+}
+
+function main() {
+    var d = D()
+    print(Run(d).Length())
+}

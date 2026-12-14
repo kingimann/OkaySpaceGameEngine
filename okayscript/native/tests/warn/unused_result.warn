@@ -1,0 +1,6 @@
+warn/unused_result.okay:33:7: warning OS3008: the result of `Doubled` is not used, and the call changes nothing (`Doubled` only works out a value): use the result, or remove the call
+        v.Doubled()
+          ^
+warn/unused_result.okay:34:7: warning OS3008: the result of `Length2` is not used, and the call changes nothing (`Length2` only works out a value): use the result, or remove the call
+        v.Length2()
+          ^

@@ -1,0 +1,11 @@
+// A List in a struct parameter is part of it: its items cannot be set (OS2006, design note 134).
+struct Bag {
+    public List<long> items
+}
+function Clear(Bag b) {
+    b.items[0] = 0
+}
+List<long> xs = [1, 2]
+var bag = Bag { items = xs }
+Clear(bag)
+print(bag.items[0])

@@ -1,0 +1,51 @@
+module math_min_or_first
+import okay.math
+
+// design note 82: math.MinOrFirst and MaxOrFirst give C++'s std::min and std::max answers (`b < a ? b : a`,
+// `a < b ? b : a`): the first argument when neither is smaller, so with a NaN or two zeros the order matters. Min and
+// Max (IEEE 754 minimumNumber / maximumNumber) are unchanged and do not depend on the order.
+
+function Show(double v) {
+    if (v != v) {
+        print("nan")
+    } else if (v == 0.0) {
+        print(if (math.Bits(v) == 0) "+0" else "-0")
+    } else {
+        print(v)
+    }
+}
+
+struct Pair : Ordered {
+    public int key
+    public int tag
+    public function Compare(this, Pair other) -> int { return key - other.key }
+}
+
+function main() {
+    double nan = math.NAN
+    Show(math.MinOrFirst(nan, 1.0))   // nan: the first
+    Show(math.MinOrFirst(1.0, nan))   // 1
+    Show(math.MaxOrFirst(nan, 1.0))   // nan
+    Show(math.MaxOrFirst(1.0, nan))   // 1
+    Show(math.MinOrFirst(0.0, -0.0))  // +0: the first
+    Show(math.MinOrFirst(-0.0, 0.0))  // -0
+    Show(math.MaxOrFirst(-0.0, 0.0))  // -0: the first
+    Show(math.MinOrFirst(2.0, -3.0))
+    Show(math.MaxOrFirst(2.0, -3.0))
+    // Min and Max, for comparison: the same answers in either order
+    Show(math.Min(nan, 1.0))
+    Show(math.Min(1.0, nan))
+    Show(math.Min(0.0, -0.0))
+    Show(math.Max(-0.0, 0.0))
+    // float, integers, text and a struct (the first when equal)
+    float fn = math.NAN
+    print(math.MinOrFirst(fn, 2.5 as float) != math.MinOrFirst(fn, 2.5 as float))
+    print(math.MinOrFirst(2.5 as float, fn))
+    print(math.MinOrFirst(-4, 9))
+    print(math.MaxOrFirst(7 as unsigned char, 200))
+    print(math.MinOrFirst("pear", "peach"))
+    Pair a = Pair { key = 1, tag = 10 }
+    Pair b = Pair { key = 1, tag = 20 }
+    print(math.MinOrFirst(a, b).tag)
+    print(math.MaxOrFirst(a, b).tag)
+}

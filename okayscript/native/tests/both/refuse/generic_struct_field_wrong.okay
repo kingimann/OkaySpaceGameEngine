@@ -1,0 +1,6 @@
+// Box<long>'s field holds a long, not text (OS2002)
+struct Box<T> {
+    public T v
+}
+var b = Box<long> { v = "x" }
+print(b.v)

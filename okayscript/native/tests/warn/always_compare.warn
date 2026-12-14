@@ -1,0 +1,12 @@
+warn/always_compare.okay:14:11: warning OS3006: this comparison is always true: an unsigned int is never below 0
+        if (u >= 0) { print("always") }
+              ^
+warn/always_compare.okay:15:11: warning OS3006: this comparison is always false: an unsigned int is never below 0
+        if (u < 0) { print("never") }
+              ^
+warn/always_compare.okay:16:11: warning OS3006: this comparison is always false: an unsigned char is never below 0
+        if (0 > b) { print("never") }
+              ^
+warn/always_compare.okay:17:11: warning OS3006: this comparison is always true: an unsigned char is never below 0
+        if (0 <= b) { print("always") }
+              ^

@@ -1,0 +1,87 @@
+module fs_truncate_sync
+import okay.os
+import okay.fs
+
+// okay.fs File.Truncate and File.Sync on every target (2026-12-09): a file cut shorter and made longer (the new bytes
+// read as zero bytes) without moving the position, its bytes pushed to the disk, and the errors. Linux: ftruncate(2)
+// and fsync(2); Windows: SetFileInformationByHandle with FileEndOfFileInfo, and FlushFileBuffers. The expected output
+// is the same on every target.
+
+function Failed(string_view what, os.IoError e) {
+    print($"{what}: {os.ErrorText(e)}")
+}
+
+// The file's bytes, a zero byte shown as '.'.
+function Shown(string_view path) -> string throws os.IoError {
+    string all = try fs.ReadAll(path)
+    string shown = string("")
+    for (unsigned long i = 0; i < all.Length(); i++) {
+        unsigned char c = all.AsStr()[i]
+        if (c == 0) {
+            shown.Append(".")
+        } else {
+            shown.PushByte(c)
+        }
+    }
+    return shown
+}
+
+function main() {
+    string base = string("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        base.Append(".")
+    }
+    string path = fs.Join(base.AsStr(), "okay_fs_truncate.bin")
+    try {
+        try fs.WriteAll(path.AsStr(), "0123456789")
+        fs.File f = try fs.OpenReadWrite(path.AsStr())
+        try f.Seek(8, fs.SeekFrom.Start)
+        // shorter: the position stays at 8, past the new end
+        try f.Truncate(4)
+        print(try f.Position())
+        print((try Shown(path.AsStr())).AsStr())
+        // a write at the position past the end: zero bytes between
+        try f.Write("x")
+        print((try Shown(path.AsStr())).AsStr())
+        // longer: zero bytes at the end
+        try f.Truncate(12)
+        print(try f.Position())
+        print((try Shown(path.AsStr())).AsStr())
+        // to nothing, then written again from the start
+        try f.Truncate(0)
+        print((try Shown(path.AsStr())).Length())
+        try f.Seek(0, fs.SeekFrom.Start)
+        try f.Write("kept")
+        try f.Sync()
+        try f.Close()
+        print((try Shown(path.AsStr())).AsStr())
+    } catch (os.IoError e) {
+        Failed("truncate", e)
+    }
+    // a size no file can have (more than 2^63 - 1)
+    try {
+        fs.File f = try fs.OpenReadWrite(path.AsStr())
+        try f.Truncate(9223372036854775808)
+        print("not reached")
+    } catch (os.IoError e) {
+        Failed("Truncate to 2^63", e)
+    }
+    // a File that is not open
+    try {
+        fs.File f = fs.File()
+        try f.Truncate(1)
+        print("not reached")
+    } catch (os.IoError e) {
+        Failed("Truncate of a closed File", e)
+    }
+    try {
+        fs.File f = fs.File()
+        try f.Sync()
+        print("not reached")
+    } catch (os.IoError e) {
+        Failed("Sync of a closed File", e)
+    }
+    // the file as the first part left it
+    try { print((try Shown(path.AsStr())).AsStr()) } catch (os.IoError e) { Failed("read", e) }
+    try { try fs.Remove(path.AsStr()) } catch (os.IoError e) { Failed("Remove", e) }
+}

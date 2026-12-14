@@ -1,0 +1,27 @@
+# OkayVS graph (edited in the Visual Script editor)
+#ob 1 ids 5 s 2
+node 1 OnUpdate
+pos 1 64 82
+entry OnUpdate 1
+node 2 FollowPath 0,0,0
+default 2 0 2
+pos 2 354 82
+node 3 FollowPath 2,0,0
+default 3 0 2
+pos 3 644 82
+node 4 FollowPath 2,0,2
+default 4 0 2
+pos 4 934 82
+exec 2 1 3
+exec 3 1 4
+exec 1 0 2
+comment 40 40 1148 236 1 "Go between points: 0,0,0;2,0,0;2,0,2"
+#ob section s1 okay.core/move.waypoints 1 "points=0,0,0\\;2,0,0\\;2,0,2;speed=2" parts -
+#ob node 1 s1 tick OnUpdate live "" ""
+#ob node 2 s1 go_1 FollowPath live "0,0,0" "Speed=2"
+#ob node 3 s1 go_2 FollowPath live "2,0,0" "Speed=2"
+#ob node 4 s1 go_3 FollowPath live "2,0,2" "Speed=2"
+#ob wire s1 x go_1 1 go_2 live
+#ob wire s1 x go_2 1 go_3 live
+#ob wire s1 x tick 0 go_1 live
+#ob frame s1 0 40 40 1148 236 "Go between points: 0,0,0;2,0,0;2,0,2" ec37

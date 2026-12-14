@@ -1,0 +1,247 @@
+module engine.platform.text_filter
+import engine.okayinput.text_bytes as tb
+
+// The text filter for what players post in OkayScript (design note 110 of docs/scripting/okayscript_systems_design.md),
+// a comparative port of our own C++ engine/include/okay/Platform/TextFilter.hpp (okay::textfilter): the folding (case,
+// look-alike symbols, l and i as one letter), runs of one letter, single letters joined, whole-word matches with the
+// endings -s, -es, -ed, -er, -ers and -ing (a dropped "e" put back), the few long words that also match inside a longer
+// word, the built-in list (our own, the same words as the C++) and the player's own words. The C++ reads and writes the
+// player's list as a file; this port takes and gives its text (LoadUserText, SaveUserText); the files stay C++.
+// tests/okayscript_compare/interop/platform_chat_compare.cpp checks it against the C++. Written from our own C++, itself
+// written from Apple's App Review guideline 1.2 (a way to filter objectionable material) and plain string processing;
+// our own code.
+
+public function RefusalText() -> string_view { return "That text has words that aren't allowed here. Please change it and try again." }
+
+// One byte folded: a letter (lower case, look-alikes mapped, l to i), a byte of a non-ASCII character (kept), or 0 for
+// a separator.
+public function Fold(unsigned char c0) -> unsigned char {
+    unsigned char c = if (c0 >= 65 && c0 <= 90) c0 + 32 else c0
+    switch (c) {
+        case 48: return 111                  // 0 -> o
+        case 49, 33, 124, 108: return 105    // 1 ! | l -> i
+        case 51: return 101                  // 3 -> e
+        case 52, 64: return 97               // 4 @ -> a
+        case 53, 36: return 115              // 5 $ -> s
+        case 55, 43: return 116              // 7 + -> t
+        case 56: return 98                   // 8 -> b
+        case 57: return 103                  // 9 -> g
+        default: {}
+    }
+    if (c >= 97 && c <= 122) { return c }
+    if (c >= 128) { return c }
+    return 0
+}
+
+public struct Run {
+    public unsigned char c
+    public unsigned long n
+}
+public function Runs(string_view w) -> List<Run> {
+    List<Run> out = List<Run>()
+    for (unsigned long i = 0; i < w.length; i++) {
+        unsigned long last = out.Length()
+        if (last > 0 && out[last - 1].c == w[i]) {
+            out.At(last - 1).n++
+        } else {
+            out.Push(Run { c = w[i], n = 1 })
+        }
+    }
+    return out
+}
+// The term's runs `t` match `s` from run `at`: the same letters, each run of `s` at least as long; with `whole`, all of
+// `s`.
+public function RunsMatch(List<Run> s, unsigned long at, List<Run> t, bool whole) -> bool {
+    if (t.Length() == 0 || at + t.Length() > s.Length()) { return false }
+    if (whole && (at != 0 || t.Length() != s.Length())) { return false }
+    for (unsigned long k = 0; k < t.Length(); k++) {
+        if (s[at + k].c != t[k].c || s[at + k].n < t[k].n) { return false }
+    }
+    return true
+}
+public function FoldWord(string_view w) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < w.length; i++) {
+        unsigned char f = Fold(w[i])
+        if (f != 0) { o.PushByte(f) }
+    }
+    return o
+}
+
+// The folded words of `text`; a run of three or more single letters is also joined into one word (before them).
+public function Words(string_view text) -> List<string> {
+    List<string> raw = List<string>()
+    string cur = string()
+    for (unsigned long i = 0; i < text.length; i++) {
+        unsigned char f = Fold(text[i])
+        if (f != 0) {
+            cur.PushByte(f)
+            continue
+        }
+        if (cur.Length() > 0) { raw.Push(cur.Copy()) }
+        cur.Clear()
+    }
+    if (cur.Length() > 0) { raw.Push(cur.Copy()) }
+    List<string> out = List<string>()
+    unsigned long i = 0
+    while (i < raw.Length()) {
+        unsigned long j = i
+        while (j < raw.Length() && raw[j].Length() == 1) { j++ }
+        if (j - i >= 3) {
+            string joined = string()
+            for (unsigned long k = i; k < j; k++) { joined.Append(raw[k]) }
+            out.Push(joined)
+        }
+        unsigned long stop = if (j > i) j else i + 1
+        for (unsigned long k = i; k < stop; k++) { out.Push(raw[k].Copy()) }
+        i = stop
+    }
+    return out
+}
+
+public struct Term {
+    public string word
+    public bool anywhere
+}
+public struct Filter {
+    public List<Term> builtIn
+    public List<Term> user
+}
+public struct Verdict {
+    public bool allowed
+    public string term
+}
+
+function Add(ref List<Term> list, string_view word, bool anywhere) -> bool {
+    string f = FoldWord(word)
+    if (f.Length() < 2) { return false }
+    for (unsigned long i = 0; i < list.Length(); i++) {
+        if (list[i].word.Equals(f)) { return false }
+    }
+    list.Push(Term { word = f, anywhere = anywhere })
+    return true
+}
+// A filter with the built-in list (our own short list of plain slurs and sexual terms, as in the C++).
+public function NewFilter() -> Filter {
+    Filter f = Filter { builtIn = List<Term>(), user = List<Term>() }
+    Add(ref f.builtIn, "nigger", true)
+    Add(ref f.builtIn, "nigga", true)
+    Add(ref f.builtIn, "faggot", true)
+    Add(ref f.builtIn, "fag", false)
+    Add(ref f.builtIn, "retard", false)
+    Add(ref f.builtIn, "tranny", false)
+    Add(ref f.builtIn, "kike", false)
+    Add(ref f.builtIn, "spic", false)
+    Add(ref f.builtIn, "chink", false)
+    Add(ref f.builtIn, "wetback", true)
+    Add(ref f.builtIn, "coon", false)
+    Add(ref f.builtIn, "dyke", false)
+    Add(ref f.builtIn, "paki", false)
+    Add(ref f.builtIn, "gook", false)
+    Add(ref f.builtIn, "beaner", false)
+    Add(ref f.builtIn, "towelhead", true)
+    Add(ref f.builtIn, "fuck", true)
+    Add(ref f.builtIn, "cunt", false)
+    Add(ref f.builtIn, "cock", false)
+    Add(ref f.builtIn, "dick", false)
+    Add(ref f.builtIn, "pussy", false)
+    Add(ref f.builtIn, "slut", false)
+    Add(ref f.builtIn, "whore", false)
+    Add(ref f.builtIn, "porn", false)
+    Add(ref f.builtIn, "blowjob", true)
+    Add(ref f.builtIn, "handjob", true)
+    Add(ref f.builtIn, "dildo", true)
+    Add(ref f.builtIn, "cum", false)
+    Add(ref f.builtIn, "rape", false)
+    Add(ref f.builtIn, "rapist", false)
+    Add(ref f.builtIn, "boobs", false)
+    Add(ref f.builtIn, "tits", false)
+    Add(ref f.builtIn, "anal", false)
+    Add(ref f.builtIn, "hentai", false)
+    return f
+}
+public function AddWord(ref Filter f, string_view word) -> bool { return Add(ref f.user, word, false) }
+public function RemoveWord(ref Filter f, string_view word) -> bool {
+    string w = FoldWord(word)
+    for (unsigned long i = 0; i < f.user.Length(); i++) {
+        if (f.user[i].word.Equals(w)) {
+            List<Term> kept = List<Term>()
+            for (unsigned long k = 0; k < f.user.Length(); k++) {
+                if (k != i) { kept.Push(Term { word = f.user[k].word.Copy(), anywhere = f.user[k].anywhere }) }
+            }
+            f.user = kept
+            return true
+        }
+    }
+    return false
+}
+public function UserWords(Filter f) -> List<string> {
+    List<string> o = List<string>()
+    for (unsigned long i = 0; i < f.user.Length(); i++) { o.Push(f.user[i].word.Copy()) }
+    return o
+}
+
+function EndsWith(string_view w, string_view e) -> bool { return w.length >= e.length && w.ByteRange(w.length - e.length, w.length) == e }
+function Matches(string_view w, List<Run> runs, Term t) -> bool {
+    List<Run> tr = Runs(t.word)
+    if (t.anywhere) {
+        for (unsigned long at = 0; at < runs.Length(); at++) {
+            if (RunsMatch(runs, at, tr, false)) { return true }
+        }
+        return false
+    }
+    if (RunsMatch(runs, 0, tr, true)) { return true }
+    string_view[6] endings = ["s", "es", "ed", "er", "ers", "ing"]
+    for (unsigned long k = 0; k < 6; k++) {
+        string_view end = endings[k]
+        if (w.length <= end.length + 1 || !EndsWith(w, end)) { continue }
+        string_view stem = w.ByteRange(0, w.length - end.length)
+        if (RunsMatch(Runs(stem), 0, tr, true)) { return true }
+        if (!(end == "s")) {
+            string withE = string(stem)
+            withE.PushByte(101)
+            if (RunsMatch(Runs(withE), 0, tr, true)) { return true }
+        }
+    }
+    return false
+}
+// The first word (in order) that matches a term (built-in list first, then the player's); empty text is allowed.
+public function Check(Filter f, string_view text) -> Verdict {
+    List<string> words = Words(text)
+    for (unsigned long i = 0; i < words.Length(); i++) {
+        string_view w = words[i]
+        List<Run> runs = Runs(w)
+        for (unsigned long k = 0; k < f.builtIn.Length(); k++) {
+            if (Matches(w, runs, f.builtIn[k])) { return Verdict { allowed = false, term = f.builtIn[k].word.Copy() } }
+        }
+        for (unsigned long k = 0; k < f.user.Length(); k++) {
+            if (Matches(w, runs, f.user[k])) { return Verdict { allowed = false, term = f.user[k].word.Copy() } }
+        }
+    }
+    return Verdict { allowed = true, term = string() }
+}
+public function Allowed(Filter f, string_view text) -> bool { return Check(f, text).allowed }
+
+// LoadUserList's reading of the file's text: one word per line ('\n'; a last line without one too), "#" starts a
+// comment.
+public function LoadUserText(ref Filter f, string_view text) {
+    unsigned long p = 0
+    while (p < text.length) {
+        long nl = tb.FindByte(text, 10, p)
+        unsigned long e = if (nl < 0) text.length else nl as unsigned long
+        string_view line = text.ByteRange(p, e)
+        long hash = tb.FindByte(line, 35, 0)
+        if (hash >= 0) { line = line.ByteRange(0, hash as unsigned long) }
+        AddWord(ref f, line)
+        p = e + 1
+    }
+}
+// SaveUserList's text.
+public function SaveUserText(Filter f) -> string {
+    string s = string("# Words this player does not want to send or see (one per line). okay/Platform/TextFilter.hpp\n")
+    for (unsigned long i = 0; i < f.user.Length(); i++) {
+        s.Append(f.user[i].word)
+        s.PushByte(10)
+    }
+    return s
+}

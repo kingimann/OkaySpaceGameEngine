@@ -1,0 +1,6 @@
+// A name a pattern gives keeps its type (a long here): squaring it overflows on both sides (design note 138).
+long? big = 4000000000
+match (big) {
+    Has(v) => print(v * v * v)
+    None => print("none")
+}

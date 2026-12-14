@@ -1,0 +1,5 @@
+// ... and joined only with `&&` (OS2104, design note 138).
+long? x = 5
+if (x is Has(v) || true) {
+    print(1)
+}

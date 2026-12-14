@@ -1,0 +1,1 @@
+bad/const_array_slicing.okay:10:5: error OS2019: the items of a `const int[]` cannot be changed: it is a read-only slice (take `int[]` to change them)

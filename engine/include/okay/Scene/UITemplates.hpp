@@ -417,7 +417,7 @@ inline GameObject* AddSettings(Scene& scene) {
         tg->style = UIToggle::Style::Switch; tg->label = ""; tg->on = on;
     };
     toggleAt("Vsync", "VSync", 28, 356, true);
-    dropdownAt("Quality", "Quality", 28, 392, 150, {"Low", "Medium", "High"}, 2);
+    dropdownAt("Quality", "Quality", 28, 392, 150, {"Low", "Medium", "High", "Ultra"}, 2);
     Button(scene, root, "ApplyButton", "Apply", UIAnchor::TopLeft, {28, 440}, {400, 40});
     Text(scene, root, "ConfirmLabel", "Keep these settings? 10", UIAnchor::TopLeft, {28, 488}, {400, 24}, 16.0f, slate::Accent())->active = false;
     GameObject* keep = Button(scene, root, "KeepButton", "Keep", UIAnchor::TopLeft, {28, 520}, {190, 40});

@@ -1,0 +1,1 @@
+bad/const_array_other_module/main.okay:5:12: error OS2022: `SEEDS` is a constant array: its items cannot be changed (copy it into a variable to change the copy: `var t = SEEDS`)

@@ -10,7 +10,7 @@
 
 namespace okay {
 
-class CameraZone : public Behaviour {
+class CameraZone final : public Behaviour {
 public:
     VolumeShape shape = VolumeShape::Box;
     Vec3 size{8.0f, 4.0f, 8.0f};           ///< the region, in local units

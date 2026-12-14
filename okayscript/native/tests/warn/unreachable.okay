@@ -1,0 +1,40 @@
+// OS3004 (design note 117): code right after a `return`, `break`, `continue`, `throw` or `panic(..)` in the same
+// block, reported once per block at the first statement that cannot run.
+module unreachable
+
+enum Bad { Thing }
+
+function AfterReturn(int a) -> int {
+    return a
+    print("never")
+    print("also never, said once")
+}
+function AfterThrow() throws Bad {
+    throw Bad.Thing
+    print("never")
+}
+function AfterPanic() {
+    panic("stop")
+    print("never")
+}
+function InLoop() {
+    for (int i = 0; i < 3; i++) {
+        if (i == 1) {
+            continue
+            print("never")
+        }
+        break
+        print("never")
+    }
+}
+function Fine(int a) -> int {
+    if (a > 0) {
+        return 1
+    }
+    return 0
+}
+
+function main() {
+    print(AfterReturn(1) + Fine(1))
+    InLoop()
+}

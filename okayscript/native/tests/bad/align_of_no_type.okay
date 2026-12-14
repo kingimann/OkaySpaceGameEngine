@@ -1,0 +1,2 @@
+// Design note 150: AlignOf needs its type argument. OS2056.
+print(AlignOf())

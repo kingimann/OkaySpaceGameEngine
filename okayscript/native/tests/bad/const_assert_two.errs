@@ -1,0 +1,6 @@
+bad/const_assert_two.okay:5:14: error OS2262: const assert failed: the size is 8
+    const assert(SIZE == 8, "the size is 8")
+                 ^
+bad/const_assert_two.okay:6:14: error OS2262: const assert failed: the size is over 100
+    const assert(SIZE > 100, "the size is over 100")
+                 ^

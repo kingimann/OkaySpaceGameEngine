@@ -1,0 +1,16 @@
+bad/meant_type.okay:8:5: error OS2001: unknown type `Playr`
+        Playr p = Player { hp = 3 }
+        ^
+    did you mean `Player`?
+bad/meant_type.okay:9:5: error OS2001: unknown type `strng`
+        strng s = string("a")
+        ^
+    did you mean `string`?
+bad/meant_type.okay:10:21: error OS2001: `math.Sqr` is not in okay.math
+        double r = math.Sqr(2.0)
+                        ^
+    did you mean `Sqrt`?
+bad/meant_type.okay:11:21: error OS2001: `math.Abss` is not in okay.math
+        double a = math.Abss(-2.0)
+                        ^
+    did you mean `Abs`?

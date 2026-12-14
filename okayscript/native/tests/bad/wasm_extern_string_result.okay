@@ -1,0 +1,6 @@
+// wasm32: a JavaScript function cannot give back a string_view, nothing would own its bytes (OS2264).
+extern "C" function js_name() -> string_view
+
+unsafe {
+    print(js_name())
+}

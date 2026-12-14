@@ -1,0 +1,347 @@
+module engine.okayguard.enforcement
+import okay.math
+import engine.okayguard.rule_pack as rp
+import engine.okayguard.ban_list as bl
+
+// What OkayGuard does about a finding, in OkayScript (docs/status/okayscript_migration.md, row "OkayGuard"; design note
+// 103 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/include/okay/AntiCheat/Enforcement.hpp: the per-game settings (the .okayac "enforce.*" lines read and written)
+// and the policy that turns a finding (a rule seen for one player, from the client or the server) into one level, with
+// the protections no setting can switch off: a client-only finding never bans, a developer tool at most warns (at most
+// disconnects with server evidence), repeats within a window and cooldowns, automatic bans only temporary and only with
+// server evidence from two rules (or one of severity 5), developers only logged. The players' tracks are kept per
+// subject as the C++ keeps them, the quietest dropped past 4,096. tests/okayscript_compare/interop/
+// okayguard_rules_compare.cpp checks both give the same decisions. Written from our own C++; our own code.
+
+public const unsigned long MAX_SUBJECTS = 4096
+public const int CLIENT = 0
+public const int SERVER = 1
+
+public function SourceName(int s) -> string_view { return if (s == CLIENT) "client" else "server" }
+
+// Per-game settings (the .okayac "enforce.*" keys).
+public struct Config : Copying {
+    public bool enabled = false
+    public Map<string, int> ruleLevel       // enforce.<rule id> <level>
+    public int[9] categoryCap               // enforce.category.<name> <level>, -1 when not set (filled by NewConfig)
+    public int clientCap = rp.DISCONNECT
+    public double autoBanHours = 24.0
+    public double blockMinutes = 60.0
+    public bool devMode = false
+    public Map<string, bool> devSubjects    // enforce.devAccount <id>
+    public bool devModeCoversEveryone = true
+}
+public function NewConfig() -> Config {
+    Config c = Config()
+    for (int i = 0; i < 9; i++) { c.categoryCap[i] = -1 }
+    return c
+}
+
+function FindSpaceOrTab(string_view s) -> bool {
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] == 32 || s[i] == 9) { return true }
+    }
+    return false
+}
+function ConfigFail(ref string error, string_view key, string_view w) -> bool {
+    error = string("enforce.")
+    error.Append(key)
+    error.Append(": ")
+    error.Append(w)
+    return false
+}
+
+// One ".okayac" key after "enforce." (e.g. "clientCap", "srv.speed_window", "category.memory"). False and `error` on
+// a bad one.
+public function ParseLine(ref Config c, string_view key, string_view value, ref string error) -> bool {
+    int l = 0
+    if (key == "enabled") {
+        if (value != "true" && value != "false") { return ConfigFail(ref error, key, "true or false") }
+        c.enabled = value == "true"
+    } else if (key == "devMode") {
+        if (value != "true" && value != "false") { return ConfigFail(ref error, key, "true or false") }
+        c.devMode = value == "true"
+    } else if (key == "devAccount") {
+        if (value.length == 0 || value.length > 128 || FindSpaceOrTab(value)) { return ConfigFail(ref error, key, "an account id") }
+        c.devSubjects.Set(string(value), true)
+    } else if (key == "clientCap") {
+        if (!rp.ParseLevel(value, ref l)) { return ConfigFail(ref error, key, "log, warn, block or disconnect") }
+        c.clientCap = rp.MinLevel(l, rp.DISCONNECT)
+    } else if (key == "banHours") {
+        double d = 0.0
+        if (!rp.ParseNumber(value, ref d, 0.0, 1000000.0)) { return ConfigFail(ref error, key, "a number of hours") }
+        c.autoBanHours = math.MinOrFirst(d, 24.0)
+    } else if (key == "blockMinutes") {
+        double d = 0.0
+        if (!rp.ParseNumber(value, ref d, 0.0, 1000000.0)) { return ConfigFail(ref error, key, "a number of minutes") }
+        c.blockMinutes = d
+    } else if (key.length >= 9 && key.ByteRange(0, 9) == "category.") {
+        int cat = 0
+        if (!rp.ParseCategory(key.ByteRange(9, key.length), ref cat)) { return ConfigFail(ref error, key, "unknown category") }
+        if (!rp.ParseLevel(value, ref l)) { return ConfigFail(ref error, key, "log, warn, block, disconnect or ban") }
+        c.categoryCap[cat] = l
+    } else if (rp.ValidId(key)) {
+        if (!rp.ParseLevel(value, ref l)) { return ConfigFail(ref error, key, "log, warn, block, disconnect or ban") }
+        c.ruleLevel.Set(string(key), l)
+    } else {
+        return ConfigFail(ref error, key, "unknown key")
+    }
+    return true
+}
+
+function SortedKeys<V>(Map<string, V> m) -> List<string> {
+    List<string> keys = List<string>()
+    for (unsigned long s = 0; s < m.Slots(); s++) {
+        if (m.Filled(s)) { keys.Push(m.KeyAt(s).Copy()) }
+    }
+    keys.SortBy((string a, string b) => bl.ByteLess(a, b))
+    return keys
+}
+
+// The settings as ".okayac" lines (only what differs from the defaults; numbers as std::to_string writes them, %f).
+public function ToText(Config c) -> string {
+    string o = string()
+    if (c.enabled) { o.Append("enforce.enabled true\n") }
+    if (c.devMode) { o.Append("enforce.devMode true\n") }
+    List<string> devs = SortedKeys(c.devSubjects)
+    for (unsigned long i = 0; i < devs.Length(); i++) {
+        o.Append("enforce.devAccount ")
+        o.Append(devs[i])
+        o.Append("\n")
+    }
+    if (c.clientCap != rp.DISCONNECT) {
+        o.Append("enforce.clientCap ")
+        o.Append(rp.LevelName(c.clientCap))
+        o.Append("\n")
+    }
+    if (c.autoBanHours != 24.0) {
+        o.Append("enforce.banHours ")
+        o.AppendFixed(c.autoBanHours, 6)
+        o.Append("\n")
+    }
+    if (c.blockMinutes != 60.0) {
+        o.Append("enforce.blockMinutes ")
+        o.AppendFixed(c.blockMinutes, 6)
+        o.Append("\n")
+    }
+    for (int i = 0; i < 9; i++) {
+        if (c.categoryCap[i] < 0) { continue }
+        o.Append("enforce.category.")
+        o.Append(rp.CategoryName(i))
+        o.Append(" ")
+        o.Append(rp.LevelName(c.categoryCap[i]))
+        o.Append("\n")
+    }
+    List<string> rules = SortedKeys(c.ruleLevel)
+    for (unsigned long i = 0; i < rules.Length(); i++) {
+        o.Append("enforce.")
+        o.Append(rules[i])
+        o.Append(" ")
+        o.Append(rp.LevelName(c.ruleLevel.Get(rules[i].Copy())))
+        o.Append("\n")
+    }
+    return o
+}
+
+public struct Finding : Copying {
+    public string subject    // who: the server's identity of the player, or a pseudonym
+    public string rule       // rule id
+    public int source = SERVER
+    public double t = 0.0
+    public string evidence
+    public bool serverConfirmed = false
+}
+
+public struct Decision : Copying {
+    public int level = rp.LOG
+    public int wanted = rp.LOG       // what the rule / game asked for, before the protections
+    public string rule
+    public int category = rp.OTHER
+    public int severity = 1
+    public bool devtool = false
+    public double banHours = 0.0     // > 0 only for a ban (temporary, at most 24)
+    public bool reviewQueued = false
+    public bool permanent = false    // never set automatically
+    public List<string> why          // each protection that lowered the level, in plain words
+}
+public function WhyText(Decision d) -> string {
+    string s = string()
+    for (unsigned long i = 0; i < d.why.Length(); i++) {
+        if (i > 0) { s.Append("; ") }
+        s.Append(d.why[i])
+    }
+    return s
+}
+
+struct Track : Copying {
+    internal List<double> times
+    internal double lastActed = -1.0
+}
+struct Subject : Copying {
+    internal double lastSeen = 0.0
+    internal double lastServerEvidence = -1.0
+    internal Map<string, Track> rules
+    internal Map<string, double> serverRules
+}
+
+public struct Policy {
+    public Config config
+    internal rp.Pack pack
+    internal Map<string, Subject> subjects
+}
+public function NewPolicy() -> Policy {
+    Policy p = Policy()
+    p.config = NewConfig()
+    p.pack = rp.WithBuiltIns(rp.Pack())
+    return p
+}
+// Pass a pack already merged over the built-in rules (rp.WithBuiltIns).
+public function SetRules(ref Policy p, rp.Pack merged) { p.pack = merged.Copy() }
+public function Forget(ref Policy p, string_view subject) { p.subjects.Remove(string(subject)) }
+public function Subjects(Policy p) -> unsigned long { return p.subjects.Length() }
+
+function Evict(ref Policy p, double now) {
+    if (p.subjects.Length() <= MAX_SUBJECTS) { return }
+    // Players quiet for an hour first; if that is not enough, the quietest.
+    List<string> quiet = List<string>()
+    for (unsigned long s = 0; s < p.subjects.Slots(); s++) {
+        if (p.subjects.Filled(s) && now - p.subjects.ValueAt(s).lastSeen > 3600.0) { quiet.Push(p.subjects.KeyAt(s).Copy()) }
+    }
+    for (unsigned long i = 0; i < quiet.Length(); i++) { p.subjects.Remove(quiet[i].Copy()) }
+    while (p.subjects.Length() > MAX_SUBJECTS) {
+        unsigned long best = p.subjects.Slots()
+        for (unsigned long s = 0; s < p.subjects.Slots(); s++) {
+            if (!p.subjects.Filled(s)) { continue }
+            if (best == p.subjects.Slots() || p.subjects.ValueAt(s).lastSeen < p.subjects.ValueAt(best).lastSeen) { best = s }
+        }
+        string key = p.subjects.KeyAt(best).Copy()
+        p.subjects.Remove(key)
+    }
+}
+
+function Lower(ref int l, ref Decision d, int cap, own string why) {
+    if (l > cap) {
+        l = cap
+        d.why.Push(why)
+    }
+}
+function Num(ref string s, long v) { s.AppendI64(v) }
+
+public function Decide(ref Policy p, Finding f) -> Decision {
+    Decision d = Decision()
+    d.rule = f.rule.Copy()
+    long ri = rp.Find(p.pack, f.rule)
+    rp.Rule r = rp.Rule()
+    if (ri >= 0) {
+        r = p.pack.rules[ri as unsigned long].Copy()
+    } else {
+        r.id = f.rule.Copy()
+        string w = string("rule '")
+        w.Append(f.rule)
+        w.Append("' is not in the rule pack: logged only")
+        d.why.Push(w)
+    }
+    d.category = r.category
+    d.severity = r.severity
+    d.devtool = r.devtool
+    int l = r.action
+    if (p.config.ruleLevel.Has(r.id)) { l = p.config.ruleLevel.Get(r.id) }
+    d.wanted = l
+
+    // The subject's track of this rule.
+    if (!p.subjects.Has(f.subject)) { p.subjects.Set(f.subject.Copy(), Subject()) }
+    unsigned long count = 0
+    double lastActed = -1.0
+    double lastServerEvidence = -1.0
+    {
+        ref var s = p.subjects.At(f.subject)
+        s.lastSeen = f.t
+        if (!s.rules.Has(r.id)) { s.rules.Set(r.id.Copy(), Track()) }
+        {
+            ref var tr = s.rules.At(r.id)
+            tr.times.Push(f.t)
+            while (tr.times.Length() > 0 && tr.times[0] < f.t - r.window) { tr.times.RemoveAt(0) }
+            while (tr.times.Length() > 64) { tr.times.RemoveAt(0) }
+            count = tr.times.Length()
+            lastActed = tr.lastActed
+        }
+        if (f.source == SERVER) {
+            s.serverRules.Set(r.id.Copy(), f.t)
+            if (r.severity >= 3) { s.lastServerEvidence = f.t }
+        }
+        lastServerEvidence = s.lastServerEvidence
+    }
+    Evict(ref p, f.t)
+
+    if (!p.config.enabled) { Lower(ref l, ref d, rp.LOG, string("enforcement is off for this game: logged only")) }
+    int cap = p.config.categoryCap[r.category]
+    if (cap >= 0) {
+        string w = string("this game caps ")
+        w.Append(rp.CategoryName(r.category))
+        w.Append(" rules at ")
+        w.Append(rp.LevelName(cap))
+        Lower(ref l, ref d, cap, w)
+    }
+    if (count < r.repeat as unsigned long) {
+        string w = string("seen ")
+        w.AppendU64(count)
+        w.Append(" of ")
+        Num(ref w, r.repeat as long)
+        w.Append(" times needed within ")
+        Num(ref w, (r.window as int) as long)
+        w.Append(" s")
+        Lower(ref l, ref d, rp.LOG, w)
+    }
+    if (lastActed >= 0.0 && f.t < lastActed + r.cooldown && l != rp.LOG) {
+        string w = string("already acted on this rule ")
+        Num(ref w, ((f.t - lastActed) as int) as long)
+        w.Append(" s ago (cooldown ")
+        Num(ref w, (r.cooldown as int) as long)
+        w.Append(" s)")
+        Lower(ref l, ref d, rp.LOG, w)
+    }
+
+    bool serverHas = f.serverConfirmed || (lastServerEvidence >= 0.0 && f.t - lastServerEvidence <= 600.0)
+    if (r.devtool) {
+        if (!serverHas) {
+            Lower(ref l, ref d, rp.WARN, string("a developer, debugging, overlay or input tool: at most a warning unless the server also sees cheating"))
+        } else {
+            Lower(ref l, ref d, rp.DISCONNECT, string("a developer tool is never a reason to ban, even with server evidence"))
+        }
+    }
+    if (f.source == CLIENT) {
+        int c = rp.MinLevel(p.config.clientCap, rp.DISCONNECT)
+        string w = string("a client-only finding: capped at ")
+        w.Append(rp.LevelName(c))
+        Lower(ref l, ref d, c, w)
+    }
+    if (l == rp.BAN) {
+        int distinct = 0
+        {
+            ref var s = p.subjects.At(f.subject)
+            for (unsigned long k = 0; k < s.serverRules.Slots(); k++) {
+                if (s.serverRules.Filled(k) && f.t - s.serverRules.ValueAt(k) <= 600.0) { distinct++ }
+            }
+        }
+        if (f.source != SERVER || (distinct < 2 && r.severity < 5)) {
+            Lower(ref l, ref d, rp.DISCONNECT, string("a ban needs server evidence from two different rules (or one of severity 5): disconnected instead"))
+        }
+    }
+    if (p.config.devMode && (p.config.devSubjects.Has(f.subject) || (p.config.devSubjects.Length() == 0 && p.config.devModeCoversEveryone))) {
+        Lower(ref l, ref d, rp.LOG, string("developer mode: developers are only logged"))
+    }
+
+    d.level = l
+    if (l == rp.BAN) {
+        d.banHours = math.MaxOrFirst(0.0, math.MinOrFirst(p.config.autoBanHours, 24.0))
+        if (d.banHours <= 0.0) { d.banHours = 24.0 }
+        d.reviewQueued = true
+    }
+    if (l == rp.DISCONNECT && f.source == CLIENT) { d.reviewQueued = true }
+    if (l != rp.LOG) {
+        ref var s = p.subjects.At(f.subject)
+        ref var tr = s.rules.At(r.id)
+        tr.lastActed = f.t
+    }
+    return d
+}

@@ -1,0 +1,8 @@
+// A slice parameter's name is read only (design note 212): its items may change, the name may not take another view.
+function Swap(long[] xs, long[] ys) {
+    xs = ys
+}
+
+long[2] a = [1, 2]
+long[2] b = [3, 4]
+Swap(a, b)

@@ -454,3 +454,77 @@ do $$ begin
   perform t.ok('a banner over 300 characters is refused',
     public.admin_set_config('00000000-0000-0000-0000-0000000000f1', 'announcement', repeat('a', 301), null, 'dashboard', null, null, null) = 'bad_value');
 end $$;
+
+-- =============================================================================
+-- Publishing Manager (launcher): publishing.* permissions, publishing_can and
+-- log_publishing_action. O2 owner, AD admin, C staff, MO moderator, SU support.
+-- =============================================================================
+reset role;
+select t.ok('publishing permissions exist with their kinds',
+  (select count(*) from public.admin_permissions where (permission, kind) in
+     (('publishing.view', 'read'), ('publishing.upload', 'write'), ('publishing.golive', 'danger'), ('publishing.secrets', 'danger'))) = 4);
+select t.ok('owner holds every publishing permission',
+  (select bool_and(public.admin_can(:'O2', p)) from unnest(array['publishing.view', 'publishing.upload', 'publishing.golive', 'publishing.secrets']) p));
+select t.ok('admin views and uploads, but does not go live or set secrets',
+  public.admin_can(:'AD', 'publishing.view') and public.admin_can(:'AD', 'publishing.upload')
+  and not public.admin_can(:'AD', 'publishing.golive') and not public.admin_can(:'AD', 'publishing.secrets'));
+select t.ok('staff, moderators and support hold no publishing permission',
+  not exists (select 1 from unnest(array[:'C', :'MO', :'SU']::uuid[]) u,
+                    unnest(array['publishing.view', 'publishing.upload', 'publishing.golive', 'publishing.secrets']) p
+               where public.admin_can(u, p)));
+
+select t.as_user(:'O2'); set role authenticated;
+select t.ok('publishing_can: owner may go live', t.val($q$public.publishing_can('publishing.golive')$q$) = 'true');
+select t.ok('publishing_can: owner may set secrets (short name)', t.val($q$public.publishing_can('secrets')$q$) = 'true');
+select t.ok('publishing_can: not a general permission oracle', t.val($q$public.publishing_can('sql.write')$q$) = 'false');
+select t.ok('publishing_can: null is false', t.val('public.publishing_can(null)') = 'false');
+select t.ok('owner logs a go-live', t.try($q$select public.log_publishing_action('golive', 'steam:480 build 12', '{"branch": "default", "build": 12}')$q$) = 'ok');
+reset role;
+select t.as_user(:'AD'); set role authenticated;
+select t.ok('publishing_can: admin may view and upload',
+  t.val($q$public.publishing_can('publishing.view')$q$) = 'true' and t.val($q$public.publishing_can('upload')$q$) = 'true');
+select t.ok('publishing_can: admin may not go live', t.val($q$public.publishing_can('publishing.golive')$q$) = 'false');
+select t.ok('an admin logs an upload', t.try($q$select public.log_publishing_action('upload_done', 'steam:480 build 12', '{"files": 3, "bytes": 1048576}')$q$) = 'ok');
+select t.ok('an admin logs a view step (no detail)', t.try($q$select public.log_publishing_action('validate', 'my-game', null)$q$) = 'ok');
+select t.ok('an admin logs a failure', t.try($q$select public.log_publishing_action('upload_failed', 'my-game', '{"step": "depot"}', 'failed')$q$) = 'ok');
+select t.ok('an admin cannot log a go-live', t.try($q$select public.log_publishing_action('golive', 'my-game', null)$q$) like '42501:%');
+select t.ok('an admin cannot log a secrets change', t.try($q$select public.log_publishing_action('secrets_set', 'steam', null)$q$) like '42501:%');
+select t.ok('a password key is refused', t.try($q$select public.log_publishing_action('upload', 'x', '{"user": "me", "password": "hunter2"}')$q$) like '22023:%secret%');
+select t.ok('an api_key key is refused', t.try($q$select public.log_publishing_action('upload', 'x', '{"api_key": "abc"}')$q$) like '22023:%');
+select t.ok('a nested token key is refused', t.try($q$select public.log_publishing_action('upload', 'x', '{"steps": [{"name": "a", "Token": "t"}]}')$q$) like '22023:%');
+select t.ok('a client_secret key is refused', t.try($q$select public.log_publishing_action('view', 'x', '{"epic": {"client_secret": "s"}}')$q$) like '22023:%');
+select t.ok('a bearer value is refused', t.try($q$select public.log_publishing_action('upload', 'x', '{"note": "Bearer abc.def"}')$q$) like '22023:%');
+select t.ok('a JWT-looking value is refused', t.try($q$select public.log_publishing_action('upload', 'x', '{"note": "eyJhbGciOi.eyJzdWIi.sig"}')$q$) like '22023:%');
+select t.ok('a non-object detail is refused', t.try($q$select public.log_publishing_action('upload', 'x', '["a"]')$q$) like '22023:%');
+select t.ok('a bad action name is refused', t.try($q$select public.log_publishing_action('Upload; drop', 'x', null)$q$) like '22023:%');
+select t.ok('a bad outcome is refused', t.try($q$select public.log_publishing_action('upload', 'x', null, 'maybe')$q$) like '22023:%');
+select t.ok('admins cannot call the helper checks directly', t.try($q$select public.publishing_detail_unsafe('{}')$q$) like '42501:%');
+reset role;
+select t.as_user(:'MO'); set role authenticated;
+select t.ok('publishing_can: moderator may not view', t.val($q$public.publishing_can('view')$q$) = 'false');
+select t.ok('a moderator cannot log', t.try($q$select public.log_publishing_action('validate', 'my-game', null)$q$) like '42501:%');
+reset role;
+select t.as_user(:'C'); set role authenticated;
+select t.ok('publishing_can: staff may not upload', t.val($q$public.publishing_can('upload')$q$) = 'false');
+select t.ok('staff cannot log', t.try($q$select public.log_publishing_action('upload', 'my-game', null)$q$) like '42501:%');
+reset role;
+select t.as_anon(); set role anon;
+select t.ok('anon cannot call publishing_can', t.try($q$select public.publishing_can('view')$q$) like '42501:%');
+select t.ok('anon cannot log', t.try($q$select public.log_publishing_action('view', 'x', null)$q$) like '42501:%');
+reset role;
+
+select t.ok('the go-live row has the owner, permission, target and detail',
+  (select actor = :'O2' and permission = 'publishing.golive' and detail = 'steam:480 build 12' and after ->> 'branch' = 'default'
+          and outcome = 'ok'
+     from public.admin_log where action = 'publishing_golive' order by id desc limit 1));
+select t.ok('the upload and the failure are logged with their permission',
+  (select count(*) from public.admin_log where actor = :'AD' and permission = 'publishing.upload'
+      and action in ('publishing_upload_done', 'publishing_upload_failed')) = 2
+  and (select outcome from public.admin_log where action = 'publishing_upload_failed' order by id desc limit 1) = 'failed');
+select t.ok('nothing refused reached the log',
+  (select count(*) from public.admin_log where action like 'publishing_%') = 4
+  and not exists (select 1 from public.admin_log where action like 'publishing_%' and after::text ~* '(hunter2|password|bearer|eyJ)'));
+select t.ok('publishing rows stay append-only (edit)',
+  t.try($q$update public.admin_log set detail = 'x' where action like 'publishing_%'$q$) like '42501:%append-only%');
+select t.ok('publishing rows stay append-only (delete)',
+  t.try($q$delete from public.admin_log where action like 'publishing_%'$q$) like '42501:%append-only%');

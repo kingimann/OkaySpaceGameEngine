@@ -893,11 +893,17 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME okay_renderer_isolation
              COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/branch_lint.py bgfx --root ${PROJECT_SOURCE_DIR})
 endif()
-if(NOT WIN32 AND NOT EMSCRIPTEN)
+# Also built for Windows (not a ctest there): CI's "OkayRenderer on Windows (WARP)" job runs it on Direct3D 11 and 12 with
+# OKAY_RENDERER_TEST_BACKEND and OKAY_RENDERER_ADAPTER=warp (.github/workflows/ci.yml).
+if(NOT EMSCRIPTEN)
     add_executable(test_okay_renderer_gl test_okay_renderer_gl.cpp)
     target_link_libraries(test_okay_renderer_gl PRIVATE okay::engine okay::platform)
-    add_test(NAME okay_renderer_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_okay_renderer_gl>)
-    set_tests_properties(okay_renderer_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    if(NOT WIN32)
+        add_test(NAME okay_renderer_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_okay_renderer_gl>)
+        # 900 s: the program draws every step on llvmpipe in one process. Measured here on 4 busy cores (2026-12-09): 203 s
+        # with round 10, 310 s with round 11, more with the LOD steps; 300 s was no longer enough.
+        set_tests_properties(okay_renderer_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
+    endif()
 endif()
 # The shader pipeline's programs through bgfx itself: every program and target on the Noop renderer (bgfx's own reader and
 # stage pairing), then the clear and lit programs drawn on bgfx's OpenGL under Xvfb (that part skips without a display).
@@ -955,6 +961,14 @@ add_test(NAME script_net COMMAND test_script_net)
 add_executable(test_path_safety test_path_safety.cpp)
 target_include_directories(test_path_safety PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
 add_test(NAME path_safety COMMAND test_path_safety)
+
+add_executable(test_command_line_strict test_command_line_strict.cpp ${CMAKE_SOURCE_DIR}/engine/src/Core/CommandLine.cpp)
+target_include_directories(test_command_line_strict PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
+add_test(NAME command_line_strict COMMAND test_command_line_strict)
+
+add_executable(test_css_color test_css_color.cpp)
+target_include_directories(test_css_color PRIVATE ${CMAKE_SOURCE_DIR}/engine/include)
+add_test(NAME css_color COMMAND test_css_color)
 
 add_executable(test_net_relay test_net_relay.cpp)
 target_link_libraries(test_net_relay PRIVATE okay::engine)
@@ -1093,6 +1107,10 @@ add_test(NAME modifiers COMMAND test_modifiers)
 add_executable(test_uv test_uv.cpp)
 target_link_libraries(test_uv PRIVATE okay::engine)
 add_test(NAME uv COMMAND test_uv)
+
+add_executable(test_model_material test_model_material.cpp)
+target_link_libraries(test_model_material PRIVATE okay::engine)
+add_test(NAME model_material COMMAND test_model_material)
 
 add_executable(test_savedata test_savedata.cpp)
 target_link_libraries(test_savedata PRIVATE okay::engine)
@@ -1300,6 +1318,12 @@ if(NOT MSVC)
     target_compile_options(bench_frame PRIVATE -g)   # line numbers for callgrind / perf; no effect on speed
 endif()
 add_test(NAME bench_frame_smoke COMMAND bench_frame --scale 0.05 --frames 3 --warmup 1)
+# OkayRenderer's frame of the island scene (tests/island_scene.hpp): draws per frame and CPU ms, on the Noop device or
+# OpenGL (docs/engine/perf_log.md). NOT a test: run `bench_okr_frame` by hand; the smoke run only shows it still works.
+add_executable(bench_okr_frame bench_okr_frame.cpp)
+target_link_libraries(bench_okr_frame PRIVATE okay::engine)
+add_test(NAME bench_okr_frame_smoke COMMAND bench_okr_frame --trees 30 --frames 2 --warmup 2 --size 160x90)
+set_tests_properties(bench_okr_frame_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 # okay-render-bench (tools/render_bench, docs/rendering/benchmarks.md): the same fixed scenes, frames, camera path and size on
 # any renderer (--renderer software | gl | d3d11 | d3d12, and OkayRenderer once its adapter is added); writes results.json
 # (FPS, CPU / GPU frame ms, first frame, shader builds, memory, draw calls, state changes) and a picture per scene.
@@ -1963,6 +1987,13 @@ add_test(NAME voxel_chunks COMMAND test_voxel_chunks)
 add_executable(test_curve_formulas test_curve_formulas.cpp)
 target_link_libraries(test_curve_formulas PRIVATE okay::engine)
 add_test(NAME curve_formulas COMMAND test_curve_formulas)
+
+# Constraints kept true and shape-keeping deform (docs/design/automation_capabilities.md, rows M-38, M-39): the part
+# placement solver (every kind, conflicts, free directions, a recipe's constraints), mean value coordinates, the lattice,
+# cage and handle-move rows. With OKAY_SHOT_DIR set it saves pictures of the deformed models.
+add_executable(test_model_constraints test_model_constraints.cpp)
+target_link_libraries(test_model_constraints PRIVATE okay::engine)
+add_test(NAME model_constraints COMMAND test_model_constraints)
 # One Base64 (engine/include/okay/Core/Base64.hpp, #422 audit item 24): the same bytes as the copies it replaced.
 # Engine systems compiled from OkayScript against their C++ versions (docs/status/okayscript_migration.md).
 add_executable(test_okayscript_systems test_okayscript_systems.cpp)
@@ -2211,6 +2242,23 @@ if(TARGET Threads::Threads)
     target_link_libraries(test_script_ide PRIVATE Threads::Threads)
 endif()
 add_test(NAME script_ide COMMAND test_script_ide)
+
+# The Script Editor's compiled OkayScript (shared/ScriptIdeRunKinds.hpp, shared/ScriptIdeLanguageServer.hpp): game scripts, programs
+# and module files told apart (the repository's own files), what okayscript is asked for each, the New Program / Module starters,
+# the language server protocol's pieces, and the client against a stand-in server (this test run with --fake-lsp: it answers, dies,
+# is started again, shuts down). OKAY_TEST_OKAYSCRIPT=<okayscript from okayscript/native/build.sh> also tries the real compiler.
+add_executable(test_script_ide_compiled test_script_ide_compiled.cpp ${CMAKE_SOURCE_DIR}/shared/ScriptIdeRunKinds.cpp
+               ${CMAKE_SOURCE_DIR}/shared/ScriptIdeLanguageServer.cpp ${CMAKE_SOURCE_DIR}/shared/ChildProcess.cpp
+               ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp ${CMAKE_SOURCE_DIR}/editor/ScriptIde.cpp ${CMAKE_SOURCE_DIR}/editor/PluginRegistry.cpp)
+target_include_directories(test_script_ide_compiled PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/tools/okay-cli
+                           ${CMAKE_SOURCE_DIR}/engine/include)
+target_compile_features(test_script_ide_compiled PRIVATE cxx_std_17)
+target_compile_definitions(test_script_ide_compiled PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+if(TARGET Threads::Threads)
+    target_link_libraries(test_script_ide_compiled PRIVATE Threads::Threads)
+endif()
+add_test(NAME script_ide_compiled COMMAND test_script_ide_compiled)
+set_tests_properties(script_ide_compiled PROPERTIES TIMEOUT 120)
 
 add_executable(test_anim_state_machine test_anim_state_machine.cpp)
 target_link_libraries(test_anim_state_machine PRIVATE okay::engine)
@@ -3039,6 +3087,33 @@ add_test(NAME official_game COMMAND test_official_game)
 add_executable(test_official_publish test_official_publish.cpp)
 target_include_directories(test_official_publish PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
 add_test(NAME official_publish COMMAND test_official_publish)
+
+# The launcher's Publishing Manager core (launcher/Publishing/): the product model, storefront adapters, SteamPipe scripts,
+# steamcmd runs through a fake steamcmd (tests/fake_steamcmd.cpp, test only), the Steamworks Web API client against a recording
+# transport, confirmations, store page checks, the wizard, credentials and the audit sinks. Threads in the test: not for Windows.
+if(NOT WIN32)
+    add_executable(fake_steamcmd fake_steamcmd.cpp)
+    target_compile_features(fake_steamcmd PRIVATE cxx_std_17)
+    set(OKAY_PUBLISHING_SOURCES
+        ${PROJECT_SOURCE_DIR}/launcher/Publishing/PublishingModel.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/Storefronts.cpp
+        ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamPipe.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamCmd.cpp
+        ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamCmdDownload.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamWebApi.cpp
+        ${PROJECT_SOURCE_DIR}/launcher/Publishing/StorePage.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/PublishingWizard.cpp
+        ${PROJECT_SOURCE_DIR}/launcher/Publishing/SteamFeatures.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/PublishingAudit.cpp
+        ${PROJECT_SOURCE_DIR}/launcher/Publishing/PublishingExport.cpp ${PROJECT_SOURCE_DIR}/launcher/Publishing/Publishing.cpp
+        ${PROJECT_SOURCE_DIR}/shared/DownloadQueue.cpp ${PROJECT_SOURCE_DIR}/shared/FileLock.cpp ${PROJECT_SOURCE_DIR}/shared/FileDialog.cpp
+        ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecode.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeJpeg.cpp
+        ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeWebp.cpp ${PROJECT_SOURCE_DIR}/engine/src/Core/ImageDecodeSvg.cpp)
+    add_executable(test_publishing test_publishing.cpp test_publishing_web.cpp test_publishing_flow.cpp ${OKAY_PUBLISHING_SOURCES}
+        ${PROJECT_SOURCE_DIR}/tools/okay-cli/Process.cpp)
+    target_include_directories(test_publishing PRIVATE ${PROJECT_SOURCE_DIR}/launcher/Publishing ${PROJECT_SOURCE_DIR}/launcher
+        ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/tools/okay-cli ${PROJECT_SOURCE_DIR}/engine/include)
+    target_compile_definitions(test_publishing PRIVATE FAKE_STEAMCMD="$<TARGET_FILE:fake_steamcmd>")
+    target_compile_features(test_publishing PRIVATE cxx_std_17)
+    add_dependencies(test_publishing fake_steamcmd)
+    add_test(NAME publishing COMMAND test_publishing)
+    set_tests_properties(publishing PROPERTIES TIMEOUT 120)
+endif()
 # ...and scripts/publish-official-game.sh, against a stub curl (no network).
 if(UNIX)
     add_test(NAME publish_official_cleanup COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_publish_official_cleanup.sh)
@@ -3794,6 +3869,44 @@ if(WIN32)
 endif()
 add_test(NAME automation COMMAND test_automation)
 set_tests_properties(automation PROPERTIES TIMEOUT 300)
+
+# Automation, the Scripting lane (docs/design/automation_capabilities.md, section S): api.describe / api.check, script.project /
+# impact / sandbox / test / make_test / modules / add_module, vs.generate / arrange / to_script, each on the editor host headless
+# against the real systems; the examples/ scripts are checked for false alarms.
+add_executable(test_automation_scripting test_automation_scripting.cpp)
+target_include_directories(test_automation_scripting PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_compile_definitions(test_automation_scripting PRIVATE OKAY_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_link_libraries(test_automation_scripting PRIVATE okay_editor_core okay::engine)
+add_test(NAME automation_scripting COMMAND test_automation_scripting)
+set_tests_properties(automation_scripting PROPERTIES TIMEOUT 300)
+
+# World Building (okay/Scene/WorldBuild.hpp): the engine functions scripts, the automation commands (world.*) and a rule-based map
+# generator share: kinds with measured sizes, the scene read back, the ground under a point, batch placing, the placement check and fix.
+add_executable(test_world_build test_world_build.cpp)
+target_link_libraries(test_world_build PRIVATE okay::engine)
+add_test(NAME world_build COMMAND test_world_build)
+set_tests_properties(world_build PROPERTIES TIMEOUT 120)
+# Three maps built by rules from those functions (a village, a forest valley with a lake, a road town): each must pass the placement
+# check and fill its pictures; OKAY_SHOT_DIR=<folder> writes the pictures for a person to judge (never into the repository).
+add_executable(test_world_maps test_world_maps.cpp)
+target_link_libraries(test_world_maps PRIVATE okay::engine)
+add_test(NAME world_maps COMMAND test_world_maps)
+set_tests_properties(world_maps PROPERTIES TIMEOUT 300)
+
+# The engine registry (okay/Automation/EngineRegistry.hpp) against its checked-in snapshot scripts/okay_registry.json: a command, a
+# component, a script API entry or a shape that exists in code but not in the snapshot fails (run the program with --write to refresh
+# it). Built with the same command table okay mcp serves: the engine's, the editor's and the okay command line's.
+if(TARGET okay_cli_lib)
+    add_executable(test_engine_registry test_engine_registry.cpp)
+    target_include_directories(test_engine_registry PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/tools/okay-cli)
+    target_compile_definitions(test_engine_registry PRIVATE OKAY_REGISTRY_FILE="${PROJECT_SOURCE_DIR}/scripts/okay_registry.json")
+    target_link_libraries(test_engine_registry PRIVATE okay_cli_lib okay_editor_core okay::engine)
+    if(WIN32)
+        target_link_libraries(test_engine_registry PRIVATE comdlg32 ole32 shell32 user32)
+    endif()
+    add_test(NAME engine_registry COMMAND test_engine_registry)
+    set_tests_properties(engine_registry PROPERTIES TIMEOUT 120)
+endif()
 if(TARGET okay_cli AND OKAY_PYTHON AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME automation_mcp COMMAND ${OKAY_PYTHON} -I ${PROJECT_SOURCE_DIR}/tests/scripts/test_automation_mcp.py $<TARGET_FILE:okay_cli>)
     set_tests_properties(automation_mcp PROPERTIES TIMEOUT 300)
@@ -4750,6 +4863,11 @@ add_test(NAME fbx_exact COMMAND test_fbx_exact)
 add_executable(test_decimal_to_double test_decimal_to_double.cpp)
 add_test(NAME decimal_to_double COMMAND test_decimal_to_double)
 set_tests_properties(decimal_to_double PROPERTIES TIMEOUT 300)
+# C-style numbers read by our own code, the same on every platform (engine/include/okay/Core/NumberParse.hpp: strtod,
+# strtof, strtol, strtoull, atoi, atof rules): hand-worked bits and, on glibc, random texts against the C library.
+add_executable(test_number_parse test_number_parse.cpp)
+target_include_directories(test_number_parse PRIVATE ${PROJECT_SOURCE_DIR}/engine/include)
+add_test(NAME number_parse COMMAND test_number_parse)
 # Not a test: speed and peak heap of our FBX reader and import (docs/content/model_readers.md (FBX part), "Speed and memory").
 # Built, never run by ctest. Synthetic large inputs: python3 scripts/gen_fbx_bench.py <dir>.
 add_executable(bench_fbx_reader bench_fbx_reader.cpp)
@@ -4758,7 +4876,7 @@ target_compile_definitions(bench_fbx_reader PRIVATE OKAY_SOURCE_DIR="${PROJECT_S
 
 # The editor's layout maths (editor/EditorLayoutMath.hpp, UI-library free): overlay anchoring, label placement and crowd fading, Inspector density, toolbar planning, maximize bookkeeping, view preferences.
 add_executable(test_editor_layout test_editor_layout.cpp)
-target_include_directories(test_editor_layout PRIVATE ${CMAKE_SOURCE_DIR}/editor)
+target_include_directories(test_editor_layout PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/okayui/include)   # okay/UI/OkayUITabFit.hpp: header only
 add_test(NAME editor_layout COMMAND test_editor_layout)
 # The Scene view's light and camera gizmos (editor/SceneGizmos.hpp, header only, no UI library): camera frustum and
 # orthographic box, the far-plane cap, spot cone radii, the sphere outline, handle placement, handle drags to clamped
@@ -5532,7 +5650,7 @@ add_test(NAME hierarchy_row_model COMMAND test_hierarchy_row_model)
 # The Scene view's right-click "add here" menu as data (editor/SceneAddMenu.hpp): click versus drag, where the new object goes
 # (surface, ground, in front of the camera, 2D, snapping), the menu groups and the search box.
 add_executable(test_scene_add_menu test_scene_add_menu.cpp)
-target_include_directories(test_scene_add_menu PRIVATE ${CMAKE_SOURCE_DIR}/editor)
+target_include_directories(test_scene_add_menu PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/engine/include)   # the shape tables (okay/Scene/WorldKinds.hpp)
 add_test(NAME scene_add_menu COMMAND test_scene_add_menu)
 
 # Walking must look like walking and running like running (docs/gameplay/walk_vs_run.md). The second entry runs the same program with
@@ -5658,6 +5776,15 @@ target_link_libraries(test_vs_saved_graphs PRIVATE okay::engine)
 target_compile_definitions(test_vs_saved_graphs PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME vs_saved_graphs COMMAND test_vs_saved_graphs)
 
+# OkayBuilder (docs/design/okaybuilder.md): Stage 0's cost of one case and same-case-twice; Stage 1's names and records; Stage 3's
+# rules, body language, setups, resolver, writer, gate and the generated graphs (goldens in tests/golden/okaybuilder/, test rules in
+# tests/builder/).
+add_executable(test_vs_builder test_vs_builder.cpp)
+target_include_directories(test_vs_builder PRIVATE ${CMAKE_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared ${OKAY_UI_COMPAT_INCLUDE})
+target_link_libraries(test_vs_builder PRIVATE okay::engine)
+target_compile_definitions(test_vs_builder PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME vs_builder COMMAND test_vs_builder)
+
 add_executable(test_vs_search_connect test_vs_search_connect.cpp)
 target_include_directories(test_vs_search_connect PRIVATE ${CMAKE_SOURCE_DIR}/editor ${OKAY_UI_COMPAT_INCLUDE})
 target_link_libraries(test_vs_search_connect PRIVATE okay::engine)
@@ -5692,6 +5819,13 @@ add_executable(test_modeling_tool_index test_modeling_tool_index.cpp)
 target_include_directories(test_modeling_tool_index PRIVATE ${CMAKE_SOURCE_DIR}/editor)
 target_compile_definitions(test_modeling_tool_index PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME modeling_tool_index COMMAND test_modeling_tool_index)
+
+# The Lighting window (editor/LightingPanelModel.hpp): a renderer's caveat only while that renderer draws the views. Also reads
+# editor/main.cpp (OKAY_SOURCE_DIR): the window keeps the Inspector's rows and headers, and every setting it had.
+add_executable(test_lighting_panel_model test_lighting_panel_model.cpp)
+target_include_directories(test_lighting_panel_model PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/engine/include)
+target_compile_definitions(test_lighting_panel_model PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME lighting_panel_model COMMAND test_lighting_panel_model)
 
 # Fold state and width maths of the Modeling window's page list (editor/ModelingSidebar.hpp), its settings key and strip labels.
 add_executable(test_modeling_sidebar test_modeling_sidebar.cpp)
@@ -6246,3 +6380,151 @@ if(TARGET okay_player_run)
     add_test(NAME player_run COMMAND test_player_run)
     set_tests_properties(player_run PROPERTIES TIMEOUT 120)
 endif()
+
+# Mesh safety (engine/include/okay/Render/Mesh.hpp, engine/src/Render/MeshShapes.cpp, engine/src/Modeling/PolyOps.cpp): a repeated
+# face number and a bad vertex number in the face tools, the shared triangle budget (Mesh::kMaxTriangles) in Subdivide, Array,
+# Icosphere, Catmull-Clark and loop cut, segment counts of 0 or huge, Box with three sizes, every closed shape facing outward.
+add_executable(test_mesh_safety test_mesh_safety.cpp)
+target_link_libraries(test_mesh_safety PRIVATE okay::engine)
+add_test(NAME mesh_safety COMMAND test_mesh_safety)
+
+# The one table of modeling operations (okay/Modeling/ModelOps.hpp): every row well formed and run on a cube, exact
+# sizes for push out along a direction, the even-width inset, the circle and grid of copies, hostile input refused
+# with the setting named and the mesh untouched, step lists all or nothing.
+add_executable(test_model_ops test_model_ops.cpp)
+target_link_libraries(test_model_ops PRIVATE okay::engine)
+add_test(NAME model_ops COMMAND test_model_ops)
+
+# The exact mesh boolean (okay/Modeling/Boolean.hpp, M-27): exact volumes on boxes, the volume identities on spheres,
+# faces in one plane, touching boxes, a cube cut by many cylinders, random placements (always closed), surface data
+# carried, slightly open inputs, self-crossing repair, and the time against the old voxel sampling.
+add_executable(test_model_boolean test_model_boolean.cpp)
+target_link_libraries(test_model_boolean PRIVATE okay::engine)
+add_test(NAME model_boolean COMMAND test_model_boolean)
+
+# Volume modeling (okay/Modeling/Volume.hpp, M-28, M-29) and hole filling that follows the surface (M-30): shapes and
+# blends with their volumes, closed and two-manifold; offsets; rebuilt shells; hollowing with a measured wall.
+add_executable(test_model_volume test_model_volume.cpp)
+target_link_libraries(test_model_volume PRIVATE okay::engine)
+add_test(NAME model_volume COMMAND test_model_volume)
+
+# Reading a model back and checking it (okay/Modeling/MeshDescribe.hpp): faces as polygons a page at a time, faces
+# picked by rule, the summary, the health report (holes, shared edges, no-area faces, inside-out parts, loose parts,
+# budget, damaged vertex numbers) and the angle between two faces or edges.
+add_executable(test_mesh_describe test_mesh_describe.cpp)
+target_link_libraries(test_mesh_describe PRIVATE okay::engine)
+add_test(NAME mesh_describe COMMAND test_mesh_describe)
+
+# The mesh-only half of the model.* automation commands (editor/AutomationModeling.cpp, oked::automation::modelcmd):
+# real sizes, faces read back and picked by rule, steps all or nothing, hostile input, the older ids, answers under
+# the AI agent's cut-off, guided templates by seed. The commands on the editor's state are in test_automation.
+add_executable(test_model_commands test_model_commands.cpp)
+target_include_directories(test_model_commands PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_commands PRIVATE okay_editor_core okay::engine)
+add_test(NAME model_commands COMMAND test_model_commands)
+
+# The Modeling lane of the automation system (docs/design/automation_capabilities.md, M and MV): the modeling commands
+# on the editor host with no window (repair, views, compare, bake, lod, collision, separate, rig, material, booleans)
+# and the engine functions under them (the new ModelOps rows, the health check's new rows, RepairMesh, Bake, ModelViews,
+# rigging), each checked on its result. With OKAY_SHOT_DIR set it also saves pictures of the props from several sides.
+add_executable(test_automation_modeling test_automation_modeling.cpp)
+target_include_directories(test_automation_modeling PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_automation_modeling PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_automation_modeling PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME automation_modeling COMMAND test_automation_modeling)
+set_tests_properties(automation_modeling PROPERTIES TIMEOUT 300)
+
+# Modeling recipes as data, parts and features (docs/design/automation_capabilities.md, rows M-32 to M-34): the recipe
+# graph worked out with no editor (parameters, repeats, conditions, uses, seeds, overrides, errors with their path),
+# then model.recipe.*, model.part.* and model.feature.* on the editor with no window. With OKAY_SHOT_DIR set it saves
+# pictures of the recipe models.
+add_executable(test_model_recipe test_model_recipe.cpp)
+target_include_directories(test_model_recipe PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_recipe PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_model_recipe PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME model_recipe COMMAND test_model_recipe)
+set_tests_properties(model_recipe PROPERTIES TIMEOUT 300)
+
+# Curves, surfaces from curves and constraints through the command table (docs/design/automation_capabilities.md, rows
+# M-36 to M-39): model.curve.*, model.shape's loft / sweep / revolve / patch / skin, curve shapes and deform steps in
+# recipes, recipe constraints kept through an edit, model.constrain. With OKAY_SHOT_DIR set it saves pictures.
+add_executable(test_model_curves test_model_curves.cpp)
+target_include_directories(test_model_curves PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_curves PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_model_curves PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME model_curves COMMAND test_model_curves)
+set_tests_properties(model_curves PROPERTIES TIMEOUT 300)
+
+# Rigging and organic modeling (docs/design/automation_capabilities.md, rows M-40 to M-44): heat-diffusion skin weights
+# and the deformation test (model.rig weights heat, model.rig.test), rigs for more body plans, base meshes with shape
+# targets mixed by sliders, animals, grown trees and fitted clothing, through the engine functions and the commands on
+# the editor with no window. With OKAY_SHOT_DIR set it saves pictures of the models and the bent joints.
+foreach(_okay_rig_test test_model_rig test_model_morph)
+    add_executable(${_okay_rig_test} ${_okay_rig_test}.cpp)
+    target_include_directories(${_okay_rig_test} PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+    target_link_libraries(${_okay_rig_test} PRIVATE okay_editor_core okay::engine)
+    if(WIN32)
+        target_link_libraries(${_okay_rig_test} PRIVATE comdlg32 ole32 shell32 user32)
+    endif()
+endforeach()
+add_test(NAME model_rig COMMAND test_model_rig)
+set_tests_properties(model_rig PROPERTIES TIMEOUT 300)
+add_test(NAME model_morph COMMAND test_model_morph)
+set_tests_properties(model_morph PROPERTIES TIMEOUT 300)
+
+# Low poly to high poly and back (docs/design/automation_capabilities.md, rows M-18 to M-23, MV-11, MV-12): creased subdivision,
+# multiresolution levels, sculpt strokes on a million triangles with dynamic detail, detail generators, retopology and
+# baking back to a game-ready model, and the high-detail checks, each checked on its result. With OKAY_SHOT_DIR set it
+# saves the low block, the sculpt and the game model from several sides.
+add_executable(test_automation_highpoly test_automation_highpoly.cpp)
+target_include_directories(test_automation_highpoly PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_automation_highpoly PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_automation_highpoly PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME automation_highpoly COMMAND test_automation_highpoly)
+set_tests_properties(automation_highpoly PROPERTIES TIMEOUT 600)
+
+# How good the models made through the automation commands look (docs/design/automation_capabilities.md, rows M-24 to M-26,
+# MV-13): model.views' picture look (smooth facings, the baked normal map applied), retopology measured against its source
+# (gap both ways, quads, corner angles, slivers), and the sculpt recipes (a head, a layered rock, a tree stump) with their
+# landmarks measured and their game models compared with the sculpts in pictures. With OKAY_SHOT_DIR set it saves the
+# low block, the sculpt and the game model of each recipe.
+add_executable(test_automation_model_quality test_automation_model_quality.cpp)
+target_include_directories(test_automation_model_quality PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_automation_model_quality PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_automation_model_quality PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME automation_model_quality COMMAND test_automation_model_quality)
+set_tests_properties(automation_model_quality PROPERTIES TIMEOUT 900)
+
+# The modeling benchmark (docs/design/modeling_expansion.md section 3, MV-19): 45 models in nine categories built only
+# through the commands (recipes in tests/model_bench/), each scored on integrity, proportions, outlines, UVs, game
+# readiness, rigging and editability. A baseline: low scores are recorded, not failed; the test checks the harness
+# (fixtures score as expected, every recipe builds). OKAY_BENCH_OUT writes the table as Markdown; OKAY_SHOT_DIR saves pictures.
+add_executable(test_model_benchmark test_model_benchmark.cpp)
+target_include_directories(test_model_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_benchmark PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_model_benchmark PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME model_benchmark COMMAND test_model_benchmark)
+set_tests_properties(model_benchmark PROPERTIES TIMEOUT 1200)
+
+# model.inspect and model.fix (MV-14, MV-15), the health check's shape rows (MV-16), the surface distance between two
+# versions, model.repair keeping the picture wrap and Mesh::Combine keeping four-sided faces. OKAY_SHOT_DIR saves
+# pictures of the broken models before and after model.fix.
+add_executable(test_model_inspect test_model_inspect.cpp)
+target_include_directories(test_model_inspect PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_inspect PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_model_inspect PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME model_inspect COMMAND test_model_inspect)

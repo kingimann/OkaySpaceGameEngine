@@ -1,0 +1,1 @@
+bad/const_generic_bool_number.okay:8:21: error OS2056: `Strict` of `Checked` is a `const bool`: give true, false or a bool constant, not the number 1

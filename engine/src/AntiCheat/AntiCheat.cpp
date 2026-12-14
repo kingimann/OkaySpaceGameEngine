@@ -2,6 +2,7 @@
 #include "okay/Core/Log.hpp"
 #include "okay/Net/SessionTicket.hpp"
 #include "okay/AntiCheat/Enforcement.hpp"   // EnforcementConfig::ParseLine (enforce.* keys)
+#include "okay/Core/NumberParse.hpp"         // numbers read the same on every platform (not the C runtime's strtof)
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -40,11 +41,10 @@ bool ParseBool(const std::string& v, bool& out) {
     if (v == "false" || v == "0" || v == "off" || v == "no") { out = false; return true; }
     return false;
 }
-bool ParseFloat(const std::string& v, float& out) {   // the whole value: "5abc" is not 5
+bool ParseFloat(const std::string& v, float& out) {   // the whole value: "5abc" is not 5 (strtof's rules, our own reader)
     if (v.empty()) return false;
-    char* end = nullptr;
-    const float f = std::strtof(v.c_str(), &end);
-    if (end != v.c_str() + v.size() || !std::isfinite(f) || f < 0.0f) return false;
+    float f = 0.0f;
+    if (numparse::ReadFloat(v, f) != v.size() || !std::isfinite(f) || f < 0.0f) return false;
     out = f; return true;
 }
 bool ParseInt(const std::string& v, int& out) {
@@ -73,14 +73,15 @@ long long SpawnIdPeer(const std::string& id) {
 SpawnMessage ParseSpawnMessage(const std::string& data) {
     // Kept byte-for-byte with what Deliver always did: path up to the first '|',
     // three numbers with any one-char separators, then an optional "|<netId>"
-    // read to the end of the line.
+    // read to the end of the line. Read as libstdc++'s stream reads it, by our own
+    // reader (numparse::StreamReader), so every platform reads the same message.
     SpawnMessage m;
-    std::stringstream ss(data);
-    char sep;
-    std::getline(ss, m.path, '|');
-    ss >> m.pos.x >> sep >> m.pos.y >> sep >> m.pos.z;
-    char bar;
-    if (ss.get(bar) && bar == '|') std::getline(ss, m.netId);
+    numparse::StreamReader ss(data);
+    char sep = 0;
+    ss.Line(m.path, '|');
+    ss.Float(m.pos.x); ss.Char(sep); ss.Float(m.pos.y); ss.Char(sep); ss.Float(m.pos.z);
+    char bar = 0;
+    if (ss.Get(bar) && bar == '|') ss.Line(m.netId);
     return m;
 }
 
@@ -345,9 +346,9 @@ bool AntiCheat::SpawnAllowed(const std::string& path) const {
 void AntiCheat::DetectFeedMove(std::uint32_t peer, const std::string& data) {
     const std::size_t bar = data.find('|');
     if (bar == std::string::npos) return;
-    std::istringstream ss(data.substr(bar + 1));
-    Vec3 p; ss >> p.x >> p.y >> p.z;
-    if (!ss) { detector.OnMalformed(peer, "xform: unreadable position", m_clock); return; }
+    numparse::StreamReader ss(std::string_view(data).substr(bar + 1));
+    Vec3 p; ss.Float(p.x); ss.Float(p.y); ss.Float(p.z);
+    if (ss.failed) { detector.OnMalformed(peer, "xform: unreadable position", m_clock); return; }
     detector.OnMove(peer, data.substr(0, bar), p, m_clock);
 }
 
@@ -402,9 +403,9 @@ bool AntiCheat::ValidateMessage(std::uint32_t peer, const std::string& channel, 
         }
         if (DetectOn()) DetectFeedMove(peer, data);
         if (settings.maxSyncSpeed > 0.0f) {
-            std::istringstream ss(data.substr(bar + 1));
-            Vec3 p; ss >> p.x >> p.y >> p.z;
-            if (!ss || !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+            numparse::StreamReader ss(std::string_view(data).substr(bar + 1));
+            Vec3 p; ss.Float(p.x); ss.Float(p.y); ss.Float(p.z);
+            if (ss.failed || !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
                 return Refuse(peer, CheatKind::SpeedHack, id + " (bad position)");
             const float rate = settings.maxSyncSpeed * 1.25f;          // 25% slack, like the avatar check
             const float cap = rate * 0.5f + 0.25f;

@@ -1,0 +1,88 @@
+module tls_windows
+import okay.http
+import okay.https
+import okay.net
+import okay.os
+import okay.tls
+
+// okay.tls on Windows through SChannel, client and server, on a real Windows machine
+// (.github/workflows/okaycodegen-run.yml's windows job, after a step that makes a test certificate for localhost, saves
+// it with its key as a PFX file, trusts it in the machine's root store, and names the file and its password in
+// OKAY_TLS_PFX and OKAY_TLS_PASSWORD). An https.Serve server on a thread; the client asks it over https://localhost
+// (a page, and 200,000 bytes in many records), and over https://127.0.0.1 (the certificate does not name that
+// address: refused). The stand-ins load no libraries, so there both sides only report that (tls_windows.out);
+// tls_windows.real.out is what a real Windows prints.
+
+function Env(string_view name) -> string {
+    string v = string("")
+    os.Env(name, ref v)
+    return v
+}
+
+function Answer(http.Request q) -> http.Response {
+    if (q.Path() == "/big") {
+        string b = string("")
+        for (int i = 0; i < 200000; i++) {
+            b.PushByte((97 + i % 26) as unsigned char)
+        }
+        return http.NewResponse(200, b.AsStr())
+    }
+    return http.NewResponse(200, $"hello over SChannel {q.method.AsStr()} {q.Path()}".AsStr())
+}
+
+// What a refusal says, cut to what the test relies on.
+function Kind(http.HttpError e) -> string {
+    string why = tls.LastError()
+    if (why.AsStr().Find("hostname mismatch") >= 0) {
+        return string("refused: hostname mismatch")
+    }
+    if (why.AsStr().Find("could not be loaded") >= 0) {
+        return string("refused: SChannel not there")
+    }
+    string o = string("refused: ")
+    o.Append(http.ErrorText(e).AsStr())
+    o.Append(" (")
+    o.Append(why.AsStr())
+    o.Append(")")
+    return o
+}
+
+function main() {
+    tls.Server srv = tls.Server()
+    try {
+        srv = try tls.NewServer(Env("OKAY_TLS_PFX").AsStr(), Env("OKAY_TLS_PASSWORD").AsStr())
+        print("server certificate: loaded")
+    } catch (net.NetError e) {
+        string why = tls.LastError()
+        print($"server certificate: {if (why.AsStr().Find("could not be loaded") >= 0 || why.AsStr().Find("cannot be read") >= 0) "not available here" else why.AsStr()}")
+        return
+    }
+    net.TcpListener l = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+    unsigned short port = (l.LocalAddress() catch net.Any4(0)).port
+    // connections: the page, the big answer, the refused one
+    var server = spawn () => https.Serve(l, srv, (http.Request q) => Answer(q), 3, 10000) catch 0
+    string page = $"https://localhost:{port}/page"
+    string big = $"https://localhost:{port}/big"
+    string byIp = $"https://127.0.0.1:{port}/page"
+    try {
+        http.Response r = try https.Get(page.AsStr(), 10000)
+        print($"page: {r.status} [{r.body.AsStr()}]")
+    } catch (http.HttpError e) {
+        print($"page: {Kind(e).AsStr()}")
+    }
+    try {
+        http.Response r = try https.Get(big.AsStr(), 10000)
+        bool same = r.body.Length() == 200000 && r.body.AsStr()[199999] == (97 + 199999 % 26) as unsigned char
+        print($"big: {r.status} {r.body.Length()} bytes, right: {same}")
+    } catch (http.HttpError e) {
+        print($"big: {Kind(e).AsStr()}")
+    }
+    try {
+        http.Response r = try https.Get(byIp.AsStr(), 10000)
+        print($"by address: not refused ({r.status})")
+    } catch (http.HttpError e) {
+        print($"by address: {Kind(e).AsStr()}")
+    }
+    print($"server answered: {server.Join()}")
+    tls.Close(ref srv)
+}

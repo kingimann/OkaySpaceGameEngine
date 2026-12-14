@@ -1,6 +1,11 @@
-// OkayEngine script API bodies: Okay (Console), Time, Objects, Transform, Math (docs/scripting/okay_api.md).
+// OkayEngine script API bodies: Okay (Console), Time, Objects, Transform, Navigation, World (building a level: okay::world),
+// Math (docs/scripting/okay_api.md).
 // Each calls the engine's own classes; written for this engine, no other engine's code.
 #include "OkayApiInternal.hpp"
+#include "okay/Components/GridCostLayer.hpp"
+#include "okay/Components/GridObstacle2D.hpp"
+#include "okay/Components/GridPathAgent2D.hpp"
+#include "okay/Components/NavMeshAgent.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Core/Random.hpp"
 #include "okay/Core/ScriptPaths.hpp"
@@ -8,6 +13,7 @@
 #include "okay/Math/Mathf.hpp"
 #include "okay/Scene/PropertyRegistry.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
+#include "okay/Scene/WorldBuild.hpp"
 #include "okay/Scripting/ScriptBindings.hpp"
 #include <algorithm>
 #include <cmath>
@@ -249,6 +255,148 @@ V ObjectsComponent(GameObject* self, Args& a) {
     if (!cls) throw ScriptApiError("there's no component type called '" + type + "' that scripts can use");
     Component* c = scriptbind::FindComponent(*g, *cls, 0);
     return c ? scriptbind::MakeHandle(c, cls) : V::Object(0);
+}
+
+// ---- Navigation ----
+V NavigationMoveTo(GameObject* self, Args& a) { Need<NavMeshAgent>(Me(self, a[1]), "NavMeshAgent").SetDestination(a[0].AsVec3()); return V(true); }
+V NavigationStop(GameObject* self, Args& a) { Need<NavMeshAgent>(Me(self, a[0]), "NavMeshAgent").Stop(); return V(true); }
+V NavigationArrived(GameObject* self, Args& a) { return V(Need<NavMeshAgent>(Me(self, a[0]), "NavMeshAgent").Arrived()); }
+V NavigationRemaining(GameObject* self, Args& a) { return V(Need<NavMeshAgent>(Me(self, a[0]), "NavMeshAgent").RemainingDistance()); }
+V NavigationGridMoveTo(GameObject* self, Args& a) {
+    Need<GridPathAgent2D>(Me(self, a[2]), "GridPathAgent2D").SetDestination(a[0].AsFloat(), a[1].AsFloat());
+    return V(true);
+}
+V NavigationGridMoveCell(GameObject* self, Args& a) {
+    Need<GridPathAgent2D>(Me(self, a[2]), "GridPathAgent2D").SetCell(IntArg(a[0]), IntArg(a[1]));
+    return V(true);
+}
+V NavigationGridStop(GameObject* self, Args& a) { Need<GridPathAgent2D>(Me(self, a[0]), "GridPathAgent2D").Stop(); return V(true); }
+V NavigationGridArrived(GameObject* self, Args& a) { return V(Need<GridPathAgent2D>(Me(self, a[0]), "GridPathAgent2D").Arrived()); }
+namespace {
+// The component, added when the object has none yet (a cost layer or an obstacle is set up from a script).
+template <class C> C& Have(GameObject* g) {
+    C* c = g->GetComponent<C>();
+    return c ? *c : *g->AddComponent<C>();
+}
+}
+V NavigationSetTileCost(GameObject* self, Args& a) {
+    Have<GridCostLayer>(Me(self, a[2])).SetTileCost(IntArg(a[0]), a[1].AsFloat());
+    return V(true);
+}
+V NavigationSetCellCost(GameObject* self, Args& a) {
+    Have<GridCostLayer>(Me(self, a[3])).SetCellCost(IntArg(a[0]), IntArg(a[1]), a[2].AsFloat());
+    return V(true);
+}
+V NavigationBlockCells(GameObject* self, Args& a) {
+    Have<GridObstacle2D>(Me(self, a[2])).Place(IntArg(a[0]), IntArg(a[1]));
+    return V(true);
+}
+V NavigationUnblockCells(GameObject* self, Args& a) { Need<GridObstacle2D>(Me(self, a[0]), "GridObstacle2D").Clear(); return V(true); }
+
+// ---- World: building a level (okay/Scene/WorldBuild.hpp; the world.* automation commands call the same functions) ----
+namespace {
+float FiniteArg(const V& v, const char* what) {
+    const float f = v.AsFloat();
+    if (!std::isfinite(f)) throw ScriptApiError(std::string(what) + " must be a finite number");
+    return f;
+}
+Vec3 FiniteVec(const V& v, const char* what) {
+    const Vec3 p = v.AsVec3();
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) throw ScriptApiError(std::string(what) + " must hold finite numbers");
+    return p;
+}
+world::GroundHit GroundOf(GameObject* self, Args& a) { return world::GroundAt(NeedScene(self), FiniteArg(a[0], "x"), FiniteArg(a[1], "z")); }
+}
+V WorldGroundHeight(GameObject* self, Args& a) { const world::GroundHit g = GroundOf(self, a); return V(g.hit ? g.height : 0.0f); }
+V WorldGroundSlope(GameObject* self, Args& a) { const world::GroundHit g = GroundOf(self, a); return V(g.hit ? g.slopeDegrees : 0.0f); }
+V WorldHasGround(GameObject* self, Args& a) { return V(GroundOf(self, a).hit); }
+V WorldSizeOf(GameObject* self, Args& a) {
+    const Bounds b = world::ObjectBounds(*Me(self, a[0]));
+    return V(b.IsEmpty() ? Vec3{0, 0, 0} : b.Size());
+}
+V WorldCenterOf(GameObject* self, Args& a) {
+    GameObject* g = Me(self, a[0]);
+    const Bounds b = world::ObjectBounds(*g);
+    return V(b.IsEmpty() ? TransformOf(g).Position() : b.center);
+}
+V WorldGapBetween(GameObject* self, Args& a) {
+    GameObject* other = NeedObject(self, a[0], nullptr, "other");
+    return V(world::Distance(*Me(self, a[1]), *other));
+}
+V WorldPlace(GameObject* self, Args& a) {
+    world::PlaceItem it;
+    it.kind = a[0].AsString();
+    it.position = FiniteVec(a[1], "position");
+    it.onGround = a[2].AsBool();
+    if (it.onGround) it.position.y = 0.0f;   // on the ground, the y of a script's position is not a lift
+    const world::PlaceResult r = world::Place(NeedScene(self), {it});
+    if (!r.errors.empty()) throw ScriptApiError(r.errors.front().substr(r.errors.front().find(':') + 2));
+    return Obj(r.objects[0]);
+}
+V WorldRestOnGround(GameObject* self, Args& a) { return V(world::SnapToGround(NeedScene(self), *Me(self, a[0]))); }
+V WorldScatter(GameObject* self, Args& a) {
+    world::ScatterOptions o;
+    o.mesh = a[0].AsString();
+    o.count = IntArg(a[1]);
+    o.seed = (unsigned)IntArg(a[2]);
+    const world::ScatterResult r = world::Scatter(NeedScene(self), *Me(self, a[3]), o);
+    if (!r.layer) throw ScriptApiError(r.error);
+    return V((float)r.planted);
+}
+V WorldMakeTerrain(GameObject* self, Args& a) {
+    world::TerrainOptions o;
+    o.center = FiniteVec(a[0], "position");
+    o.size = a[1].AsFloat();
+    o.shape.generate = a[2].AsString();
+    o.shape.height = a[3].AsFloat();
+    o.shape.seed = (unsigned)IntArg(a[4]);
+    std::string why;
+    GameObject* g = world::MakeTerrain(NeedScene(self), o, &why);
+    if (!g) throw ScriptApiError(why);
+    return Obj(g);
+}
+V WorldMakeWater(GameObject* self, Args& a) {
+    world::WaterOptions o;
+    o.center = FiniteVec(a[0], "position");
+    o.size = a[1].AsFloat();
+    o.preset = a[2].AsString();
+    std::string why;
+    GameObject* g = world::MakeWater(NeedScene(self), o, &why);
+    if (!g) throw ScriptApiError(why);
+    return Obj(g);
+}
+V WorldMakeRoad(GameObject* self, Args& a) {
+    world::RoadOptions o;
+    if (!a[0].IsArray()) throw ScriptApiError("points must be a list of vectors");
+    for (const V& p : *a[0].AsArray()) {
+        if (!p.IsVec3()) throw ScriptApiError("points must be a list of vectors");
+        o.points.push_back(p.AsVec3());
+    }
+    o.width = a[1].AsFloat();
+    const world::RoadResult r = world::MakeRoad(NeedScene(self), o);
+    if (!r.road) throw ScriptApiError(r.error);
+    return Obj(r.road);
+}
+V WorldMakeBuilding(GameObject* self, Args& a) {
+    world::BuildingOptions o;
+    o.position = FiniteVec(a[0], "position");
+    o.position.y = 0.0f;
+    o.width = a[1].AsFloat();
+    o.depth = a[2].AsFloat();
+    o.floors = IntArg(a[3]);
+    o.door = a[4].AsString();
+    const world::BuildingResult r = world::MakeBuilding(NeedScene(self), o);
+    if (!r.building) throw ScriptApiError(r.error);
+    return Obj(r.building);
+}
+V WorldOnRoad(GameObject* self, Args& a) { return V(world::OnRoad(NeedScene(self), FiniteArg(a[0], "x"), FiniteArg(a[1], "z"))); }
+V WorldProblemCount(GameObject* self, Args&) { return V((float)world::Check(NeedScene(self)).Total()); }
+V WorldProblems(GameObject* self, Args& a) {
+    world::CheckOptions o;
+    o.maxIssues = (std::size_t)std::max(0, std::min(1000, IntArg(a[0])));
+    V list = V::MakeArray();
+    for (const world::Issue& i : world::Check(NeedScene(self), o).issues) list.AsArray()->push_back(V(i.message));
+    return list;
 }
 
 } // namespace okay::okayapi

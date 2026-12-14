@@ -4,6 +4,7 @@
 #include "okay/Components/Consumables.hpp"
 #include "okay/Components/Equipment.hpp"
 #include "okay/Inventory/InventoryEvents.hpp"
+#include "okay/Inventory/InventoryLogic.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -12,75 +13,26 @@
 namespace okay {
 namespace InventoryOps {
 
+// The rules themselves are in Inventory/InventoryLogic.hpp (shared with the OkayScript comparison test); these
+// functions turn their results into InvResult and send the network notices, as before.
 namespace {
-bool ValidSlot(const Inventory* inv, int i) { return inv && i >= 0 && i < (int)inv->slots.size(); }
-void TrimTail(Inventory& inv) {   // drop trailing holes (positions before them stay)
-    while (!inv.slots.empty() && Inventory::Empty(inv.slots.back())) inv.slots.pop_back();
+bool ValidSlot(const Inventory* inv, int i) { return invlogic::ValidSlot(inv, i); }
+void TrimTail(Inventory& inv) { invlogic::TrimTail(inv); }
+InvResult ToInv(const invlogic::Result& r) {
+    InvResult out;
+    out.status = r.status == 0 ? InvResult::Status::Ok : r.status == 1 ? InvResult::Status::Partial : InvResult::Status::Rejected;
+    out.moved = r.moved;
+    out.reason = invlogic::ReasonText(r.reason);
+    return out;
 }
-void Notify(Inventory* a, Inventory* b) { if (a) a->NotifyChanged(); if (b && b != a) b->NotifyChanged(); }
 } // namespace
 
-int UsableSlots(const Inventory& inv, int shown) {
-    return inv.capacity > 0 ? inv.capacity : shown;
-}
+int UsableSlots(const Inventory& inv, int shown) { return invlogic::UsableSlots(inv, shown); }
 
 namespace {
-constexpr int kMaxSlots = 4096;   // no UI or request may grow a bag past this many slots
-
-float UnitWeight(const std::string& item) {
-    const ItemDefinition* d = ItemDatabase::Get().Find(item);
-    return d ? d->weight : 0.0f;
-}
-/// Would `inv` still be within its enforced weight limit after losing `out` and gaining `in`?
-bool WeightOk(const Inventory& inv, float in, float out) {
-    if (!inv.enforceWeight || inv.weightLimit <= 0.0f || in <= out) return true;
-    return inv.TotalWeight() - out + in <= inv.weightLimit + 1e-4f;
-}
-
 InvResult MoveImpl(Inventory* src, int si, Inventory* dst, int di, int amount, int dstSlots, bool notice) {
-    if (!ValidSlot(src, si) || !dst || di < 0) return InvResult::No("bad slot");
-    if (amount < 0) return InvResult::No("bad amount");
-    if (src == dst && si == di) return InvResult::No("same slot");
-    int limit = dstSlots > 0 ? dstSlots : UsableSlots(*dst);
-    if (limit <= 0 || limit > kMaxSlots) limit = kMaxSlots;
-    if (di >= limit) return InvResult::No("past the last slot");
-    if (Inventory::Empty(src->slots[si])) return InvResult::No("empty slot");
-    const int have = src->slots[si].count;
-    const int n = (amount == 0 || amount >= have) ? have : amount;
-    if (n < have && src->slots[si].data.uid != 0) return InvResult::No("unique items move whole");
-    while ((int)dst->slots.size() <= di) dst->slots.push_back(Inventory::Slot{});
-    Inventory::Slot& a = src->slots[si];   // (after the grow: src may be dst)
-    Inventory::Slot& b = dst->slots[di];
-    const bool other = src != dst;
-    int moved = 0;
-    const char* why = "stack full";
-    if (Inventory::Empty(b)) {
-        int m = (int)std::min<long long>(n, dst->StackCap(a.item));   // the target's own stack limit
-        if (other) { const int w = dst->WeightFit(a.item, m); if (w < m) why = "too heavy"; m = w; }
-        if (m > 0 && m < have && a.data.uid != 0) m = 0;
-        if (m <= 0) { TrimTail(*dst); return InvResult::No(why); }
-        b = a; b.count = m; a.count -= m; moved = m;
-    } else if (Inventory::Stackable(b, a)) {
-        const long long room = dst->StackCap(b.item) - b.count;
-        long long m = std::min<long long>(n, room > 0 ? room : 0);
-        if (other) { const int w = dst->WeightFit(a.item, (int)m); if (w < m) why = "too heavy"; m = w; }
-        if (m <= 0) { TrimTail(*dst); return InvResult::No(why); }
-        moved = (int)m;
-        b.count += moved; a.count -= moved;
-    } else {
-        if (n != have) { TrimTail(*dst); return InvResult::No("different item there"); }
-        if (have > dst->StackCap(a.item) || b.count > src->StackCap(b.item)) { TrimTail(*dst); return InvResult::No("stack too big for the other bag"); }
-        if (other && (!WeightOk(*dst, UnitWeight(a.item) * a.count, UnitWeight(b.item) * b.count) ||
-                      !WeightOk(*src, UnitWeight(b.item) * b.count, UnitWeight(a.item) * a.count))) {
-            TrimTail(*dst); return InvResult::No("too heavy");
-        }
-        std::swap(a, b); moved = n;
-    }
-    if (a.count <= 0) a = Inventory::Slot{};
-    TrimTail(*src); TrimTail(*dst);
-    Notify(src, dst);
-    const InvResult r = moved < n ? InvResult::Part(moved, why) : InvResult::Done(moved);
-    if (notice) NetInventory::NoticeMove(src, si, dst, di, amount, r.Ok());
+    const InvResult r = ToInv(invlogic::Move(src, si, dst, di, amount, dstSlots));
+    if (r.Ok() && notice) NetInventory::NoticeMove(src, si, dst, di, amount, true);
     return r;
 }
 } // namespace
@@ -90,158 +42,54 @@ InvResult Move(Inventory* src, int si, Inventory* dst, int di, int amount, int d
 }
 
 InvResult Split(Inventory* inv, int i, int amount, int slots) {
-    if (!ValidSlot(inv, i) || Inventory::Empty(inv->slots[i])) return InvResult::No("empty slot");
-    if (amount < 1 || amount >= inv->slots[i].count) return InvResult::No("nothing to split");
-    if (inv->slots[i].data.uid != 0) return InvResult::No("unique items cannot be split");
-    const int limit = UsableSlots(*inv, slots);
-    int to = -1;
-    for (int k = 0; k < (int)inv->slots.size() && (limit <= 0 || k < limit); ++k)
-        if (Inventory::Empty(inv->slots[k])) { to = k; break; }
-    if (to < 0) {
-        if (limit > 0 && (int)inv->slots.size() >= limit) return InvResult::No("no empty slot");
-        to = (int)inv->slots.size();
-        inv->slots.push_back(Inventory::Slot{});
-    }
-    inv->slots[to] = inv->slots[i];   // same item and instance data
-    inv->slots[to].count = amount;
-    inv->slots[i].count -= amount;
-    inv->NotifyChanged();
-    NetInventory::NoticeSplit(inv, i, amount, true);
-    return InvResult::Done(amount);
+    const InvResult r = ToInv(invlogic::Split(inv, i, amount, slots));
+    if (r.Ok()) NetInventory::NoticeSplit(inv, i, amount, true);
+    return r;
 }
 
 InvResult QuickMove(Inventory* inv, int from, int hotbar, int slots) {
-    if (!ValidSlot(inv, from) || Inventory::Empty(inv->slots[from])) return InvResult::No("empty slot");
-    const int n = hotbar < 1 ? 1 : hotbar, total = std::min(UsableSlots(*inv, slots), kMaxSlots);
-    const int lo = (from < n) ? n : 0, hi = (from < n) ? total : std::min(n, total);
-    while ((int)inv->slots.size() < hi) inv->slots.push_back(Inventory::Slot{});
-    Inventory::Slot& s = inv->slots[from];
-    const long long cap = inv->StackCap(s.item);
-    int moved = 0;
-    for (int k = lo; k < hi && !Inventory::Empty(s); ++k) {   // top up matching stacks
-        Inventory::Slot& d = inv->slots[k];
-        if (Inventory::Empty(d) || !Inventory::Stackable(d, s)) continue;
-        const long long room = cap - d.count;
-        if (room <= 0) continue;
-        const int mv = (long long)s.count < room ? s.count : (int)room;
-        d.count += mv; s.count -= mv; moved += mv;
-        if (s.count <= 0) s = Inventory::Slot{};
-    }
-    if (!Inventory::Empty(s))                                   // the rest: first empty slot there
-        for (int k = lo; k < hi; ++k)
-            if (Inventory::Empty(inv->slots[k])) { moved += s.count; std::swap(inv->slots[k], s); break; }
-    const bool rest = !Inventory::Empty(s);
-    TrimTail(*inv);
-    if (moved <= 0) return InvResult::No("no room on the other side");
-    inv->NotifyChanged();
-    const InvResult r = rest ? InvResult::Part(moved, "no room for the rest") : InvResult::Done(moved);
-    NetInventory::NoticeQuick(inv, from, hotbar, r.Ok());
+    const InvResult r = ToInv(invlogic::QuickMove(inv, from, hotbar, slots));
+    if (r.Ok()) NetInventory::NoticeQuick(inv, from, hotbar, true);
     return r;
 }
 
 InvResult Transfer(Inventory* from, int i, Inventory* to) {
-    if (!ValidSlot(from, i) || !to || from == to) return InvResult::No("bad slot");
-    if (Inventory::Empty(from->slots[i])) return InvResult::No("empty slot");
-    if (!from->slots[i].data.Empty()) {   // a one-off item (durability, uid, values) moves whole into a free slot
-        const int limit = UsableSlots(*to);
-        int hole = -1;
-        for (int k = 0; k < (int)to->slots.size(); ++k) if (Inventory::Empty(to->slots[k])) { hole = k; break; }
-        if (hole < 0) {
-            if (limit > 0 && (int)to->slots.size() >= limit) return InvResult::No("destination full");
-            hole = (int)to->slots.size();
-            to->slots.push_back(Inventory::Slot{});
-        }
-        const int n = from->slots[i].count;
-        if (to->WeightFit(from->slots[i].item, n) < n) { TrimTail(*to); return InvResult::No("too heavy"); }
-        std::swap(to->slots[hole], from->slots[i]);
-        TrimTail(*from);
-        Notify(from, to);
-        NetInventory::NoticeTransfer(from, i, to, true);
-        return InvResult::Done(n);
-    }
-    const std::string item = from->slots[i].item;
-    const int have = from->slots[i].count;
-    const int left = to->AddPartial(item, have);
-    if (left == have) return InvResult::No("destination full");
-    Inventory::Slot& src = from->slots[i];
-    src.count = left;
-    if (src.count <= 0) src = Inventory::Slot{};
-    from->NotifyChanged();
-    const InvResult r = left > 0 ? InvResult::Part(have - left, "destination full") : InvResult::Done(have);
-    NetInventory::NoticeTransfer(from, i, to, r.Ok());
+    const InvResult r = ToInv(invlogic::Transfer(from, i, to));
+    if (r.Ok()) NetInventory::NoticeTransfer(from, i, to, true);
     return r;
 }
 
+namespace {
+invlogic::Result FromInv(const InvResult& r) {
+    invlogic::Result out;
+    out.status = r.status == InvResult::Status::Ok ? 0 : r.status == InvResult::Status::Partial ? 1 : 2;
+    out.moved = r.moved;
+    return out;
+}
+} // namespace
+
 int TransferAll(Inventory* from, Inventory* to) {
-    if (!from || !to || from == to) return 0;
-    int moved = 0;
-    for (int i = 0; i < (int)from->slots.size(); ++i) {
-        if (Inventory::Empty(from->slots[i])) continue;
-        InvResult r = Transfer(from, i, to);
-        if (r.Ok()) moved += r.moved;
-    }
-    return moved;
+    return invlogic::TransferAll(from, to, [&](int i) { return FromInv(Transfer(from, i, to)); });
 }
 
 int TransferMatching(Inventory* from, Inventory* to) {
-    if (!from || !to || from == to) return 0;
-    int moved = 0;
-    for (int i = 0; i < (int)from->slots.size(); ++i) {
-        if (Inventory::Empty(from->slots[i])) continue;
-        if (to->Count(from->slots[i].item) <= 0) continue;
-        InvResult r = Transfer(from, i, to);
-        if (r.Ok()) moved += r.moved;
-    }
-    return moved;
+    return invlogic::TransferMatching(from, to, [&](int i) { return FromInv(Transfer(from, i, to)); });
 }
 
 bool SortByName(Inventory* inv) {
-    if (!inv) return false;
-    std::vector<Inventory::Slot> packed;
-    for (const auto& s : inv->slots) {
-        if (Inventory::Empty(s)) continue;
-        bool merged = false;
-        for (auto& p : packed)
-            if (Inventory::Stackable(p, s) && (long long)p.count + s.count <= 2147483647LL) {
-                p.count += s.count; merged = true; break;
-            }
-        if (!merged) packed.push_back(s);
-    }
-    std::vector<Inventory::Slot> split;
-    for (const auto& p : packed) {
-        const long long cap = inv->StackCap(p.item);
-        for (long long left = p.count; left > 0; left -= cap) {
-            Inventory::Slot part = p;
-            part.count = (int)(left < cap ? left : cap);
-            split.push_back(part);
-        }
-    }
-    const std::size_t cap = inv->capacity > 0 ? (std::size_t)inv->capacity : 0;
-    const std::size_t room = inv->slots.size() > cap ? inv->slots.size() : cap;
-    if (split.size() > room) return false;
     const ItemDatabase& db = ItemDatabase::Get();
-    std::stable_sort(split.begin(), split.end(), [&](const Inventory::Slot& a, const Inventory::Slot& b) {
-        const ItemDefinition* da = db.Find(a.item), *dbb = db.Find(b.item);
-        const std::string& na = da ? da->DisplayName() : a.item;
-        const std::string& nb = dbb ? dbb->DisplayName() : b.item;
+    return invlogic::SortByName(inv, [&](const std::string& a, const std::string& b) {
+        const ItemDefinition* da = db.Find(a), *dbb = db.Find(b);
+        const std::string& na = da ? da->DisplayName() : a;
+        const std::string& nb = dbb ? dbb->DisplayName() : b;
         return na < nb;
     });
-    const std::size_t keep = std::max(inv->slots.size(), split.size());
-    inv->slots.assign(keep, Inventory::Slot{});
-    for (std::size_t i = 0; i < split.size(); ++i) inv->slots[i] = split[i];
-    inv->NotifyChanged();
-    return true;
 }
 
 InvResult Drop(Inventory* inv, int i, int n) {
-    if (!ValidSlot(inv, i) || Inventory::Empty(inv->slots[i]) || n < 1) return InvResult::No("empty slot");
-    Inventory::Slot& s = inv->slots[i];
-    const int take = std::min(n, s.count);
-    s.count -= take;
-    if (s.count <= 0) s = Inventory::Slot{};
-    inv->NotifyChanged();
-    NetInventory::NoticeDrop(inv, i, take, true);
-    return InvResult::Done(take);
+    const InvResult r = ToInv(invlogic::Drop(inv, i, n));
+    if (r.Ok()) NetInventory::NoticeDrop(inv, i, r.moved, true);
+    return r;
 }
 
 static InvResult UseItem(Inventory* inv, int i, GameObject* user) {
@@ -288,12 +136,7 @@ InvResult Use(Inventory* inv, int i, GameObject* user) {
 }
 
 InvResult Craft(Inventory* inv, const std::vector<Inventory::Stack>& take, const std::vector<Inventory::Stack>& give) {
-    if (!inv) return InvResult::No("no inventory");
-    for (const auto& t : take) if (inv->Count(t.item) < t.count) return InvResult::No("missing ingredients");
-    if (!inv->Exchange(take, give)) return InvResult::No("no room for the result");
-    int n = 0;
-    for (const auto& g : give) n += g.count;
-    return InvResult::Done(n);
+    return ToInv(invlogic::Craft(inv, take, give));
 }
 
 InvResult Move(GridInventory* src, int index, GridInventory* dst, int x, int y, bool rotated) {
@@ -370,36 +213,32 @@ InvResult FromGrid(GridInventory* src, int index, Inventory* dst, int di, int am
 }
 
 InvResult Wear(Inventory* inv, int i, float amount) {
-    if (!ValidSlot(inv, i)) return InvResult::No("bad slot");
-    Inventory::Slot& s = inv->slots[i];
-    if (Inventory::Empty(s)) return InvResult::No("empty slot");
-    if (!std::isfinite(amount) || amount < 0.0f) return InvResult::No("bad amount");
-    if (s.data.durability < 0.0f) return InvResult::No("item does not wear");
-    if (s.count != 1) return InvResult::No("only a single item wears");
-    s.data.durability -= amount;
-    const bool broke = s.data.durability <= 0.0f;
-    if (broke) s = Inventory::Slot{};
+    const bool valid = ValidSlot(inv, i);
+    Inventory::Slot* s = valid ? &inv->slots[i] : nullptr;
+    float durability = s ? s->data.durability : 0.0f;
+    const invlogic::Result r = invlogic::Wear(valid, !s || Inventory::Empty(*s), s ? s->count : 0, durability, amount);
+    if (!invlogic::IsOk(r)) return ToInv(r);
+    s->data.durability = durability;
+    if (r.moved == 1) *s = Inventory::Slot{};   // broke
     inv->NotifyChanged();
-    return InvResult::Done(broke ? 1 : 0);
+    return ToInv(r);
 }
 
 InvResult Repair(Inventory* inv, int i, float amount) {
-    if (!ValidSlot(inv, i)) return InvResult::No("bad slot");
-    Inventory::Slot& s = inv->slots[i];
-    if (Inventory::Empty(s)) return InvResult::No("empty slot");
-    if (!std::isfinite(amount) || amount <= 0.0f) return InvResult::No("bad amount");
-    if (s.data.durability < 0.0f) return InvResult::No("item does not wear");
-    if (s.count != 1) return InvResult::No("only a single item wears");
-    const ItemDefinition* def = ItemDatabase::Get().Find(s.item);
-    const std::string mx = def ? def->Custom("maxDurability") : std::string();
-    const float cap = mx.empty() ? 0.0f : (float)std::atof(mx.c_str());
-    if (!(cap > 0.0f)) return InvResult::No("no maximum durability");
-    if (s.data.durability >= cap) return InvResult::No("already full");
-    const float want = s.data.durability + amount;
-    const bool clipped = want > cap;
-    s.data.durability = clipped ? cap : want;
+    const bool valid = ValidSlot(inv, i);
+    Inventory::Slot* s = valid ? &inv->slots[i] : nullptr;
+    float durability = s ? s->data.durability : 0.0f;
+    float cap = 0.0f;
+    if (s && !Inventory::Empty(*s)) {   // (only read when the checks before it pass; reading has no effects)
+        const ItemDefinition* def = ItemDatabase::Get().Find(s->item);
+        const std::string mx = def ? def->Custom("maxDurability") : std::string();
+        cap = mx.empty() ? 0.0f : (float)std::atof(mx.c_str());
+    }
+    const invlogic::Result r = invlogic::Repair(valid, !s || Inventory::Empty(*s), s ? s->count : 0, durability, amount, cap);
+    if (!invlogic::IsOk(r)) return ToInv(r);
+    s->data.durability = durability;
     inv->NotifyChanged();
-    return clipped ? InvResult::Part(1, "capped at the maximum") : InvResult::Done(1);
+    return ToInv(r);
 }
 
 } // namespace InventoryOps

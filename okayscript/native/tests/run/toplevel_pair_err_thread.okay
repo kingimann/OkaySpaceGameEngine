@@ -1,6 +1,6 @@
 // run/err_thread.okay as a program file (design note 65), made by scripts/okayscript_migrate_types.py --toplevel: the same output.
 import okay.thread
-import okay.sync
+
 
 // Threads and typed errors (design note 35): a spawned function cannot throw (its error would have no one to go to),
 // but it can call functions that do and handle them; every thread's errors stay its own (the error travels in a

@@ -1,0 +1,6 @@
+bad/multi_cascade_stray_open.okay:8:16: error OS1002: expected an expression, found '='
+            good +{= 1
+                   ^
+bad/multi_cascade_stray_open.okay:15:13: error OS1002: expected an expression, found '='
+        var x = = 2
+                ^

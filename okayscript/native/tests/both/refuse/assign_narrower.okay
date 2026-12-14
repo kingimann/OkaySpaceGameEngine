@@ -1,0 +1,5 @@
+// A long given to an int (design note 190): natively "expected int, found long"; the VM used to check the range only.
+int i = 1
+long l = 2
+i = l
+print(i)

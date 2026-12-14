@@ -70,19 +70,19 @@ It is `0 x 0` when nothing is chosen and the desktop is unknown: keep the host's
 
 ## Quality presets
 
-`SetQuality(q)` (0, 1, 2; other numbers are clamped) applies the level to the renderer's shared
-switches and bumps `Generation()`. The table, `DisplaySettings::Preset(q)`:
+`SetQuality(q)` (0 to 3; other numbers are clamped) applies the level to the renderer's shared
+switches and bumps `Generation()`. The table, `DisplaySettings::Preset(q)` (Ultra since 2026-12-08):
 
-| | Low | Medium | High |
-| --- | --- | --- | --- |
-| shadows (`ShadowsEnabled`) | off | on | on |
-| shadow map size (`ShadowMapResolution`) | 1024 | 2048 | 4096 |
-| shadow distance (`ShadowDistance`) | 40 | 80 | 120 |
-| shadow cascades (`ShadowCascades`) | 1 | 3 | 4 |
-| shadow softness (`ShadowSoftness`) | 1.0 | 2.5 | 3.0 |
-| per-pixel lighting | off | off | on |
-| bloom, ambient occlusion | off | off | on |
-| FXAA | off | on | on |
+| | Low | Medium | High | Ultra |
+| --- | --- | --- | --- | --- |
+| shadows (`ShadowsEnabled`) | off | on | on | on |
+| shadow map size (`ShadowMapResolution`) | 1024 | 2048 | 4096 | 4096 |
+| shadow distance (`ShadowDistance`) | 40 | 80 | 120 | 200 |
+| shadow cascades (`ShadowCascades`) | 1 | 3 | 4 | 4 |
+| shadow softness (`ShadowSoftness`) | 1.0 | 2.5 | 3.0 | 3.0 |
+| per-pixel lighting | off | off | on | on |
+| bloom, ambient occlusion | off | off | on | on |
+| FXAA | off | on | on | on |
 
 Medium is the look the renderer ships with. Shadows, the shadow map size, distance and
 cascades, bloom and ambient occlusion are read by the software renderer and the GPU backends
@@ -109,6 +109,130 @@ the way back (the detected level, applied and saved with the mark). `SetAutoQual
 allows the pick (the player's start-up step sets it from Build Settings); only then does the Settings screen's Quality
 list get a fourth row, `AutoQualityLabel()` = "Auto (High)", after Low / Medium / High (so scripts that set index 0 to 2
 keep working). Opening Settings keeps a run-only level in force (it used to end it).
+
+## Renderer features (OkayRenderer's switches)
+
+Since 2026-12-08 each level also sets OkayRenderer's feature switches (`RendererSwitch`, `DisplaySettings::SwitchInfo`),
+so the editor (View > Rendering & Performance > Graphics features, a window of its own, and the same section at the
+end of the Lighting window) and a game's Settings screen (its GRAPHICS rows) can try them and turn them
+on and off. One model, in `DisplaySettings`; the renderer follows it (`SceneRenderer::FollowSettings`, at the start of
+the next frame after `Generation()` moves).
+
+| Switch (key) | What people see (the tooltip has the accurate name) | Low | Medium | High | Ultra |
+| --- | --- | --- | --- | --- | --- |
+| `aa` | Smooth edges: Off / Quick (edge smoothing) / Multisample (MSAA) / Over time (TAA) | Over time | Over time | Over time | Over time |
+| `reflections` | Reflections on shiny surfaces (SSR) | off | off | on | on |
+| `volumetric_fog` | Light beams in fog (volumetric fog, compute) | off | off | on | on |
+| `ao` | Shading in corners: Off / Simple (SSAO) / Detailed (GTAO) | Off | Simple | Detailed | Detailed |
+| `many_lights` | Many lights at once (clustered lighting, compute) | off | on | on | on |
+| `gpu_culling` | Faster shadows with many objects (GPU shadow caster culling) | on | on | on | on |
+| `shadows` | Shadow quality: Off / Low / Medium / High / Ultra | Off | Medium | High | Ultra |
+| `texture_memory` | Texture memory (streaming budget): 256 MB / 512 MB / 1 GB / 2 GB | 256 MB | 512 MB | 512 MB | 1 GB |
+| `decals` | Decals (projected marks; `SceneRenderer::DecalBudget`, 0 off) | on | on | on | on |
+| `ray_tracing` | Ray-traced shadows (sun and up to 4 lamps; compute) | off | off | off | on |
+| `rt_occlusion`, `rt_reflections`, `rt_gi` | Ray-traced corner shading, ray-traced reflections, light bouncing off walls (DDGI probes); with ray-traced shadows on | off | off | off | on |
+| `rt_denoise` | Steady ray-traced lighting (the temporal denoiser, `RayTracedHistory` 0.85 / 0) | off | off | off | on |
+| `atmosphere` | Realistic sky (the atmosphere's precomputed tables, aerial perspective) | off | on | on | on |
+| `clouds`, `cloud_shadows` | Volumetric clouds, their shadows on the ground and in the fog | off | off | on | on |
+| `auto_exposure` | Automatic brightness (automatic exposure with eye adaptation; compute) | on | on | on | on |
+| `bloom` | Glow around bright light (physically based bloom; off: the older glow) | on | on | on | on |
+| `colour_grading` | Colour grading (the scene's 3D look-up table) | on | on | on | on |
+| `depth_of_field` | Camera lens blur (depth of field from the lens with bokeh; off: the older blur by focus range) | off | on | on | on |
+| `motion_blur` | Motion blur (per object, from the motion picture) | off | on | on | on |
+| `film_grain` | Film grain (where the scene sets it) | on | on | on | on |
+| `render_scale` | Render scale: 100 % / 85 % / 67 % / 50 % of the width and height, brought to full size by TAA | 67 % | 85 % | 100 % | 100 % |
+| `sharpening` | Sharpening after the upscale (adaptive; only below 100 %) | on | on | on | on |
+| `dynamic_resolution` | Hold the frame rate: Off / 30 / 60 / 120 fps (the render scale follows the frame time, 50-100 %) | Off | Off | Off | Off |
+| `soft_shadows` | Shadows soften with distance (PCSS: the edge widens with the gap to the caster and the light's size) | off | on | on | on |
+| `contact_shadows` | Small contact shadows (the sun's, screen-space; with Shading in corners: Detailed) | off | off | on | on |
+| `shadow_cache` | Reuse still shadows (a cascade or lamp face drawn again only when something in it moved) | on | on | on | on |
+| `ocean_waves` | Ocean waves on the graphics card (the FFT ocean in compute; off: its eight strongest short waves as Gerstner waves per pixel) | off | off | on | on |
+| `water_refraction` | Water bends what is under it (Snell's law; the Beer-Lambert fading stays either way) | on | on | on | on |
+| `water_reflections` | Reflections on water (screen-space, then the sky or a probe) | off | on | on | on |
+| `water_foam` | Foam on waves and shores | on | on | on | on |
+| `caustics` | Light patterns under water | off | off | on | on |
+| `underwater` | Underwater view (fading and colour under the surface, a clean waterline) | on | on | on | on |
+| `lens_flare` | Lens flare (ghosts and a halo of the brightest light, the sun's star while it shows; round 9, where the scene keeps it on: on in a new scene) | on | on | on | on |
+| `particle_lighting` | Light and shadow on particles (round 10: smoke, dust, rain and snow take the sun's, the lamps' and the ambient light and the sun's shadow; for the effects that keep "Lit by Lights") | on | on | on | on |
+| `soft_particles` | Soft particle edges (round 10: a particle fades where it meets a surface; for the effects with a "Soft Edge") | on | on | on | on |
+| `seethrough_shadows` | Shadows from see-through objects (round 11: a see-through object casts a lighter shadow, coloured glass a coloured one; off: none, and glass a black one) | on | on | on | on |
+| `relief` | Depth in flat surfaces (round 11: a surface with a Height Picture shows real depth, parallax occlusion mapping; off: flat) | on | on | on | on |
+| `object_detail` | Detail of far objects: Low / Medium / High / Ultra (level of detail: LOD Groups keep each level 0.5 / 0.75 / 1 / 2 times as far, `visibility::LodBias`) | Low | Medium | High | Ultra |
+| `lod_cross_fade` | Smooth detail changes (the LOD cross-fade: a change of level is mixed over 8 frames with a dither, `visibility::LodFadeFrames`; off: in one frame) | on | on | on | on |
+| `mesh_memory` | Mesh memory (mesh streaming budget, `SceneRenderer::MeshBudgetBytes`): 256 MB / 512 MB / 1 GB / 2 GB | 256 MB | 512 MB | 512 MB | 1 GB |
+
+The camera effects' switches allow what the scene's post settings ask for: a scene with no motion blur or film grain
+(the default for a new scene; grain is an artistic choice) draws none at any level. Low smooths edges over time (TAA)
+since 2026-12-08: TAA is what brings its 67 % picture back to full size; with the quick edge smoothing the render scale
+does nothing. The render scale's three rows work only with Smooth edges at "Over time" (the editor greys them out
+otherwise, with the reason).
+
+**No level chosen** (a new install, the editor until a level is picked): the renderer as it ships, every feature on (rule
+17), ray tracing included, with High's shadows and texture memory, each camera effect as the scene sets it, the full
+render scale (100 %, sharpening as shipped) and no dynamic resolution; the editor says "(not chosen: every feature on)".
+Since 2026-12-09 the editor does not start there: with no level chosen it applies this PC's automatic level for the run
+(`SetQualityForThisRun`, nothing saved; "(automatic for this PC)" beside the level), because every feature at once held
+the Scene view of a 450-object map under 30 frames a second (docs/rendering/okay_renderer.md, "Frame cost of a built map").
+Ray tracing is on only at **Ultra** among the levels: measured with `okay-render-bench` on llvmpipe (a CPU rasteriser,
+where compute work is far slower than on a graphics card; 320 x 180, 4 samples, two paired rounds, 2026-12-08) it about
+halves the frame rate: simple 20-21 fps against 29-31 without, shadows 12 against 22-23, many_objects 3.1 against 6.1. That
+is too much for High, which keeps the shadow maps. Unverified on a graphics card, where it may be cheap enough for High.
+
+**One table for both lists** (2026-12-09). `DisplaySettings::SwitchRow(i)` lists every switch exactly once, in the
+order the lists show them, with its group (`SwitchGroupName`: Edges and surfaces, Light and shadow, Speed and memory,
+Ray tracing, Sky, Camera, Film look, Fog and particles, Resolution, Water, Surfaces; no group has more than the six
+places the Settings screen shows at once, which is why the fog stands with the particles, the colour grading with the
+grain, and "Many lights at once" with the speed switches)
+and the switch it works with, if any (`parent`, `parentNeeds`:
+`SwitchRowUsable` says whether that one allows it, with the reason). The editor's Graphics features window and the
+game's Settings screen both draw from it, so a new switch cannot be in one and missing from the other; before, each
+had its own hand-written list and the game's had 8 of the 36. Rounds 9 to 11 added five switches (43 now): Lens flare
+under Camera, the two particle switches under Fog and particles, Shadows from see-through objects under Light and
+shadow (it works with Shadow quality on), Depth in flat surfaces. Rounds 12 to 14 added six more and this work three
+(49 now): Shadows from particles under Fog and particles (it works with Shadow quality on), Bounced light on screen
+under Light and shadow, a group Surfaces for Depth in flat surfaces, Sharp painted ground, Pictures on cliffs (it works
+with Sharp painted ground on), Soft light in skin and See-through in any order, and Mesh memory, Detail of far objects
+and Smooth detail changes under Speed and memory. `display_settings` fails when a switch has no row, or
+two, or no label; `ui_input_guard` fails when a row has no control or label on the Settings screen, or a label does not
+fit its place.
+
+**The game Settings screen** shows every switch, one group at a time: a list beside the GRAPHICS caption picks the
+group, and the group's switches (six at most) fill three places across in two rows, so the screen still fits a
+720-pixel-high window (718 pixels, as before: no row was added). A switch with two values is a switch, one with more a
+list; the labels are the table's (a long one shrinks to fit its place). Two rows keep a combined meaning: "Ray tracing"
+is a list (Off; Shadows: ray-traced shadows, corner shading, the denoiser; Full: also reflections and bounced light)
+and "Realistic sky" sets the atmosphere, the clouds and their shadows together (`DisplaySettings::SetRayTracingLevel`,
+`SetRealisticSky`); the parts have their own rows in the same group. A row the device cannot run, or whose parent
+switch is off, is greyed out and its label dimmed (no tooltips in a game). A Settings screen saved with the older rows
+(four lists and four switches) gets the missing rows and the new places when it opens. What the older screen did not
+have: decals; soft, contact and reused shadows; GPU culling, texture and mesh memory, detail of far objects, smooth
+detail changes; the ray-traced parts and the clouds and their shadows as rows of their own; the six camera effects;
+render scale, sharpening, holding the frame rate; the six water switches.
+
+A switch the player sets on
+its own (`SetRendererSwitch`) is saved as `video.r.<key>` and makes the level show as "High (custom)"
+(`QualityCustom`, `QualityLabel`); choosing a level again, or `ClearRendererChoices`, puts every switch back to the
+level's value. Shadow quality sets the same shadow switches as the table above (Off draws none). The keys stay the same
+from release to release; new switches are added at the end. A ray-traced part (or the cloud shadows) is greyed out in
+the editor while ray-traced shadows (the clouds) are off.
+
+**What the device can run.** The renderer reports it when it starts (`SetRendererSupport`): light beams in fog and
+many lights, ray tracing (with its parts) and automatic brightness need compute shaders, the GPU culling also indirect
+draws. A switch the
+device cannot run is greyed out with the reason in its tooltip (the Settings screen dims its label), `SetRendererSwitch`
+refuses any value but off with that reason, and `EffectiveRendererSwitch` gives the renderer 0 for it.
+
+**Environment variables still win**, for tests and comparisons: `OKAY_ANTIALIAS`, `OKAY_SSR`, `OKAY_VOLUMETRIC_FOG`,
+`OKAY_AO`, `OKAY_RENDERER_CLUSTERS`, `OKAY_GPU_CULLING`, `OKAY_SHADOW_QUALITY`, `OKAY_RAYTRACING`, `OKAY_RAYTRACED_GI`,
+`OKAY_ATMOSPHERE`, `OKAY_CLOUDS`, `OKAY_AUTO_EXPOSURE`, `OKAY_PHYSICAL_BLOOM`, `OKAY_LUT`, `OKAY_BOKEH`,
+`OKAY_MOTION_BLUR`, `OKAY_FILM_GRAIN`, `OKAY_LENS_FLARE`, `OKAY_RENDER_SCALE`, `OKAY_SHARPEN`, `OKAY_DYNAMIC_RESOLUTION`,
+`OKAY_LOD_CROSS_FADE` (`EnvOverride` reads
+their text; `OKAY_TEXTURE_STREAM_MB` and `OKAY_MESH_STREAM_MB` keep their exact sizes, and the render scale's three keep their exact numbers: 0.6,
+a strength, a target in milliseconds, with the nearest choice shown). The
+editor shows "(set for this run)" on a switch one of them sets.
+
+**Where it is saved.** A game: Prefs, with the other `video.*` values (the Settings screen saves on Done; a change is
+saved when made). The editor: its own settings file (`rquality`, `r_<key>` lines).
 
 ## Saved settings at start-up
 

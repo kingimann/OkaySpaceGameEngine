@@ -1,0 +1,6 @@
+long n = 3
+print($"\x7Bn\x7D {n} \x41")
+print("\x48\x69".length)
+print("\xFF".length)
+char c = '\x41'
+print(c)

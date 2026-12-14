@@ -1,0 +1,16 @@
+module readonly_result_to_slice
+
+// A read-only slice result is not given where a plain slice is wanted (OS2002, design note 212).
+const long[3] kT = [1, 2, 3]
+
+function View(const long[] c) -> const long[] {
+    return c
+}
+
+function Grow(long[] xs) {
+    xs[0] += 1
+}
+
+function main() {
+    Grow(View(kT))
+}

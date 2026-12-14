@@ -1,0 +1,242 @@
+// `okayscript build --target wasm32 <file.okay> --site <folder> --package` (docs/design/okayscript_web.md, stage W13):
+// a site folder made ready to publish. Inside the compiler as text (build.sh, PackageSource), built for this machine and
+// run with the folder after the build has written app.wasm, app.js and index.html there:
+//
+//   okayscript-package <folder>
+//
+// What it does, to the files directly in the folder (not its subfolders):
+// 1. Content-hashed names: each file that is not a page (.html, .htm), a source map (.map) or a compressed copy (.gz)
+//    gets a copy named by its content, `name.<hash>.ext` (app.wasm -> app.1f0c9a2be34d.wasm): 12 hexadecimal digits of
+//    the 64-bit FNV-1a hash of its bytes (okay.hash; not a security hash: it only has to change when the file does).
+//    A host can then let browsers keep those files for ever (Cache-Control: immutable), since a changed file gets a new
+//    name. The plain names stay, for pages a server draws itself (they can keep naming /app.js).
+// 2. Each page (.html, .htm) names the hashed copies: a file's name where it stands as a reference (after `"`, `'`,
+//    `/` or `(`, and before `"`, `'`, `)`, `?` or `#`) is replaced by its hashed name.
+// 3. Precompressed copies: each text or WebAssembly file (.html .htm .js .mjs .css .wasm .json .svg .txt .xml .map) gets
+//    a gzip copy beside it (`app.1f0c9a2be34d.wasm.gz`), made by okay.compress (our own DEFLATE, RFC 1951, in a gzip
+//    member, RFC 1952, with no name and no time, so the same input always gives the same bytes), when it is smaller. A
+//    host that serves `x.gz` for `x` to browsers that accept gzip (Content-Encoding: gzip) sends fewer bytes.
+// 4. okay-package.txt lists what this step made (the hashed copies, the .gz files and each page's replaced names), so
+//    the next run first takes it all back: it can run again on the same folder after a new build.
+//
+// Our own code, written from RFC 1952 (gzip), RFC 9110 8.4 (Content-Encoding) and RFC 9111 (caching) and our own
+// okay.compress, okay.fs and okay.hash.
+import okay.compress
+import okay.fs
+import okay.hash
+import okay.os
+
+const string_view kManifest = "okay-package.txt"
+
+function Fail(string_view why) {
+    print($"okayscript: --package: {why}")
+    os.Exit(1)
+}
+
+function Ext(string_view name) -> string_view {
+    long dot = name.FindLast(".")
+    if (dot <= 0) {
+        return ""
+    }
+    return name[(dot as unsigned long) + 1..name.length]
+}
+
+function IsPage(string_view name) -> bool {
+    string_view e = Ext(name)
+    return e == "html" || e == "htm"
+}
+
+function Compressible(string_view name) -> bool {
+    string_view e = Ext(name)
+    return e == "html" || e == "htm" || e == "js" || e == "mjs" || e == "css" || e == "wasm" || e == "json" ||
+           e == "svg" || e == "txt" || e == "xml" || e == "map"
+}
+
+// `name` with `tag` before its extension: app.wasm -> app.<tag>.wasm (a name with no extension: name.<tag>).
+function Tagged(string_view name, string_view tag) -> string {
+    long dot = name.FindLast(".")
+    string out = string("")
+    if (dot <= 0) {
+        out.Append(name)
+        out.Append(".")
+        out.Append(tag)
+        return out
+    }
+    out.Append(name[0..(dot as unsigned long)])
+    out.Append(".")
+    out.Append(tag)
+    out.Append(name[(dot as unsigned long)..name.length])
+    return out
+}
+
+// 12 hexadecimal digits of the bytes' FNV-1a hash.
+function ContentTag(string_view bytes) -> string {
+    unsigned long h = hash.Fnv1a(bytes)
+    string out = string("")
+    string_view digits = "0123456789abcdef"
+    for (int i = 0; i < 12; i++) {
+        out.PushByte(digits[(h >> (60 - 4 * (i as unsigned long))) & 15])
+    }
+    return out
+}
+
+function IsRefBefore(unsigned char c) -> bool {
+    return c == 34 || c == 39 || c == 47 || c == 40   // " ' / (
+}
+function IsRefAfter(unsigned char c) -> bool {
+    return c == 34 || c == 39 || c == 41 || c == 63 || c == 35   // " ' ) ? #
+}
+
+// `text` with every reference to the file `from` (see 2 above) naming `to` instead.
+function ReplaceRefs(string_view text, string_view from, string_view to) -> string {
+    string out = string("")
+    unsigned long i = 0
+    while (i < text.length) {
+        if (i + from.length < text.length && i > 0 && IsRefBefore(text[i - 1]) &&
+            text[i..i + from.length] == from && IsRefAfter(text[i + from.length])) {
+            out.Append(to)
+            i = i + from.length
+        } else {
+            out.PushByte(text[i])
+            i++
+        }
+    }
+    return out
+}
+
+// The words of a line of the list, split at spaces.
+function Words(string_view line) -> List<string> {
+    List<string> out = List<string>()
+    foreach (w in line.Split(" ")) {
+        out.Push(string(w))
+    }
+    return out
+}
+
+function Gone(string_view path) {
+    try {
+        try fs.Remove(path)
+    } catch (os.IoError e) {
+    }
+}
+
+function Read(string_view path) -> string {
+    try {
+        return try fs.ReadAll(path)
+    } catch (os.IoError e) {
+        Fail($"can't read {path}: {os.ErrorText(e)}".AsStr())
+    }
+    return string("")
+}
+
+function Write(string_view path, string_view data) {
+    try {
+        try fs.WriteAll(path, data)
+    } catch (os.IoError e) {
+        Fail($"can't write {path}: {os.ErrorText(e)}".AsStr())
+    }
+}
+
+// The last run's work taken back (see 4 above): its copies removed and the pages naming the plain files again.
+function Undo(string_view folder) {
+    string list = string("")
+    string m = fs.Join(folder, kManifest)
+    if (!fs.Exists(m.AsStr())) {
+        return
+    }
+    list = Read(m.AsStr())
+    List<string> pages = List<string>()
+    List<string> renames = List<string>()   // "hashed plain" pairs, in the order they were made
+    foreach (line in list.AsStr().Split("\n")) {
+        List<string> w = Words(line)
+        if (w.Length() == 2 && w[0].AsStr() == "made") {
+            Gone(fs.Join(folder, w[1].AsStr()).AsStr())
+        } else if (w.Length() == 3 && w[0].AsStr() == "named") {
+            renames.Push(string(line))
+        } else if (w.Length() == 2 && w[0].AsStr() == "page") {
+            pages.Push(string(w[1].AsStr()))
+        }
+    }
+    foreach (p in pages) {
+        string path = fs.Join(folder, p.AsStr())
+        if (!fs.Exists(path.AsStr())) {
+            continue
+        }
+        string text = Read(path.AsStr())
+        foreach (r in renames) {
+            List<string> w = Words(r.AsStr())
+            text = ReplaceRefs(text.AsStr(), w[2].AsStr(), w[1].AsStr())
+        }
+        Write(path.AsStr(), text.AsStr())
+    }
+    Gone(m.AsStr())
+}
+
+function main() {
+    List<string> args = os.Args()
+    if (args.Length() != 2 || !fs.IsDir(args[1].AsStr())) {
+        Fail("usage: okayscript-package <folder>")
+    }
+    string_view folder = args[1].AsStr()
+    Undo(folder)
+    List<string> names = fs.ListDir(folder) catch List<string>()
+    string manifest = string("# okayscript build --package: what it made (taken back by the next run)\n")
+    List<string> pages = List<string>()
+    List<string> plain = List<string>()
+    List<string> hashed = List<string>()
+    foreach (n in names) {
+        string_view name = n.AsStr()
+        string path = fs.Join(folder, name)
+        if (fs.IsDir(path.AsStr()) || name == kManifest) {
+            continue
+        }
+        string_view e = Ext(name)
+        if (IsPage(name)) {
+            pages.Push(string(name))
+            continue
+        }
+        if (e == "gz" || e == "map") {
+            continue
+        }
+        string bytes = Read(path.AsStr())
+        string tagged = Tagged(name, ContentTag(bytes.AsStr()).AsStr())
+        Write(fs.Join(folder, tagged.AsStr()).AsStr(), bytes.AsStr())
+        manifest.Append($"made {tagged.AsStr()}\n".AsStr())
+        manifest.Append($"named {name} {tagged.AsStr()}\n".AsStr())
+        plain.Push(string(name))
+        hashed.Push(tagged)
+    }
+    foreach (p in pages) {
+        string path = fs.Join(folder, p.AsStr())
+        string text = Read(path.AsStr())
+        for (unsigned long i = 0; i < plain.Length(); i++) {
+            text = ReplaceRefs(text.AsStr(), plain[i].AsStr(), hashed[i].AsStr())
+        }
+        Write(path.AsStr(), text.AsStr())
+        manifest.Append($"page {p.AsStr()}\n".AsStr())
+    }
+    // the gzip copies, of the pages, the hashed copies and the other files
+    List<string> now = fs.ListDir(folder) catch List<string>()
+    unsigned long saved = 0
+    unsigned long made = 0
+    foreach (n in now) {
+        string_view name = n.AsStr()
+        string path = fs.Join(folder, name)
+        if (fs.IsDir(path.AsStr()) || !Compressible(name)) {
+            continue
+        }
+        string bytes = Read(path.AsStr())
+        string packed = compress.CompressGzip(bytes.AsStr())
+        if (packed.Length() >= bytes.Length()) {
+            continue
+        }
+        string gz = string(name)
+        gz.Append(".gz")
+        Write(fs.Join(folder, gz.AsStr()).AsStr(), packed.AsStr())
+        manifest.Append($"made {gz.AsStr()}\n".AsStr())
+        saved = saved + (bytes.Length() - packed.Length())
+        made++
+    }
+    Write(fs.Join(folder, kManifest).AsStr(), manifest.AsStr())
+    print($"okayscript: packaged {folder}: {plain.Length()} files with hashed names, {pages.Length()} pages, {made} gzip copies ({saved} bytes fewer)")
+}

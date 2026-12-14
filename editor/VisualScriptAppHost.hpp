@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 // The Visual Script window of the editor (VisualScriptAppHost.cpp): the window "Visual Script" (View > Editors & Tools > Visual Script,
 // flag g_showVisualScript in main.cpp, saved layouts' "tool.visualscript"; the old "tool.visualscriptapp" key of the round-1 "Visual
 // Script (App)" window opens the same window) hosts the same app as the Visual Script program (shared/VisualScriptApp.hpp,
@@ -14,5 +15,8 @@ namespace oked {
 /// Draw the window while main.cpp's g_showVisualScript is set (every frame, from main). Sets g_scriptCodeOwnsKeys while the app has
 /// the keyboard.
 void DrawVisualScriptApp(okay::editor::EditorState& ed);
+// Open one of the Visual Script editor's dialogs ("open", "saveas", "prompt", "rename", "recipes", "templates"): the developer setting
+// OKAY_UI_VS_POPUP (screenshots, UI round 13). Also shows the window.
+void VisualScriptAppDemoDialog(const std::string& which);
 
 } // namespace oked

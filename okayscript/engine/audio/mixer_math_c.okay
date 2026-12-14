@@ -1,0 +1,56 @@
+module mixer_math_c
+import mixer_math as mm
+
+// The C interface of mixer_math.okay (docs/scripting/okayscript_systems_design.md section 21; an `export "C"` list), in
+// its own file for the reasons okayscript/engine/ai/grid_path_c.okay gives. Vec3 is okay::Vec3 by value; each slice is
+// a pointer and a count.
+//   float okay_mixmath_attenuation(float lo, float hi, int32_t rolloff, float dist)
+//   void  okay_mixmath_pan_gains(float pan, float* left, float* right)
+//   Vec3  okay_mixmath_motion_velocity(Vec3 now, Vec3 then, float dt)
+//   float okay_mixmath_duck_step(float duckGain, float target, float attack, float release, float dt)
+//   void  okay_mixmath_frame_at(const float* s, uint64_t ns, int32_t channels, double pos, uint64_t frames,
+//                               float* l, float* r)
+//   bool  okay_mixmath_mix_voice(const float* s, uint64_t ns, uint64_t n, int32_t channels, double* pos, bool loop,
+//                                float step, float gain, float* L, uint64_t nl, float* R, uint64_t nr, int32_t frames)
+//   float okay_mixmath_low_pass_coefficient(float cutoff, int32_t outRate)
+//   void  okay_mixmath_one_pole(float a, float* y, float* buf, uint64_t n)
+//   float okay_mixmath_occlusion_follow(float occlusion, bool blocked, float dt)
+//   float okay_mixmath_fade_towards(float fade, float target, float step)
+//   void  okay_mixmath_master_out(float* out, uint64_t n, float gain, float* peakL, float* peakR)
+//   int32_t okay_mixmath_group_from_name(const char* name, uint64_t n)   -1 when unknown
+// Our own code.
+
+function Attenuation(float lo, float hi, int rolloff, float dist) -> float { return mm.Attenuation(lo, hi, rolloff, dist) }
+function PanGains(float pan, ref float left, ref float right) { mm.PanGains(pan, ref left, ref right) }
+function MotionVelocity(mm.Vec3 now, mm.Vec3 then, float dt) -> mm.Vec3 { return mm.MotionVelocity(now, then, dt) }
+function DuckStep(float duckGain, float target, float attack, float release, float dt) -> float {
+    return mm.DuckStep(duckGain, target, attack, release, dt)
+}
+function FrameAt(float[] s, int channels, double pos, unsigned long frames, ref float l, ref float r) {
+    mm.FrameAt(s, channels, pos, frames, ref l, ref r)
+}
+function MixVoice(float[] s, unsigned long n, int channels, ref double pos, bool loop, float step, float gain,
+                  float[] left, float[] right, int frames) -> bool {
+    return mm.MixVoice(s, n, channels, ref pos, loop, step, gain, left, right, frames)
+}
+function LowPassCoefficient(float cutoff, int outRate) -> float { return mm.LowPassCoefficient(cutoff, outRate) }
+function OnePole(float a, ref float y, float[] buf) { mm.OnePole(a, ref y, buf) }
+function OcclusionFollow(float occlusion, bool blocked, float dt) -> float { return mm.OcclusionFollow(occlusion, blocked, dt) }
+function FadeTowards(float fade, float target, float step) -> float { return mm.FadeTowards(fade, target, step) }
+function MasterOut(float[] out, float gain, ref float peakL, ref float peakR) { mm.MasterOut(out, gain, ref peakL, ref peakR) }
+function GroupFromName(unsigned char[] name) -> int { return mm.GroupFromName(name) }
+
+export "C" "okay_mixmath_" {
+    attenuation = Attenuation
+    pan_gains = PanGains
+    motion_velocity = MotionVelocity
+    duck_step = DuckStep
+    frame_at = FrameAt
+    mix_voice = MixVoice
+    low_pass_coefficient = LowPassCoefficient
+    one_pole = OnePole
+    occlusion_follow = OcclusionFollow
+    fade_towards = FadeTowards
+    master_out = MasterOut
+    group_from_name = GroupFromName
+}

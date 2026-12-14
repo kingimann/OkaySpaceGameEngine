@@ -1,8 +1,9 @@
 module func_value_generic
-// A generic function is not one function: it cannot be a value (section 29).
+// A generic function is not one function: as a value it needs its type arguments, written or told by the function type
+// it goes to (section 29; design note 156). `var` tells nothing.
 function Id<T>(T x) -> T {
     return x
 }
 function main() {
-    (int) => int f = Id
+    var f = Id
 }

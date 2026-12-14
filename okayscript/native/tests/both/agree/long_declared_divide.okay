@@ -1,0 +1,1 @@
+long a = 7; print(a / 2); long b = a * 3; print(b % 4)

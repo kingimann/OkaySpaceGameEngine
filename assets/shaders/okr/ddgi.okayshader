@@ -1,0 +1,113 @@
+// OkayRenderer: the light probes' update from their rays (docs/rendering/okay_renderer.md, "Ray-traced global illumination").
+// The dynamic diffuse global illumination idea of Z. Majercik, J.-P. Guertin, D. Nowrouzezahrai and M. McGuire, "Dynamic
+// Diffuse Global Illumination with Ray-Traced Irradiance Fields" (JCGT 8(2), 2019), in our own form: each probe keeps an
+// octahedral map of the light arriving from every direction (its irradiance: the cosine-weighted mean of its rays'
+// radiance) and of how far its rays went (the mean and mean square of the distance, sharply weighted toward each
+// texel's direction), so a surface can tell whether a probe sees it (lit.okayshader's visibility test).
+// One invocation per texel of each probe updated this frame (the rows of probeRays, raytrace.okayshader MODE 4): it
+// weighs every ray of its probe by the texel's direction and blends the result into the probe's maps with hysteresis
+// (u_ddgiMix.x of the old kept, 0.6 of that after a change of more than a quarter; none the first time a texel is written). Texel 0 also classifies the probe: off when more
+// than a quarter of its rays met back faces (it is inside something), and moved away from a front face nearer than a
+// third of the spacing (its offset, at most 0.45 of the spacing from its grid point).
+// Records (vec4) per probe, from u_ddgiInfo.x + probe * (2 + 2 n^2): (offset xyz, state: 0 never updated, 1 on, 2 off),
+// then per texel (row-major, n x n): (irradiance rgb, mean distance), (mean square distance, 0, 0, 1 once written), then
+// (the mean radiance over every direction, 2 + the share of the sun the probe sees: ray 0 goes to the sun): what the
+// volumetric fog scatters there (volfog).
+// Octahedral directions: x and z across, folded for y < 0 (the same as lit's and raytrace's).
+shader "Okay/ProbeUpdate";
+program;
+
+uniform vec4 u_ddgiGrid;    // xyz probe counts, w the first probe of this frame's rows
+uniform vec4 u_ddgiInfo;    // x the probes' first record, y texels per side, z rays per probe, w rows this frame
+uniform vec4 u_ddgiMix;     // x hysteresis, y the longest distance kept, z the spacing, w the distance weighting's power
+uniform mat4 u_ddgiRot;     // this frame's turn of the rays
+texture probeRays;          // rays x rows: rgb radiance, a distance (negative: a back face)
+buffer probes readwrite;
+
+compute(64) {
+    float n = u_ddgiInfo.y;
+    float row = floor(globalId.x / (n * n));
+    float texel = globalId.x - row * n * n;
+    if (row < u_ddgiInfo.w) {
+        float total = u_ddgiGrid.x * u_ddgiGrid.y * u_ddgiGrid.z;
+        float probe = mod(u_ddgiGrid.w + row, total);
+        float stride = 2.0 + n * n * 2.0;   // (the header, the texels, the mean radiance)
+        float rec = u_ddgiInfo.x + probe * stride;
+        // The texel's direction (the centre of its octahedral cell).
+        float ty = floor(texel / n);
+        float tx = texel - ty * n;
+        vec2 oc = (vec2(tx, ty) + vec2(0.5)) / n * 2.0 - 1.0;
+        vec3 dir = vec3(oc.x, 1.0 - abs(oc.x) - abs(oc.y), oc.y);
+        if (dir.y < 0.0) dir.xz = (vec2(1.0) - abs(vec2(dir.z, dir.x))) * vec2(dir.x >= 0.0 ? 1.0 : -1.0, dir.z >= 0.0 ? 1.0 : -1.0);
+        dir = normalize(dir);
+        vec3 irr = vec3(0.0);
+        float wi = 0.0;
+        float m1 = 0.0;
+        float m2 = 0.0;
+        float wd = 0.0;
+        float back = 0.0;
+        vec3 meanRad = vec3(0.0);
+        float sunSeen = 1.0;
+        float near = 1000000.0;
+        vec3 nearDir = vec3(0.0);
+        for r in 0..64 {   // the rays per probe (u_ddgiInfo.z must be 64)
+            float fz = 1.0 - (2.0 * r + 1.0) / 64.0;
+            float fr = sqrt(max(1.0 - fz * fz, 0.0));
+            float fp = r * 2.39996323;
+            vec3 rd = normalize((u_ddgiRot * vec4(fr * cos(fp), fz, fr * sin(fp), 0.0)).xyz);
+            vec4 v = sampleLevel(probeRays, vec2((r + 0.5) / 64.0, (row + 0.5) / u_ddgiInfo.w), 0.0);
+            float c = max(dot(dir, rd), 0.0);
+            if (r < 0.5) {   // ray 0 went toward the sun (raytrace MODE 4): seen when it went the whole way
+                sunSeen = v.w > 999.0 ? 1.0 : 0.0;   // (a miss comes back at 1000)
+                c = -1.0;
+            }
+            if (c < -0.5) {
+                // (the sun ray: not one of the probe's directions)
+            } else if (v.w >= 0.0) {
+                meanRad += v.rgb;
+                irr += v.rgb * c;
+                wi += c;
+                if (v.w < near) {
+                    near = v.w;
+                    nearDir = rd;
+                }
+            } else {
+                back += 1.0;
+            }
+            float dist = min(abs(v.w), u_ddgiMix.y);
+            float dwt = c < -0.5 ? 0.0 : pow(c, u_ddgiMix.w);
+            m1 += dist * dwt;
+            m2 += dist * dist * dwt;
+            wd += dwt;
+        }
+        float trec = rec + 1.0 + texel * 2.0;
+        vec4 oldA = probes[trec];
+        vec4 oldB = probes[trec + 1.0];
+        float h = oldB.w > 0.5 ? u_ddgiMix.x : 0.0;
+        vec3 newIrr = wi > 0.0001 ? irr / wi : oldA.rgb;
+        // A big change (a light moved, switched, an object came) is taken faster: less of the old kept, so the bounce
+        // follows within a few updates instead of fading in over tens.
+        float change = length(newIrr - oldA.rgb) / max(length(oldA.rgb), 0.05);
+        if (change > 0.25) h *= 0.6;
+        // A texel no ray came near this time keeps its distances (the first time: the longest distance kept).
+        float hd = wd > 0.001 ? h : 1.0;
+        float newM1 = wd > 0.001 ? m1 / wd : u_ddgiMix.y;
+        float newM2 = wd > 0.001 ? m2 / wd : u_ddgiMix.y * u_ddgiMix.y;
+        if (oldB.w < 0.5) hd = 0.0;
+        probes[trec] = vec4(mix(newIrr, oldA.rgb, h), mix(newM1, oldA.w, hd));
+        probes[trec + 1.0] = vec4(mix(newM2, oldB.x, hd), 0.0, 0.0, 1.0);
+        if (texel < 0.5) {
+            vec4 hdr = probes[rec];
+            vec3 off = hdr.xyz;
+            float state = back > 16.0 ? 2.0 : 1.0;
+            float keep = u_ddgiMix.z / 3.0;
+            if (state < 1.5 && near < keep) off -= nearDir * ((keep - near) * 0.5);
+            float ol = length(off);
+            if (ol > u_ddgiMix.z * 0.45) off *= u_ddgiMix.z * 0.45 / ol;
+            probes[rec] = vec4(off, state);
+            vec4 oldM = probes[rec + 1.0 + n * n * 2.0];
+            float hm = oldM.w > 1.5 ? u_ddgiMix.x : 0.0;
+            probes[rec + 1.0 + n * n * 2.0] = vec4(mix(meanRad / 63.0, oldM.rgb, hm), 2.0 + mix(sunSeen, oldM.w - 2.0, hm));
+        }
+    }
+}

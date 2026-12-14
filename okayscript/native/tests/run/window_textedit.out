@@ -1,0 +1,66 @@
+3
+[second] 11 17
+[first line
+second
+	third] caret 0 line 0 col 0 sel [] modified false
+[first line
+second
+	third] caret 17 line 1 col 6 sel [] modified false
+col 6 shown at 9
+[A first line
+second
+	third] caret 2 line 0 col 2 sel [] modified true
+true
+[first line
+second
+	third] caret 0 line 0 col 0 sel [] modified false
+true
+[A first line
+second
+	third] caret 2 line 0 col 2 sel [] modified true
+[A first line
+second
+	third] caret 7 line 0 col 7 sel [first] modified true
+copy [first]
+cut [first]
+[A  line
+second
+	third] caret 2 line 0 col 2 sel [] modified true
+[A  line pasted
+second
+	third] caret 14 line 0 col 14 sel [] modified true
+[A  line pasted
+
+second
+	third] caret 15 line 1 col 0 sel [] modified true
+[  line pasted
+second
+	third] caret 0 line 0 col 0 sel [] modified true
+true
+5 6
+true
+11 12
+false
+true
+[third]
+false
+[first line
+second
+	third] caret 0 line 0 col 0 sel [] modified false
+false
+[xfirst line
+second
+	third] caret 1 line 0 col 1 sel [] modified false
+true
+false
+true
+caret 3 col 2
+[añb] caret 4 line 0 col 3 sel [] modified true
+[two_three]
+[one two_three four]
+(not used)
+(not used)
+3
+0
+[    indented
+    next]

@@ -1,0 +1,10 @@
+module readonly_param_not_slice
+
+// `const` before a parameter type is for slices only: other parameters are already read-only (OS2002).
+function Twice(const long x) -> long {
+    return x * 2
+}
+
+function main() {
+    print(Twice(2))
+}

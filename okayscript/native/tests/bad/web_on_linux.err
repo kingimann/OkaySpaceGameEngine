@@ -1,0 +1,1 @@
+bad/web_on_linux.okay:2:1: error OS2265: okay.web is the web page a program built with `--target wasm32` runs in; this build is for linux-x64 (docs/design/okayscript_wasm.md)

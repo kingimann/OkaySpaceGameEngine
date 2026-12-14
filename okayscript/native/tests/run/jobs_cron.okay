@@ -1,0 +1,86 @@
+module jobs_cron
+import okay.jobs
+import okay.time
+
+// okay.jobs Cron: the next run time after a given UTC time, and refused expressions with the field named. Expected
+// values worked out by hand with a calendar: 2026-12-12 is a Saturday (2026-01-01 was a Thursday; day 346 of the year,
+// 345 days later, 345 = 49 * 7 + 2), 2026-12-13 Sunday, 2026-12-14 Monday, 2026-12-18 Friday, 2026-02-02 Monday.
+// 2028 is a leap year; 2100 is not (divisible by 100, not by 400), so after 2096 the next 29 February is in 2104.
+// POSIX: when both day fields are restricted, a day matching either is due.
+function Show(string_view expr, string_view after) {
+    time.DateTime t = time.DateTime()
+    if (!time.ParseIso(after, ref t)) {
+        print("bad test time")
+        return
+    }
+    try {
+        var c = try jobs.ParseCron(expr)
+        long? n = c.Next(t.UnixSeconds())
+        if (n is Has(v)) {
+            print($"{expr} | after {after} | {time.FromUnix(v).Iso()}")
+        } else {
+            print($"{expr} | after {after} | never")
+        }
+    } catch (jobs.CronError e) {
+        print($"{expr} | {jobs.CronErrorText(e)}")
+    }
+}
+
+function main() {
+    Show("*/15 * * * *", "2026-12-12T10:07:30Z")      // 10:15
+    Show("*/15 * * * *", "2026-12-12T10:45:00Z")      // 11:00: strictly after
+    Show("*/15 * * * *", "2026-12-31T23:50:00Z")      // the next year
+    Show("1-10/3 * * * *", "2026-12-12T10:07:00Z")    // minutes 1 4 7 10: 10:10
+    Show("1-10/3 * * * *", "2026-12-12T10:10:00Z")    // 11:01
+    Show("5/20 * * * *", "2026-12-12T10:46:00Z")      // 5 25 45: 11:05
+    Show("0 0 29 2 *", "2026-03-01T00:00:00Z")        // 2028-02-29
+    Show("0 0 29 2 *", "2096-03-01T00:00:00Z")        // 2104-02-29 (2100 is not a leap year)
+    Show("0 0 30 2 *", "2026-03-01T00:00:00Z")        // never
+    Show("0 0 31 * *", "2026-04-15T00:00:00Z")        // April has 30 days: 2026-05-31
+    Show("0 0 31 * *", "2026-05-31T00:00:00Z")        // June has 30: 2026-07-31
+    Show("59 23 31 12 *", "2026-12-31T23:59:00Z")     // a year later
+    Show("0 12 * * mon-fri", "2026-12-12T13:00:00Z")  // Saturday: Monday 2026-12-14 12:00
+    Show("30 8 * * sun", "2026-12-12T00:00:00Z")      // 2026-12-13 08:30
+    Show("0 0 * * 7", "2026-12-12T00:00:00Z")         // 7 is Sunday too: 2026-12-13
+    Show("0 0 13 * fri", "2026-12-12T00:00:00Z")      // either: the 13th (a Sunday)
+    Show("0 0 13 * fri", "2026-12-13T00:00:00Z")      // either: Friday 2026-12-18
+    Show("0 0 29 2 mon", "2026-02-01T00:00:00Z")      // either: Monday 2026-02-02
+    Show("0 0 1 * *", "2026-12-12T00:00:00Z")         // 2027-01-01
+    Show("0 0 1 jan,JUL *", "2027-01-01T00:00:00Z")   // 2027-07-01
+    Show("@hourly", "2026-12-12T10:00:00Z")           // 11:00
+    Show("@weekly", "2026-12-12T10:00:00Z")           // Sunday 00:00
+    Show("@yearly", "2026-12-12T10:00:00Z")           // 2027-01-01
+    Show("  0\t6  * * *  ", "2026-12-12T07:00:00Z")   // spaces and tabs: 2026-12-13 06:00
+
+    // refused, with the field named
+    Show("* * * *", "2026-12-12T00:00:00Z")
+    Show("* * * * * *", "2026-12-12T00:00:00Z")
+    Show("60 * * * *", "2026-12-12T00:00:00Z")
+    Show("* 24 * * *", "2026-12-12T00:00:00Z")
+    Show("* * 0 * *", "2026-12-12T00:00:00Z")
+    Show("* * 32 * *", "2026-12-12T00:00:00Z")
+    Show("* * * 13 *", "2026-12-12T00:00:00Z")
+    Show("* * * * 8", "2026-12-12T00:00:00Z")
+    Show("* * * foo *", "2026-12-12T00:00:00Z")
+    Show("* * * * mon-sun", "2026-12-12T00:00:00Z")
+    Show("10-5 * * * *", "2026-12-12T00:00:00Z")
+    Show("*/0 * * * *", "2026-12-12T00:00:00Z")
+    Show("*/x * * * *", "2026-12-12T00:00:00Z")
+    Show("1,,2 * * * *", "2026-12-12T00:00:00Z")
+    Show("-5 * * * *", "2026-12-12T00:00:00Z")
+    Show("@often", "2026-12-12T00:00:00Z")
+
+    // Matches, and an interval schedule
+    try {
+        var c = try jobs.ParseCron("30 8 * * sun")
+        time.DateTime t = time.DateTime()
+        time.ParseIso("2026-12-13T08:30:59Z", ref t)
+        print(c.Matches(t))                           // true
+        time.ParseIso("2026-12-14T08:30:00Z", ref t)
+        print(c.Matches(t))                           // false: a Monday
+    } catch (jobs.CronError e) {
+        print(jobs.CronErrorText(e))
+    }
+    jobs.Schedule every = jobs.Every(250)
+    print(every.NextMs(1000) ?? -1)                   // 1250
+}

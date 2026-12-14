@@ -1,0 +1,203 @@
+// The Notes front end (docs/design/okayscript_web.md, W12): OkayScript built for wasm32, run by the page server.okay
+// makes (AppPage). It takes over what the server drew instead of drawing it again (okay.web.hydrate: the notes are a
+// keyed list, so a change adds, removes or moves only the notes it touches and patches only the fields that changed),
+// shows the views /, /open, /done and /notes/:id without loading a page (okay.web.route), and talks to the server's JSON
+// API with okay.web.fetch, reading and writing the same message structs the server uses (notes_messages.okay) with
+// okay.json. Text from the server goes on the page as text, never as markup (okay.html builds every element).
+//   okayscript build --target wasm32 --no-threads client.okay -o site/app.wasm
+// Our own code.
+import notes_messages as msg
+import notes_view as view
+import okay.http
+import okay.json
+import okay.web as web
+import okay.web.fetch as fetch
+import okay.web.hydrate as hydrate
+import okay.web.route as route
+
+// What the page shows: every note as the server last gave them, and the view chosen by the path. A class, so every
+// handler shares the one copy.
+class App {
+    public List<msg.Note> notes
+    public view.Filter filter
+}
+
+// The notes of the view on the page (only the notes whose keys came, went or moved change) and the view's heading.
+function Show(App app, hydrate.Keyed<msg.Note> list) {
+    list.Set(view.Shown(app.notes, app.filter))
+    string heading = view.Heading(app.filter)
+    web.Element h = web.ById("view")
+    string shown = h.Text()
+    if (shown.AsStr() != heading.AsStr()) {
+        h.SetText(heading.AsStr())
+    }
+    h.Release()
+}
+
+// A line in the status area ("" clears it).
+function Say(string_view line) {
+    web.Element status = web.ById("status")
+    status.SetText(line)
+    status.Release()
+}
+
+// The text of the form field with id `id` (Value), and the field emptied.
+function Field(string_view id) -> string {
+    web.Element e = web.ById(id)
+    string v = e.Value()
+    e.Release()
+    return v
+}
+function Empty(string_view id) {
+    web.Element e = web.ById(id)
+    e.SetValue("")
+    e.Release()
+}
+
+// An API request, with the write token from the form when one is typed.
+function Request(string_view method, string_view path, string_view body) -> http.Request {
+    http.Request q = http.NewRequest(method, path)
+    if (body.length > 0) {
+        q.headers.Add("Content-Type", "application/json")
+        q.body = string(body)
+    }
+    string token = Field("token")
+    if (token.Length() > 0) {
+        q.headers.Add("Authorization", $"Bearer {token.AsStr()}".AsStr())
+    }
+    return q
+}
+
+// Why a request failed: the server's ApiError, else its status line, else the browser's reason (status 0).
+function Problem(http.Response r) -> string {
+    if (r.status == 0) {
+        return string($"no answer: {r.reason.AsStr()}")
+    }
+    try {
+        msg.ApiError e = try json.Read<msg.ApiError>(r.body.AsStr())
+        return string(e.error.AsStr())
+    } catch (json.ReadError _e) {
+        return string($"{r.status} {r.reason.AsStr()}")
+    }
+}
+
+// Every note asked for again and the view shown from them.
+function Load(App app, hydrate.Keyed<msg.Note> list) {
+    fetch.Send(Request("GET", "/api/notes", ""), own (http.Response r) => {
+        if (r.status != 200) {
+            string why = Problem(r)
+            Say(why.AsStr())
+            return
+        }
+        try {
+            msg.NoteList all = try json.Read<msg.NoteList>(r.body.AsStr())
+            app.notes = all.notes.Copy()
+            Say("")
+            Show(app, list)
+        } catch (json.ReadError e) {
+            Say(json.Describe(e).AsStr())
+        }
+    })
+}
+
+// A write (POST, PUT, DELETE); when it worked the notes are loaded again (and with `clearForm` the form's title and
+// text are emptied), when not the reason is shown.
+function Write(App app, hydrate.Keyed<msg.Note> list, http.Request q, bool clearForm) {
+    fetch.Send(q, own (http.Response r) => {
+        if (r.status < 200 || r.status > 299) {
+            string why = Problem(r)
+            Say(why.AsStr())
+            return
+        }
+        if (clearForm) {
+            Empty("title")
+            Empty("text")
+        }
+        Load(app, list)
+    })
+}
+
+// The note with number `id` (from a check box's or button's data-id), if the page has it.
+function Find(App app, string_view id) -> msg.Note? {
+    long n = view.ParseId(id)
+    foreach (note in app.notes) {
+        if (note.id == n) {
+            return note.Copy()
+        }
+    }
+    return None
+}
+
+function main() {
+    view.PageState state = view.PageState { notes = List<msg.Note>(), filter = view.For("all", "") }
+    try {
+        state = try hydrate.State<view.PageState>("okay-state")
+    } catch (json.ReadError e) {
+        Say($"the page's state could not be read: {json.Describe(e).AsStr()}".AsStr())
+    }
+    // the notes the server drew, taken over as they are
+    hydrate.Keyed<msg.Note> list = hydrate.Keyed<msg.Note>("notes", "note", own (msg.Note n) => string($"{n.id}"),
+                                                           own (msg.Note n) => view.Alone(n),
+                                                           view.Shown(state.notes, state.filter))
+    App app = App { notes = state.notes.Copy(), filter = state.filter.Copy() }
+
+    // the views: each path chooses which notes show (the server answers the same paths with the same page)
+    route.Routes r = route.Routes()
+    r.Add("/", own (route.Params _p) => {
+        app.filter = view.For("all", "")
+        Show(app, list)
+    })
+    r.Add("/open", own (route.Params _p) => {
+        app.filter = view.For("open", "")
+        Show(app, list)
+    })
+    r.Add("/done", own (route.Params _p) => {
+        app.filter = view.For("done", "")
+        Show(app, list)
+    })
+    r.Add("/notes/:id", own (route.Params p) => {
+        app.filter = view.For("one", p.Get("id") ?? "")
+        Show(app, list)
+    })
+    r.NotFound(own () => {
+        app.filter = view.For("all", "")
+        Show(app, list)
+    })
+    route.Start(r)
+
+    // adding a note: the form's submit, kept from loading a page
+    web.ById("add").On("submit", own () => {
+        web.PreventDefault()
+        msg.NoteInput input = msg.NoteInput { title = Field("title"), text = Field("text"),
+                                              done = false }
+        Write(app, list, Request("POST", "/api/notes", json.Write(input).AsStr()), true)
+    })
+    // one handler for every note's check box and Delete button (the list's items come and go; the list stays)
+    web.Element notes = web.ById("notes")
+    notes.On("change", own () => {
+        web.Element box = web.EventTarget()
+        string id = string("")
+        if (box.HasClass("toggle") && box.Attribute("data-id", ref id)) {
+            if (Find(app, id.AsStr()) is Has(n)) {
+                msg.NoteInput input = msg.NoteInput { title = string(n.title.AsStr()), text = string(n.text.AsStr()),
+                                                          done = !n.done }
+                Write(app, list, Request("PUT", $"/api/notes/{n.id}".AsStr(), json.Write(input).AsStr()), false)
+            }
+        }
+        box.Release()
+    })
+    notes.On("click", own () => {
+        web.Element button = web.EventTarget()
+        string id = string("")
+        if (button.HasClass("delete") && button.Attribute("data-id", ref id)) {
+            long n = view.ParseId(id.AsStr())
+            Write(app, list, Request("DELETE", $"/api/notes/{n}".AsStr(), ""), false)
+        }
+        button.Release()
+    })
+    // the notes asked for again at the start: the same ones on a page the server drew (nothing changes), the server's
+    // notes on a page made ahead with none (`server page`, a packaged site on a static host)
+    Load(app, list)
+    hydrate.Done(web.ById("app"))
+    web.Run()
+}

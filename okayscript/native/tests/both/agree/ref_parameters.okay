@@ -1,0 +1,68 @@
+// `ref` parameters on both sides (design note 139): a variable, a struct field and list items lent to be changed, a
+// List lent with `ref` (changed and given a new one), a method's `ref` parameter, a named `ref` argument; a List
+// parameter without `ref` is read.
+struct P {
+    public long x
+    public function Shift(ref this, ref long by) {
+        x += by
+        by = 0
+    }
+}
+function Grow(ref List<int> xs) {
+    xs.Add(5)
+    xs = [9, 8]
+}
+function Total(List<int> xs) -> long {
+    long t = 0
+    foreach (x in xs) {
+        t += x
+    }
+    return t + xs.Count() as long
+}
+function Move(ref P p) {
+    p.x += 3
+}
+function Twice(ref long v) {
+    v *= 2
+}
+function Sort2(ref long a, ref long b) {
+    if (a > b) {
+        long t = a
+        a = b
+        b = t
+    }
+}
+function Scale(long by, ref long value) -> long {
+    value *= by
+    return value + 1
+}
+List<int> a = [1]
+Grow(ref a)
+print(a)
+print(Total(a))
+P q = P { x = 1 }
+Move(ref q)
+print(q.x)
+List<long> ys = [1, 2, 3]
+Twice(ref ys[1])
+print(ys)
+Twice(ref q.x)
+print(q.x)
+long u = 9
+long w = 4
+Sort2(ref u, ref w)
+print(u)
+print(w)
+Sort2(ref ys[0], ref ys[2])
+print(ys)
+long step = 5
+q.Shift(ref step)
+print(q.x)
+print(step)
+long k = 3
+print(Scale(value: ref k, by: 4))
+print(k)
+for i in 0..ys.Count() {
+    Twice(ref ys[i])
+}
+print(ys)

@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>To do</title>
+<style>
+  body { font-family: sans-serif; max-width: 30em; margin: 2em auto; }
+  li.done span { text-decoration: line-through; color: #888; }
+  li span { cursor: pointer; }
+  button.delete { margin-left: 1em; }
+</style>
+<body>
+<script type="module">
+  import { runOkayScript } from "./todo.js";
+  runOkayScript("todo.wasm");
+</script>
+</body>

@@ -1,0 +1,15 @@
+import okay.thread
+import okay.math
+
+// A constant array, ParseF64, float printing and math.Log are all usable from a spawned thread (they only read
+// module-level tables).
+const double[3] kT = [1.0, 10.0, 100.0]
+
+function Work(long i) -> double {
+    double v = 0.0
+    ParseF64("2.5e1", ref v)
+    return kT[i] + v + math.Log(1.0)
+}
+
+var h = spawn Work(2)
+print(h.Join())

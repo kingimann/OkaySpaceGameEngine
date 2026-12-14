@@ -1,0 +1,47 @@
+// A type alias is another name for a type (design notes 116.3, 150), the same on both sides: the alias of an
+// alias, a generic alias, one named before what it names, a struct literal and enum cases through one.
+struct Vec2 {
+    public int x
+    public int y
+    public function Sum(this) -> int { return x + y }
+}
+enum Color { Red, Green, Blue }
+
+type Id = unsigned long
+type IdAgain = Id
+type Scores = List<int>
+type Point = Vec2
+type Shade = Color
+type Many<T> = List<T>
+type ById<V> = Map<Id, V>
+type Later = Tail
+type Tail = List<long>
+public type Small = unsigned char
+
+function Next(Id n) -> Id {
+    return n + 1
+}
+
+Id a = 40
+IdAgain b = Next(a)
+print(b)
+Scores s = Scores()
+s.Push(3)
+s.Push(4)
+print(s.Length())
+Point p = Point { x = 3, y = 4 }
+Vec2 q = p
+print(q.Sum())
+Shade sh = Shade.Green
+print(sh == Color.Green)
+Many<string_view> names = Many<string_view>()
+names.Push("ann")
+print(names[0])
+ById<int> ages = ById<int>()
+ages.Set(b, 30)
+print(ages.Get(41))
+Later t = Later()
+t.Push(9)
+print(t[0])
+Small c = 255
+print(c)

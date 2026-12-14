@@ -1,0 +1,344 @@
+module engine.okayguard.ban_list
+import okay.math
+import okay.text as tx
+import engine.okayguard.ban_match as bm
+
+// The server's ban list in OkayScript (docs/status/okayscript_migration.md, row "OkayGuard"; design note 103 of
+// docs/scripting/okayscript_systems_design.md), a comparative port of the text and matching parts of our own C++
+// engine/src/AntiCheat/AntiCheatLog.cpp: BanList's lines read from text (Load without the file: the C++ keeps opening,
+// checking and renaming files), IsBanned, Check (account, anonymous address, address ranges and fuzzy device bans; the
+// longest ban wins), Add with its rounding of hours, Remove, the file's text as Save writes it (sorted by identity),
+// ValidIdent, CleanText, BanKindName and UtcTimeText. The AuditLog stays C++ (its player tags are a salted SHA-256 and
+// it appends to files). tests/okayscript_compare/interop/okayguard_ban_compare.cpp checks both give the same answers.
+// Written from our own C++; our own code.
+
+public const unsigned long MAX_ENTRIES = 10000
+public const unsigned long MAX_REASON_BYTES = 120
+public const unsigned long MAX_BY_BYTES = 40
+public const unsigned long MAX_LINE_BYTES = 512
+
+public struct Entry : Copying {
+    public string ident   // "u:<account id>", "a:<address number>", "ip:<address or range>" or "hw:<device id>"
+    public long when      // unix seconds the ban was made
+    public long until     // unix seconds it ends; 0 = never
+    public string reason
+    public string by
+}
+
+// Who is joining, for Check.
+public struct Query : Copying {
+    public string userId
+    public bool hasV4
+    public unsigned int v4
+    public string ip
+    public string device
+}
+
+public struct BanList : Copying {
+    public Map<string, Entry> entries
+    public int skipped
+}
+
+function StartsWith(string_view s, string_view p) -> bool { return tx.StartsWith(s, p) }
+
+// Control characters (and DEL) made spaces, at most `maxBytes` bytes.
+public function CleanText(string_view s, unsigned long maxBytes) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (o.Length() >= maxBytes) { break }
+        unsigned char c = s[i]
+        o.PushByte(if (c < 32 || c == 127) 32 else c)
+    }
+    return o
+}
+
+function IsAlnum(unsigned char c) -> bool { return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+public function ValidIdent(string_view id) -> bool {
+    if (StartsWith(id, "ip:")) {   // an address or a CIDR range; a range wider than /8 (IPv4) or /16 (IPv6) is a typo
+        bm.Addr net = bm.Addr()
+        int prefix = 0
+        return id.length <= 64 && bm.ParseNet(id.ByteRange(3, id.length), ref net, ref prefix) && !bm.TooWide(net, prefix)
+    }
+    if (StartsWith(id, "hw:")) { return bm.ValidDevice(id.ByteRange(3, id.length)) }
+    if (id.length < 3 || id.length > 96) { return false }
+    if (id[1] != 58 || (id[0] != 117 && id[0] != 97)) { return false }
+    for (unsigned long i = 2; i < id.length; i++) {
+        unsigned char c = id[i]
+        if (!(IsAlnum(c) || c == 45 || c == 95 || c == 46 || c == 58)) { return false }
+    }
+    return true
+}
+
+// "account", "address", "device" or "ban" for an identity's kind.
+public function KindName(string_view ident) -> string_view {
+    if (StartsWith(ident, "u:")) { return "account" }
+    if (StartsWith(ident, "a:") || StartsWith(ident, "ip:")) { return "address" }
+    if (StartsWith(ident, "hw:")) { return "device" }
+    return "ban"
+}
+
+function ParseI64(string_view s, ref long out) -> bool {
+    if (s.length == 0 || s.length > 18) { return false }
+    long v = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c < 48 || c > 57) { return false }
+        v = v * 10 + ((c - 48) as long)
+    }
+    out = v
+    return true
+}
+
+struct Cols {
+    internal string_view[5] c
+}
+
+// BanList::Load on the file's text (std::getline's lines: cut at '\n', the last one read even without one).
+public function LoadText(ref BanList l, string_view text) {
+    l.entries = Map<string, Entry>()
+    l.skipped = 0
+    unsigned long pos = 0
+    while (pos < text.length) {
+        unsigned long nl = pos
+        while (nl < text.length && text[nl] != 10) { nl++ }
+        string_view line = text.ByteRange(pos, nl)
+        pos = nl + 1
+        if (line.length > 0 && line[line.length - 1] == 13) { line = line.ByteRange(0, line.length - 1) }
+        if (line.length == 0 || line[0] == 35) { continue }
+        if (line.length > MAX_LINE_BYTES || l.entries.Length() >= MAX_ENTRIES) {
+            l.skipped++
+            continue
+        }
+        Cols cols = Cols()
+        int n = 0
+        unsigned long start = 0
+        for (int i = 0; i < 4; i++) {
+            unsigned long tab = start
+            while (tab < line.length && line[tab] != 9) { tab++ }
+            if (tab == line.length) { break }
+            cols.c[n] = line.ByteRange(start, tab)
+            n++
+            start = tab + 1
+        }
+        cols.c[n] = line.ByteRange(start, line.length)
+        n++
+        Entry e = Entry()
+        // ident <tab> when <tab> until <tab> reason <tab> by
+        if (n < 3 || !ValidIdent(cols.c[0]) || !ParseI64(cols.c[1], ref e.when) || !ParseI64(cols.c[2], ref e.until)) {
+            l.skipped++
+            continue
+        }
+        e.ident = string(cols.c[0])
+        e.reason = if (n > 3) CleanText(cols.c[3], MAX_REASON_BYTES) else string()
+        e.by = if (n > 4) CleanText(cols.c[4], MAX_BY_BYTES) else string()
+        l.entries.Set(string(cols.c[0]), e)
+    }
+}
+
+// Is exactly `ident` banned at unix time `now`? `out` gets the entry.
+public function IsBanned(BanList l, string_view ident, long now, ref Entry out) -> bool {
+    string key = string(ident)
+    if (!l.entries.Has(key)) { return false }
+    Entry e = l.entries.Get(key).Copy()
+    if (e.until != 0 && now >= e.until) { return false }   // ended
+    out = e
+    return true
+}
+
+struct Best {
+    internal bool found
+    internal Entry e
+}
+function Consider(ref Best best, Entry e, long now) {
+    if (e.until != 0 && now >= e.until) { return }   // ended
+    if (!best.found || (best.e.until != 0 && (e.until == 0 || e.until > best.e.until))) {
+        best.found = true
+        best.e = e.Copy()
+    }
+}
+
+function V4Text(unsigned int v) -> string {
+    string s = string()
+    s.AppendU64(v as unsigned long)
+    return s
+}
+
+// Is this connection banned by any kind of ban? When several match, `out` gets the one that lasts longest.
+public function Check(BanList l, Query q, long now, ref Entry out) -> bool {
+    Best best = Best()
+    if (q.userId.Length() > 0) {
+        string key = string("u:")
+        key.Append(q.userId)
+        if (l.entries.Has(key)) { Consider(ref best, l.entries.Get(key), now) }
+    } else if (q.hasV4) {   // a: bans name anonymous players only
+        string key = string("a:")
+        key.Append(V4Text(q.v4))
+        if (l.entries.Has(key)) { Consider(ref best, l.entries.Get(key), now) }
+    }
+    bm.Addr addr = bm.Addr()
+    bool haveAddr = false
+    if (q.hasV4) {
+        addr = bm.FromV4(q.v4)
+        haveAddr = true
+    } else if (q.ip.Length() > 0) {
+        haveAddr = bm.ParseAddr(q.ip, ref addr)
+    }
+    bool haveDevice = q.device.Length() > 0 && bm.ValidDevice(q.device)
+    if (haveAddr || haveDevice) {
+        for (unsigned long s = 0; s < l.entries.Slots(); s++) {
+            if (!l.entries.Filled(s)) { continue }
+            string_view ident = l.entries.KeyAt(s)
+            if (haveAddr && StartsWith(ident, "ip:")) {
+                bm.Addr net = bm.Addr()
+                int prefix = 0
+                if (bm.ParseNet(ident.ByteRange(3, ident.length), ref net, ref prefix) && bm.Contains(net, prefix, addr)) {
+                    Consider(ref best, l.entries.Get(string(ident)), now)
+                }
+            } else if (haveDevice && StartsWith(ident, "hw:")) {
+                if (bm.DeviceMatch(ident.ByteRange(3, ident.length), q.device)) {
+                    Consider(ref best, l.entries.Get(string(ident)), now)
+                }
+            }
+        }
+    }
+    if (!best.found) { return false }
+    out = best.e.Copy()
+    return true
+}
+
+// Add (or extend) a ban for `hours` (0 = never ends; fractions count). Expired entries are dropped first. False when
+// the identity is malformed or the list is full of live bans.
+public function Add(ref BanList l, string_view ident, long now, double hours, string_view reason, string_view by) -> bool {
+    if (!ValidIdent(ident)) { return false }
+    List<string> ended = List<string>()
+    for (unsigned long s = 0; s < l.entries.Slots(); s++) {
+        if (!l.entries.Filled(s)) { continue }
+        Entry e = l.entries.ValueAt(s).Copy()
+        if (e.until != 0 && now >= e.until) { ended.Push(e.ident.Copy()) }
+    }
+    for (unsigned long i = 0; i < ended.Length(); i++) { l.entries.Remove(ended[i].Copy()) }
+    string key = string(ident)
+    bool had = l.entries.Has(key)
+    if (l.entries.Length() >= MAX_ENTRIES && !had) { return false }
+    Entry e = Entry()
+    e.ident = string(ident)
+    e.when = now
+    // The hours are turned into seconds before rounding (llround: halves away from zero).
+    if (hours > 0.0 && math.IsFinite(hours)) {
+        double secs = math.MinOrFirst(hours, 24.0 * 365.0 * 50.0) * 3600.0
+        long r = math.Round(secs) as long
+        e.until = now + math.MaxOrFirst(1 as long, r)
+    }
+    e.reason = CleanText(reason, MAX_REASON_BYTES)
+    e.by = CleanText(by, MAX_BY_BYTES)
+    if (had) {
+        Entry old = l.entries.Get(key).Copy()
+        if (old.until == 0 && e.until != 0) { return true }   // a longer ban stays
+        if (old.until != 0 && e.until != 0 && old.until > e.until) { return true }
+    }
+    l.entries.Set(key, e)
+    return true
+}
+
+public function Remove(ref BanList l, string_view ident) -> bool { return l.entries.Remove(string(ident)) }
+
+// The file's text as Save writes it: three comment lines, then each ban sorted by identity.
+public function SaveText(BanList l) -> string {
+    string o = string()
+    o.Append("# OkaySpace server ban list. One ban per line: identity <tab> made (unix) <tab> ends (unix, 0 = never) <tab> reason <tab> by.\n")
+    o.Append("# Identities: u:<account id>, a:<address number>, ip:<address or range, e.g. 198.51.100.0/24 or 2001:db8::/48>,\n")
+    o.Append("# hw:<device id>. Delete a line to lift that ban; a running server notices within a few seconds.\n")
+    List<string> keys = List<string>()
+    for (unsigned long s = 0; s < l.entries.Slots(); s++) {
+        if (l.entries.Filled(s)) { keys.Push(l.entries.KeyAt(s).Copy()) }
+    }
+    keys.SortBy((string a, string b) => ByteLess(a, b))
+    for (unsigned long i = 0; i < keys.Length(); i++) {
+        Entry e = l.entries.Get(keys[i].Copy()).Copy()
+        o.Append(e.ident)
+        o.PushByte(9)
+        o.AppendI64(e.when)
+        o.PushByte(9)
+        o.AppendI64(e.until)
+        o.PushByte(9)
+        o.Append(e.reason)
+        o.PushByte(9)
+        o.Append(e.by)
+        o.PushByte(10)
+    }
+    return o
+}
+
+// std::string's operator<: bytes compared as unsigned, a shorter text first when it is the start of the longer.
+public function ByteLess(string_view a, string_view b) -> bool {
+    unsigned long n = if (a.length < b.length) a.length else b.length
+    for (unsigned long i = 0; i < n; i++) {
+        if (a[i] != b[i]) { return a[i] < b[i] }
+    }
+    return a.length < b.length
+}
+
+// ---- UtcTimeText: "2026-11-16T18:31:28Z" (gmtime's proleptic Gregorian calendar, as glibc's gmtime_r answers)
+
+function FloorDiv(long a, long b) -> long {
+    long q = a / b
+    if ((a % b) != 0 && ((a < 0) != (b < 0))) { q-- }
+    return q
+}
+function Two(ref string s, long v) {
+    if (v < 10) { s.PushByte(48) }
+    s.AppendI64(v)
+}
+
+function Leap(long y) -> bool { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 }
+function MonthDays(long y, long m) -> long {
+    if (m == 2) { return if (Leap(y)) 29 else 28 }
+    return if (m == 4 || m == 6 || m == 9 || m == 11) 30 else 31
+}
+
+public function UtcTimeText(long unixTime) -> string {
+    long days = FloorDiv(unixTime, 86400)
+    long secs = unixTime - days * 86400
+    // Every 400 Gregorian years have the same 146,097 days, so whole cycles are counted first, then years and months
+    // one at a time from 1970-01-01.
+    long cycles = FloorDiv(days, 146097)
+    long rest = days - cycles * 146097
+    long y = 1970 + cycles * 400
+    while (rest >= (if (Leap(y)) 366 else 365)) {
+        rest = rest - (if (Leap(y)) 366 else 365)
+        y++
+    }
+    long m = 1
+    while (rest >= MonthDays(y, m)) {
+        rest = rest - MonthDays(y, m)
+        m++
+    }
+    long d = rest + 1
+    string s = string()
+    // %04d: at least four digits, a minus sign counted among them
+    if (y >= 0) {
+        if (y < 1000) { s.PushByte(48) }
+        if (y < 100) { s.PushByte(48) }
+        if (y < 10) { s.PushByte(48) }
+        s.AppendI64(y)
+    } else {
+        s.PushByte(45)
+        long a = -y
+        if (a < 100) { s.PushByte(48) }
+        if (a < 10) { s.PushByte(48) }
+        s.AppendI64(a)
+    }
+    s.PushByte(45)
+    Two(ref s, m)
+    s.PushByte(45)
+    Two(ref s, d)
+    s.PushByte(84)
+    Two(ref s, secs / 3600)
+    s.PushByte(58)
+    Two(ref s, (secs / 60) % 60)
+    s.PushByte(58)
+    Two(ref s, secs % 60)
+    s.PushByte(90)
+    return s
+}

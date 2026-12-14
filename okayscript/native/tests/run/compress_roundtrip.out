@@ -1,0 +1,42 @@
+010000ffff
+010000ffff
+010300fcff616263
+7801010000ffff00000001
+1f8b08000000000000ff010000ffff0000000000000000
+2639f4cb09000000
+789c
+11e60398
+a
+70010
+empty: stored size right same
+one byte: stored size right same
+repetitive: normal size ok stored size right same
+true
+random 70000: normal size ok stored size right same
+true
+text over 64 KiB: normal size ok stored size right same
+1f8b081900f153650003
+notes.txt / made by the test / 1700000000 / 3 / true
+some text
+more
+
+two members, one wanted: trailing bytes after gzip data
+stored LEN/NLEN mismatch: stored block length check failed
+reserved block type: reserved deflate block type
+cut short: deflate data ends early
+nothing: deflate data ends early
+bytes after the stream: bytes after the end of the deflate data
+zlib header check: not a zlib stream
+preset dictionary: not a zlib stream
+zlib Adler-32 wrong: zlib checksum mismatch
+gzip CRC-32 wrong: gzip checksum mismatch
+gzip size wrong: gzip checksum mismatch
+gzip cut short: trailing bytes after gzip data
+not gzip: not a gzip stream
+gzip reserved flag: reserved gzip flags
+gzip name never ends: truncated gzip header
+true
+bomb: decoded data larger than the limit of 65536 bytes
+exactly at the limit: accepted (1000 bytes)
+one over the limit: decoded data larger than the limit of 1000 bytes
+true

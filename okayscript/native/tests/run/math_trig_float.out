@@ -1,0 +1,4 @@
+507 arguments, 0 wrong
+zeros: sin 0 2147483648, cos 1.0 1.0, tan 0 2147483648
+NaN in: true true true
+infinities in: true true true

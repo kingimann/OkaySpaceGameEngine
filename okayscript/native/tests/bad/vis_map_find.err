@@ -1,1 +1,1 @@
-bad/vis_map_find.okay:4:9: error OS2190: the method `Find` is private to Map<long, long>: only Map<long, long>'s own code may use it (add `public` before its declaration, okay/collections.okay:370:5)
+bad/vis_map_find.okay:4:9: error OS2190: the method `Find` is private to Map<long, long>: only Map<long, long>'s own code may use it (add `public` before its declaration, okay/collections.okay:376:5)

@@ -1,0 +1,54 @@
+// Enums whose cases carry values, on both sides (design note 154): made with `Shape.Rect(2, 3)`, taken apart by
+// `match` (`Rect(w, h)`, guards, `_`), compared case and values, printed `Rect(2, 3)`; a generic enum; a match value.
+enum Color { Red, Green = 5, Blue }
+enum Shape {
+    Circle(long r),
+    Rect(long w, long h),
+    Dot
+}
+enum Token { Number(long n), Letter(char c), End }
+enum Maybe<T> { Some(T value), Nothing }
+function Area(Shape s) -> long {
+    match (s) {
+        Circle(r) => return 3 * r * r
+        Shape.Rect(w, h) if w == h => return w * w
+        Rect(w, h) => return w * h
+        Dot => return 0
+    }
+}
+function Or<T>(Maybe<T> m, T other) -> T {
+    match (m) {
+        Some(v) => return v
+        Nothing => return other
+    }
+}
+print(Area(Shape.Circle(2)))
+print(Area(Shape.Rect(3, 3)))
+print(Area(Shape.Rect(2, 5)))
+print(Area(Shape.Dot))
+var s = Shape.Rect(2, 3)
+print(s)
+print(s == Shape.Rect(2, 3))
+print(s == Shape.Rect(2, 4))
+print(s != Shape.Dot)
+print(s.Name())
+print(Shape.Dot == Shape.Dot)
+print(Shape.Count)
+Shape[3] all = [Shape.Dot, Shape.Rect(1, 2), Shape.Circle(1)]
+long sum = 0
+foreach (x in all) sum += Area(x)
+print(sum)
+Token a = Token.Letter('h')
+print(a)
+print(a == Token.Letter('h'))
+print(Token.Number(5))
+print(Token.End)
+var label = match (a) {
+    Number(n) if n > 3 => "big"
+    Number(_) => "small"
+    Letter(_) => "letter"
+    End => "end"
+}
+print(label)
+print(Or(Maybe.Some(42), 0))
+print(Or(Maybe<long>.Nothing, 9))

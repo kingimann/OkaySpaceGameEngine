@@ -1,0 +1,15 @@
+bad/meant_keyword.okay:6:14: error OS1002: expected the end of the statement, found '{'
+    strcut Point {
+                 ^
+    did you mean `struct`?
+bad/meant_keyword.okay:11:19: error OS1002: expected the end of the statement, found '{'
+        whiel (a > 0) {
+                      ^
+    did you mean `while`?
+bad/meant_keyword.okay:14:9: error OS1002: expected the end of the statement, found '1'
+        zap 1
+            ^
+bad/meant_keyword.okay:15:14: error OS1002: expected the end of the statement, found '+'
+        retrun a + 1
+                 ^
+    did you mean `return`?

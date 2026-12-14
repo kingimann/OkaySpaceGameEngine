@@ -1,0 +1,126 @@
+module focus_c
+import okay.mem
+import engine.ui.focus as fo
+
+// The C interface of focus.okay (an `export "C"` list), as the other ports' `*_c.okay`. A graph is a handle (0 is
+// none); FocusNode is fo.Node (48 bytes), FocusOptions fo.Options (16 bytes), UIFocusStyle fo.Style (28 bytes), a
+// direction an int (FocusDir's values).
+//   uint64_t okay_ui_focus_create()            void okay_ui_focus_destroy(uint64_t h)        (0 does nothing)
+//   void     okay_ui_focus_clear(h)            int32_t okay_ui_focus_add(h, FocusNode n)
+//   int32_t  okay_ui_focus_add_rect(h, float x, float y, float w, float hgt, int32_t group)
+//   bool     okay_ui_focus_remove(h, id)       bool okay_ui_focus_set_enabled(h, id, bool on)
+//   bool     okay_ui_focus_set_link(h, id, int32_t dir, int32_t target)
+//   uint64_t okay_ui_focus_nodes(h, FocusNode* out, uint64_t room)   the count; `room` copied
+//   void     okay_ui_focus_push_trap(h, group) int32_t okay_ui_focus_pop_trap(h)
+//   bool     okay_ui_focus_trapped(h)          int32_t okay_ui_focus_active_trap(h)
+//   uint64_t okay_ui_focus_candidates / tab_order / reading_order(h, int32_t* out, uint64_t room)
+//   int32_t  okay_ui_focus_first(h)            int32_t okay_ui_focus_last(h)
+//   int32_t  okay_ui_focus_move(h, int32_t from, int32_t dir, FocusOptions o)
+//   int32_t  okay_ui_focus_focus(h)            bool okay_ui_focus_set_focus(h, id)   void okay_ui_focus_clear_focus(h)
+//   int32_t  okay_ui_focus_navigate(h, int32_t dir, FocusOptions o)
+//   float    okay_ui_focus_score(FocusNode from, FocusNode to, float dx, float dy, float sidewaysWeight)
+//   UIFocusStyle okay_ui_focus_apply_access(UIFocusStyle s, Access a)    float okay_ui_focus_pulse_alpha(UIFocusStyle s, float t)
+//   bool     okay_ui_focus_ring_step(RingState* s, int32_t op, float t)      UIFocus's Note*, Reset, SetPulseTime, ClearManualPulse
+// Our own code.
+
+function Create() -> unsigned long {
+    unsafe {
+        ptr<fo.Graph> p = mem.Alloc(SizeOf<fo.Graph>()) as ptr<fo.Graph>
+        *p = fo.New()
+        return p as unsigned long
+    }
+}
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<fo.Graph> p = h as ptr<fo.Graph>
+        fo.Graph g = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<fo.Graph>())
+    }
+}
+function Clear(unsigned long h) { unsafe { fo.Clear(ref *(h as ptr<fo.Graph>)) } }
+function Add(unsigned long h, fo.Node n) -> int { unsafe { return fo.Add(ref *(h as ptr<fo.Graph>), n) } }
+function AddRect(unsigned long h, float x, float y, float w, float hgt, int group) -> int {
+    unsafe { return fo.AddRect(ref *(h as ptr<fo.Graph>), x, y, w, hgt, group) }
+}
+function Remove(unsigned long h, int id) -> bool { unsafe { return fo.Remove(ref *(h as ptr<fo.Graph>), id) } }
+function SetEnabled(unsigned long h, int id, bool on) -> bool {
+    unsafe { return fo.SetEnabled(ref *(h as ptr<fo.Graph>), id, on) }
+}
+function SetLink(unsigned long h, int id, int dir, int target) -> bool {
+    unsafe { return fo.SetLink(ref *(h as ptr<fo.Graph>), id, dir, target) }
+}
+function Nodes(unsigned long h, fo.Node[] out) -> unsigned long {
+    unsafe {
+        ptr<fo.Graph> p = h as ptr<fo.Graph>
+        unsigned long n = (*p).nodes.Length()
+        for (unsigned long i = 0; i < n && i < out.length; i++) { out[i] = (*p).nodes[i] }
+        return n
+    }
+}
+function PushTrap(unsigned long h, int group) { unsafe { fo.PushTrap(ref *(h as ptr<fo.Graph>), group) } }
+function PopTrap(unsigned long h) -> int { unsafe { return fo.PopTrap(ref *(h as ptr<fo.Graph>)) } }
+function Trapped(unsigned long h) -> bool { unsafe { return fo.Trapped(*(h as ptr<fo.Graph>)) } }
+function ActiveTrap(unsigned long h) -> int { unsafe { return fo.ActiveTrap(*(h as ptr<fo.Graph>)) } }
+function CopyOut(List<int> l, int[] out) -> unsigned long {
+    for (unsigned long i = 0; i < l.Length() && i < out.length; i++) { out[i] = l[i] }
+    return l.Length()
+}
+function Candidates(unsigned long h, int[] out) -> unsigned long {
+    unsafe { return CopyOut(fo.Candidates(*(h as ptr<fo.Graph>)), out) }
+}
+function TabOrder(unsigned long h, int[] out) -> unsigned long {
+    unsafe { return CopyOut(fo.TabOrder(*(h as ptr<fo.Graph>)), out) }
+}
+function ReadingOrder(unsigned long h, int[] out) -> unsigned long {
+    unsafe { return CopyOut(fo.ReadingOrder(*(h as ptr<fo.Graph>)), out) }
+}
+function First(unsigned long h) -> int { unsafe { return fo.FirstNode(*(h as ptr<fo.Graph>)) } }
+function Last(unsigned long h) -> int { unsafe { return fo.LastNode(*(h as ptr<fo.Graph>)) } }
+function Move(unsigned long h, int from, int dir, fo.Options o) -> int {
+    unsafe { return fo.Move(*(h as ptr<fo.Graph>), from, dir, o) }
+}
+function Focus(unsigned long h) -> int { unsafe { return (*(h as ptr<fo.Graph>)).focus } }
+function SetFocus(unsigned long h, int id) -> bool { unsafe { return fo.SetFocus(ref *(h as ptr<fo.Graph>), id) } }
+function ClearFocus(unsigned long h) { unsafe { (*(h as ptr<fo.Graph>)).focus = 0 } }
+function Navigate(unsigned long h, int dir, fo.Options o) -> int {
+    unsafe { return fo.Navigate(ref *(h as ptr<fo.Graph>), dir, o) }
+}
+function Score(fo.Node from, fo.Node to, float dx, float dy, float w) -> float { return fo.Score(from, to, dx, dy, w) }
+function ApplyAccess(fo.Style s, fo.Access a) -> fo.Style { return fo.ApplyAccess(s, a) }
+function PulseAlpha(fo.Style s, float t) -> float { return fo.PulseAlpha(s, t) }
+// UIFocus's calls on a RingState (12 bytes: int source, bool manualPulse, float pulseTime); true when the ring shows.
+function RingStep(ref fo.RingState s, int op, float t) -> bool {
+    fo.RingStep(ref s, op, t)
+    return fo.RingVisible(s)
+}
+
+export "C" "okay_ui_focus_" {
+    create = Create
+    destroy = Destroy
+    clear = Clear
+    add = Add
+    add_rect = AddRect
+    remove = Remove
+    set_enabled = SetEnabled
+    set_link = SetLink
+    nodes = Nodes
+    push_trap = PushTrap
+    pop_trap = PopTrap
+    trapped = Trapped
+    active_trap = ActiveTrap
+    candidates = Candidates
+    tab_order = TabOrder
+    reading_order = ReadingOrder
+    first = First
+    last = Last
+    move = Move
+    focus = Focus
+    set_focus = SetFocus
+    clear_focus = ClearFocus
+    navigate = Navigate
+    score = Score
+    apply_access = ApplyAccess
+    pulse_alpha = PulseAlpha
+    ring_step = RingStep
+}

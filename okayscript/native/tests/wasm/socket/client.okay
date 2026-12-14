@@ -1,0 +1,93 @@
+// The browser WebSocket test (W10, run_wasm.sh runs it; wasm32): okay.web.websocket against the echo server
+// run_socket.js puts on the page's origin (/echo: a Text message comes back as "echo: " + it, a Binary one reversed;
+// "bye" makes the server close with 4001). Checked: an address the browser refuses, a send before the socket is open,
+// the open handler, Text and Binary both ways (with bytes 0 and 255 and UTF-8), a close code a page may not send, the
+// server's Close with its code and reason, and a connection that fails (1006).
+import okay.http.websocket as websocket
+import okay.web as web
+import okay.web.websocket as socket
+
+function Show(websocket.Message m) -> string {
+    if (m.kind == websocket.Kind.Close) {
+        return string($"close {m.code} [{m.data.AsStr()}]")
+    }
+    if (m.kind == websocket.Kind.Binary) {
+        string bytes = string("binary")
+        for (unsigned long i = 0; i < m.data.Length(); i++) {
+            bytes.Append($" {m.data.AsStr()[i]}".AsStr())
+        }
+        return bytes
+    }
+    return string($"text [{m.data.AsStr()}]")
+}
+
+// How many messages have come (a class, so the handler's copy is the one copy).
+class Seen {
+    public int n
+}
+
+function Start() throws websocket.WsError {
+    try {
+        socket.Client _bad = try socket.Dial("ftp://localhost/x")
+        print("ftp: dialled")
+    } catch (websocket.WsError e) {
+        print($"ftp: {websocket.ErrorText(e).AsStr()}")
+    }
+    socket.Client s = try socket.Dial("/echo")
+    print($"connecting {s.IsConnecting()} open {s.IsOpen()}")
+    try {
+        try s.SendText("too early")
+    } catch (websocket.WsError e) {
+        print($"early: {websocket.ErrorText(e).AsStr()}")
+    }
+    s.OnOpen(own () => {
+        web.Log($"open {s.IsOpen()}".AsStr())
+        print($"open {s.IsOpen()} protocol [{s.Protocol().AsStr()}]")
+        try {
+            try s.SendText("hello")
+            string b = string("")
+            b.PushByte(0)
+            b.PushByte(1)
+            b.PushByte(2)
+            b.PushByte(255)
+            try s.SendBinary(b.AsStr())
+            try s.SendText("héllo ✓")
+            try s.Close(1001)
+        } catch (websocket.WsError e) {
+            print($"close 1001: {websocket.ErrorText(e).AsStr()}")
+        }
+    })
+    Seen seen = Seen { n = 0 }
+    s.OnMessage(own (websocket.Message m) => {
+        print(Show(m))
+        seen.n = seen.n + 1
+        if (seen.n == 3) {
+            try {
+                try s.SendText("bye")
+            } catch (websocket.WsError e) {
+                print($"bye: {websocket.ErrorText(e).AsStr()}")
+            }
+        }
+        if (m.kind == websocket.Kind.Close) {
+            print($"after close: open {s.IsOpen()}")
+            try {
+                try s.SendText("late")
+            } catch (websocket.WsError e) {
+                print($"late: {websocket.ErrorText(e).AsStr()}")
+            }
+            // a server that is not there: the connection fails, and the Close says 1006
+            socket.Client lost = socket.Dial("ws://127.0.0.1:9/nobody") catch s
+            lost.OnMessage(own (websocket.Message n) => {
+                print($"lost: {Show(n).AsStr()}")
+                print("done")
+            })
+        }
+    })
+}
+
+try {
+    try Start()
+} catch (websocket.WsError e) {
+    print($"failed: {websocket.ErrorText(e).AsStr()}")
+}
+web.Run()

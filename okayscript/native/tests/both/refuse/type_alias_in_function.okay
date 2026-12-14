@@ -1,0 +1,7 @@
+// Design note 150: refused on both sides, at the same line.
+function F() {
+    type Id = long
+    Id x = 1
+    print(x)
+}
+F()

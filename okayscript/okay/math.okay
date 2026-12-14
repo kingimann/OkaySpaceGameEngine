@@ -21,9 +21,9 @@ import okay.meta
 // own Remez fit). No code, table or coefficient was taken from another math library. Our own code.
 //
 // Accuracy (measured against g++'s <cmath> by okayscript/native/tests/math/run_math.sh, table in section 24): Sqrt,
-// Floor, Ceil, Trunc, Round, Fmod, Abs, Min, Max, Clamp and CopySign are exact; the others are within 1 ulp, most of
-// them correctly rounded in nearly every case (double-double evaluation, final error a little above half an ulp). The
-// float versions compute in double and round once.
+// Floor, Ceil, Trunc, Round, RoundEven, Fmod, Abs, Min, Max, MinOrFirst, MaxOrFirst, Clamp and CopySign are exact; the
+// others are within 1 ulp, most of them correctly rounded in nearly every case (double-double evaluation, final error a
+// little above half an ulp). The float versions compute in double and round once.
 // Names (round E2, design note 66): one generic function for every type it means something for (no overloading,
 // design note 23.4): `math.Sin(x)` is the float version for a float x and the double version for a double, each the
 // same code as the separate function it replaced (a `when T == float` choice keeps the float body, which works in double
@@ -70,6 +70,7 @@ const double TWO_M26 = 1.4901161193847656e-08
 const double TWO_M27 = 7.450580596923828e-09
 const double TWO_M60 = 8.673617379884035e-19
 const double CW_LIMIT = 262144.0
+const double FLT_MIN_NORMAL = 1.1754943508222875e-38   // 2^-126, the smallest normal float
 
 // The bits of a double (sign, 11 exponent bits, 52 fraction bits) as an unsigned long, and back; of a float (sign, 8,
 // 23) as an unsigned int. Called as math.Bits(x) and math.FromBits(b): the compiler picks the width (Check.cpp).
@@ -199,6 +200,19 @@ public function Max<T: Ordered>(T a, T b) -> T {
     }
 }
 
+// C++'s std::min and std::max, for code that must give their exact answers (a port compared bit for bit with C++):
+// MinOrFirst(a, b) is `b < a ? b : a` and MaxOrFirst(a, b) is `a < b ? b : a`, so when neither is smaller (equal,
+// two zeros of either sign, or a NaN on either side, where every comparison is false) the answer is the FIRST argument.
+// Min and Max above are IEEE 754's minimumNumber and maximumNumber instead: a NaN counts as missing and -0 is below +0,
+// the same answer whichever order the arguments come in. Not called MinNum: IEEE 754-2008's minNum ignores NaNs too.
+public function MinOrFirst<T: Ordered>(T a, T b) -> T {
+    return if (b < a) b else a
+}
+
+public function MaxOrFirst<T: Ordered>(T a, T b) -> T {
+    return if (a < b) b else a
+}
+
 // lo when x < lo, hi when x > hi, else x (a NaN x stays NaN). lo <= hi is the caller's promise. One body for every
 // ordered type; a float is clamped as a float (before round E2 ClampF32 went through double: the same values, except
 // that a signaling NaN came back quieted).
@@ -248,6 +262,43 @@ public function Round<T: Floating>(T x) -> T {
             return x
         }
         return if (e < -1) FromBits(b & SIGN) else Trunc(FromBits(b + (HIDDEN >> ((e + 1) as unsigned long))))
+    }
+}
+
+// The nearest integer, halves to the even one (IEEE 754-2019 roundToIntegralTiesToEven; C's nearbyint and rint in
+// the default rounding mode). -0.0, NaN and infinities stay; a result of zero keeps x's sign (-0.5 gives -0.0). Worked
+// on the bits as Round is: for 2^0 <= |x| < 2^52 the integer's lowest bit is `unit` (the hidden bit when |x| < 2), the
+// bits below it are the fraction, and adding `unit` to the bits carries into the exponent when it must (1.5 gives 2.0).
+public function RoundEven<T: Floating>(T x) -> T {
+    when T == float {
+        return RoundEven(x as double) as float  // exact: a float's halves and integers are doubles, the result a float
+    } else {
+        unsigned long b = Bits(x)
+        long e = (((b >> 52) & 2047) as long) - 1023
+        if (e >= 52) {
+            if (x != x) {
+                return x + x  // a NaN comes back quiet (a signaling one too, as IEEE 754 asks), its payload kept
+            }
+            return x  // already an integer, or inf
+        }
+        if (e < -1) {
+            return FromBits(b & SIGN)  // |x| < 0.5: a zero of x's sign
+        }
+        if (e == -1) {  // 0.5 <= |x| < 1: exactly a half goes to 0 (even), anything above to 1
+            if ((b & ABS_MASK) == 4602678819172646912) {
+                return FromBits(b & SIGN)
+            }
+            return FromBits((b & SIGN) | 4607182418800017408)
+        }
+        unsigned long unit = HIDDEN >> (e as unsigned long)
+        unsigned long below = unit - 1
+        unsigned long half = unit >> 1
+        unsigned long r = b & below
+        unsigned long t = b - r
+        if (r > half || (r == half && (b & unit) != 0)) {
+            return FromBits(t + unit)
+        }
+        return FromBits(t)
     }
 }
 
@@ -811,10 +862,10 @@ function CosLo(double rh, double rl) -> double {
 public function Sin<T: Floating>(T x) -> T {
     when T == float {
         double v = x as double
-        if (!(AbsNumber(v) < 524288.0) || v == 0.0) {
-            return Sin(v) as float  // NaN, infinities, huge arguments; a zero keeps its sign
+        if (!(AbsNumber(v) < INF) || v == 0.0) {
+            return Sin(v) as float  // NaN and infinities give NaN; a zero keeps its sign
         }
-        return TrigFloat(v, 0) as float
+        return TrigFloat(v, 0)
     } else {
         double ax = AbsNumber(x)
         if (ax <= PIO4) {
@@ -841,7 +892,7 @@ public function Sin<T: Floating>(T x) -> T {
 public function Cos<T: Floating>(T x) -> T {
     when T == float {
         double v = x as double
-        return if (!(AbsNumber(v) < 524288.0)) Cos(v) as float else TrigFloat(v, 1) as float
+        return if (!(AbsNumber(v) < INF)) Cos(v) as float else TrigFloat(v, 1)
     } else {
         double ax = AbsNumber(x)
         if (ax <= PIO4) {
@@ -866,10 +917,10 @@ public function Cos<T: Floating>(T x) -> T {
 public function Tan<T: Floating>(T x) -> T {
     when T == float {
         double v = x as double
-        if (!(AbsNumber(v) < 524288.0) || v == 0.0) {
-            return Tan(v) as float  // NaN, infinities, huge arguments; a zero keeps its sign
+        if (!(AbsNumber(v) < INF) || v == 0.0) {
+            return Tan(v) as float  // NaN and infinities give NaN; a zero keeps its sign
         }
-        return TrigFloat(v, 2) as float
+        return TrigFloat(v, 2)
     } else {
         double ax = AbsNumber(x)
         if (ax < TWO_M27) {
@@ -1048,15 +1099,58 @@ public function Atan2<T: Floating>(T y, T x) -> T {
     }
 }
 
-// sqrt(1 - x^2) for 0 <= x < 1 as hi + lo (1 - x^2 is exact as hi + lo).
-function Cofactor(double ax, ref DD out) {
-    double ph = ax * ax
-    double sh = 1.0 + -ph
-    QuickSum(sh, TwoSumLo(1.0, -ph, sh) - TwoProdLo(ax, ax, ph), ref out)
-    SqrtDD(out.hi, out.lo, ref out)
+// asin and acos on doubles (2026-12-10, design note 179; before, both were atan2 of x and sqrt(1 - x^2) as hi + lo,
+// about 5 to 9 times <cmath>'s time). The odd series asin x = x + x^3 f(x^2), with f(z) = sum C(2k, k) / (4^k (2k + 1))
+// z^(k - 1) (the binomial series of 1 / sqrt(1 - u^2), integrated), is fitted on z in [0, 1/4] by the degree-12
+// polynomial below: our own Chebyshev interpolation of f at 13 nodes in 70-digit arithmetic, then rounded to doubles,
+// within 1.2e-16 of f relative to it (design note 179 has the fitting steps). For |x| <= 1/2 it is used directly; above,
+// asin x = pi/2 - 2 asin s with s = sqrt((1 - x) / 2) <= 1/2, s as hi + lo (one Newton correction on the exact square)
+// and s^2 = t exactly, so f is taken at t itself. The term x^3 f is at most 0.047 of the result, so f's error adds
+// under 0.06 ulp; the last sums keep pi/2's (and pi's) low part and the subtraction's error (Dekker's QuickTwoSum).
+const double ASIN_C0 = 0.16666666666666669
+const double ASIN_C1 = 0.07499999999998433
+const double ASIN_C2 = 0.04464285714635543
+const double ASIN_C3 = 0.030381944138531247
+const double ASIN_C4 = 0.02237217294214989
+const double ASIN_C5 = 0.017352392720869973
+const double ASIN_C6 = 0.013971212973552933
+const double ASIN_C7 = 0.011479177415184906
+const double ASIN_C8 = 0.01032281435018578
+const double ASIN_C9 = 0.005457506718640358
+const double ASIN_C10 = 0.01740087944269402
+const double ASIN_C11 = -0.014851887071247204
+const double ASIN_C12 = 0.028757851367421566
+
+// f(z) for 0 <= z <= 1/4 (Estrin's scheme: the powers of z first, so the products do not wait on one another).
+function AsinPoly(double z) -> double {
+    double z2 = z * z
+    double z4 = z2 * z2
+    double z8 = z4 * z4
+    double p01 = ASIN_C0 + z * ASIN_C1
+    double p23 = ASIN_C2 + z * ASIN_C3
+    double p45 = ASIN_C4 + z * ASIN_C5
+    double p67 = ASIN_C6 + z * ASIN_C7
+    double p89 = ASIN_C8 + z * ASIN_C9
+    double p1011 = ASIN_C10 + z * ASIN_C11
+    double p03 = p01 + z2 * p23
+    double p47 = p45 + z2 * p67
+    double p811 = p89 + z2 * p1011
+    double p812 = p811 + z4 * ASIN_C12
+    return (p03 + z4 * p47) + z8 * p812
 }
 
-// asin x = atan2(x, sqrt(1 - x^2)), acos x = atan2(sqrt(1 - x^2), x), both on hi + lo values.
+// For 1/2 < a < 1: s = sqrt((1 - a) / 2) as hi + lo in `out` and asin s - s's high part's tail: returns
+// sl + sh t f(t), so asin s = sh + that. (1 - a is exact by Sterbenz's lemma, and halving it is exact.)
+function AsinHalf(double a, ref DD out) -> double {
+    double t = (1.0 - a) * 0.5
+    double sh = Sqrt(t)
+    double sq = sh * sh
+    double sl = ((t - sq) - TwoProdLo(sh, sh, sq)) / (2.0 * sh)
+    out.hi = sh
+    out.lo = sl
+    return sl + sh * t * AsinPoly(t)
+}
+
 public function Asin<T: Floating>(T x) -> T {
     when T == float {
         double v = x as double
@@ -1064,27 +1158,50 @@ public function Asin<T: Floating>(T x) -> T {
         if (!(a < 1.0) || v == 0.0) {
             return Asin(v) as float  // |x| >= 1, NaN; a zero keeps its sign
         }
-        double r = AtanPosFloat(a / Sqrt((1.0 - a) * (1.0 + a)))
+        // the same series in plain double (good to about 1e-16, far below a float's half ulp)
+        double r = 0.0
+        if (a <= 0.5) {
+            r = a + a * (a * a) * AsinPoly(a * a)
+        } else {
+            double t = (1.0 - a) * 0.5
+            double sq = Sqrt(t)
+            r = PIO2_HI - 2.0 * (sq + sq * t * AsinPoly(t))
+        }
         return if (v < 0.0) -r as float else r as float
     } else {
         double ax = AbsNumber(x)
         if (ax < TWO_M26 || x != x) {
             return x  // asin x = x + x^3/6 rounds to x
         }
+        if (ax <= 0.5) {
+            return x + x * (x * x) * AsinPoly(x * x)
+        }
         if (ax >= 1.0) {
             return if (ax == 1.0) CopySign(PIO2_HI, x) else NAN
         }
-        var a = DD { hi = 0.0, lo = 0.0 }
-        Cofactor(ax, ref a)
-        Angle(ax, 0.0, a.hi, a.lo, ref a)
-        return if (x < 0.0) -(a.hi + a.lo) else a.hi + a.lo
+        var s = DD { hi = 0.0, lo = 0.0 }
+        double tail = AsinHalf(ax, ref s)
+        double w = 2.0 * s.hi
+        double a = PIO2_HI - w  // pi/2 - 2 asin s, with the subtraction's error kept
+        double r = a + ((QuickSumLo(PIO2_HI, -w, a) + PIO2_LO) - 2.0 * tail)
+        return if (x < 0.0) -r else r
     }
 }
 
 public function Acos<T: Floating>(T x) -> T {
     when T == float {
         double v = x as double
-        return if (!(AbsNumber(v) < 1.0)) Acos(v) as float else (2.0 * AtanPosFloat(Sqrt((1.0 - v) / (1.0 + v)))) as float
+        double a = AbsNumber(v)
+        if (!(a < 1.0)) {
+            return Acos(v) as float
+        }
+        if (a <= 0.5) {
+            return (PIO2_HI - (v + v * (v * v) * AsinPoly(v * v))) as float
+        }
+        double t = (1.0 - a) * 0.5
+        double sq = Sqrt(t)
+        double h = 2.0 * (sq + sq * t * AsinPoly(t))  // 2 asin s
+        return if (v > 0.0) h as float else (PI_HI - h) as float
     } else {
         if (x != x) {
             return x
@@ -1096,13 +1213,18 @@ public function Acos<T: Floating>(T x) -> T {
             }
             return if (x == -1.0) PI_HI else NAN
         }
-        var a = DD { hi = 0.0, lo = 0.0 }
-        Cofactor(ax, ref a)
-        Angle(a.hi, a.lo, ax, 0.0, ref a)
-        if (x < 0.0) {
-            SubDD(PI_HI, PI_LO, a.hi, a.lo, ref a)
+        if (ax <= 0.5) {  // pi/2 - asin x
+            double a = PIO2_HI - x
+            return a + ((QuickSumLo(PIO2_HI, -x, a) + PIO2_LO) - x * (x * x) * AsinPoly(x * x))
         }
-        return a.hi + a.lo
+        var s = DD { hi = 0.0, lo = 0.0 }
+        double tail = AsinHalf(ax, ref s)
+        if (x > 0.0) {
+            return 2.0 * s.hi + 2.0 * tail  // 2 asin s
+        }
+        double w = 2.0 * s.hi  // pi - 2 asin s
+        double a = PI_HI - w
+        return a + ((QuickSumLo(PI_HI, -w, a) + PI_LO) - 2.0 * tail)
     }
 }
 
@@ -1110,34 +1232,95 @@ public function Acos<T: Floating>(T x) -> T {
 // once to float. For the rounding functions, Fmod, Abs, Min, Max and CopySign that is exact; for the others the double
 // result is within about half a double ulp, so the float result is the correctly rounded one except when the true value is
 // within about 2^-29 of a float ulp from a halfway point.
-// The float functions below compute in double with short polynomials and round once to float (design note 43). A float has 24
+// Sin, Cos and Tan on a float are correctly rounded (TrigFloat below, design note 43.1). The other float functions below
+// compute in double with short polynomials and round once to float (design note 43). A float has 24
 // bits; each core's own error stays below about 2^-33 of the result, so the float is within 1 ulp of the exact value
 // (half an ulp from the final rounding, plus that). The double functions above carry double-double work to be good to
 // about 2^-60, which a float does not need. Arguments a core does not take (NaN, infinities, zeros where they are
 // special, huge trigonometric arguments, a negative base of Pow) go to the double function, rounded once as before.
 
-// sin and cos of x for |x| < 2^19: r = x - k pi/2 in three parts (k CW_PIO2_1 is exact: k has under 20 bits and
-// CW_PIO2_1 33), then sin r = r + r^3 (-1/6 + ...) to r^11 and cos r = 1 - r^2/2 + r^4 (1/24 + ...) to r^12 on
-// |r| <= pi/4 (the double kernels' first coefficients; the terms left out are below 2^-36 of the result). A zero
-// argument does not come here: its sign must come back (sin -0 = -0), and the polynomial's sum gives +0.
+// sin, cos and tan of a float, correctly rounded (2026-12-06; before, a short polynomial in double was rounded once
+// and could miss the nearest float by one in cases close to halfway, such as sin(194.045166)). x is the float, widened
+// exactly, finite and not zero. The double functions' own steps give the value as hi + lo: Reduce (Cody and Waite, or
+// Payne and Hanek for huge x) to r in [-pi/4, pi/4] as hi + lo, then sin r = r + SinLo and cos r = CosHi + CosLo with
+// their low parts kept (tan: the quotient of the two, DivDD). That sum is within about 2^-58 of the exact value
+// relative to it. RoundDDToFloat rounds hi + lo to the nearest float, ties to even, deciding halfway cases of hi by
+// lo. The answer is the correctly rounded one unless the exact value lies within that error of a halfway point between
+// two floats; tests/math/trig_float_scan.okay checks every float for that and found no such argument (docs/scripting/okayscript_systems_design.md
+// section 43.1).
 // which: 0 sin, 1 cos, 2 tan.
-function TrigFloat(double x, long which) -> double {
-    double kf = (x * INV_PIO2 + MAGIC) - MAGIC
-    double r = ((x - kf * CW_PIO2_1) - kf * CW_PIO2_2) - kf * CW_PIO2_3
-    long q = ((kf as long) + which) & 3  // cos x = sin(x + pi/2): one quarter turn on
-    double z = r * r
-    double sn = r + r * z * (SIN_C0 + z * (SIN_C1 + z * (SIN_C2 + z * (SIN_C3 + z * SIN_C4))))
-    double cs = 1.0 - 0.5 * z + z * z * (COS_C0 + z * (COS_C1 + z * (COS_C2 + z * (COS_C3 + z * COS_C4))))
-    if (which == 2) {
-        return if ((q & 1) == 0) sn / cs else -cs / sn
+function TrigFloat(double x, long which) -> float {
+    double rh = x
+    double rl = 0.0
+    long n = 0
+    if (AbsNumber(x) > PIO4) {
+        var r = DD { hi = 0.0, lo = 0.0 }
+        n = Reduce(x, ref r)
+        rh = r.hi
+        rl = r.lo
     }
-    if (q == 0) {
-        return sn
+    var out = DD { hi = 0.0, lo = 0.0 }
+    TrigParts(rh, rl, n, which, ref out)
+    return RoundDDToFloat(out.hi, out.lo)
+}
+
+// sin, cos or tan of n pi/2 + (rh + rl) as hi + lo (|rh + rl| <= pi/4; see TrigFloat). Cos is sin a quarter turn on.
+function TrigParts(double rh, double rl, long n, long which, ref DD out) {
+    long q = (n + which) & 3
+    if (which == 2 || (q & 1) == 0) {
+        double sl = SinLo(rh, rl)
+        out.hi = rh + sl
+        out.lo = QuickSumLo(rh, sl, out.hi)
     }
-    if (q == 1) {
-        return cs
+    if (which == 2 || (q & 1) != 0) {
+        double ch = CosHi(rh)
+        double cl = CosLo(rh, rl)
+        double cnh = ch + cl
+        double cnl = QuickSumLo(ch, cl, cnh)
+        if (which == 2) {
+            double snh = out.hi
+            double snl = out.lo
+            if ((n & 1) == 0) {
+                DivDD(snh, snl, cnh, cnl, ref out)
+            } else {
+                DivDD(cnh, cnl, snh, snl, ref out)
+                out.hi = -out.hi
+                out.lo = -out.lo
+            }
+            return
+        }
+        out.hi = cnh
+        out.lo = cnl
     }
-    return if (q == 2) -sn else -cs
+    if (q >= 2) {
+        out.hi = -out.hi
+        out.lo = -out.lo
+    }
+}
+
+// hi + lo (|lo| at most half an ulp of hi, hi finite) rounded to the nearest float, ties to even. Rounding hi alone
+// gives that float unless hi is exactly halfway between two floats (a double can be: a float has 24 bits); then lo
+// says which way the exact sum lies.
+function RoundDDToFloat(double hi, double lo) -> float {
+    float f = hi as float
+    double fd = f as double
+    if (fd == hi || lo == 0.0 || !(AbsNumber(fd) < INF)) {
+        return f
+    }
+    // A normal float keeps 24 of the double's 53 significand bits: hi is halfway only when the 29 bits below are
+    // 1 followed by zeros. Nearly every call stops here.
+    if (AbsNumber(hi) >= FLT_MIN_NORMAL && (DoubleBits(hi) & 0x1FFFFFFF) != 0x10000000) {
+        return f
+    }
+    unsigned int fb = Bits(f)
+    // the float next to f on hi's side (away from zero when |hi| > |f|)
+    float g = if ((hi > fd) == (f > 0.0)) FromBits(fb + 1) else FromBits(fb - 1)
+    double mid = (fd + (g as double)) * 0.5
+    if (hi != mid) {
+        return f
+    }
+    bool up = lo > 0.0
+    return if (up == (g > f)) g else f
 }
 
 // 2^w for |w| < 1000: n = round(64 w), 2^w = 2^(n/64) 2^((w - n/64)), the first factor from Exp's table EXP_T_HI
@@ -1152,22 +1335,24 @@ function Exp2FloatCore(double w) -> double {
     return EXP_T_HI[n & 63] * p * Pow2(n >> 6)
 }
 
-// log2 x for a double x > 0 that came from a finite float (so it is normal in double): x = 2^e m with m in [sqrt(1/2),
-// sqrt 2), s = (m - 1)/(m + 1), ln m = 2 (s + s^3/3 + ... + s^13/13) (|s| <= 0.172; the next term is below 2^-46 of
-// it, enough for Pow, whose exponent multiplies it), log2 x = e + ln m / ln 2.
+// log2 x for a double x > 0 that came from a finite float (so it is normal in double), with LogCore's reduction and
+// tables: x = 2^e m, the top 7 fraction bits pick an interval j whose rounded 1/c is LOG_INVC[j] (m/2 from j = 53 on),
+// r = m invc - 1 (|r| < 2^-7.5; exact enough: the product's rounding is 2^-53), ln x = e ln2 + ln(1/invc) + ln(1 + r)
+// with ln(1/invc) = LOG_C_HI[j] + LOG_C_LO[j] and ln(1 + r) = r - r^2/2 + r^3/3 - r^4/4 + r^5/5 (the next term is
+// below 2^-48), so log2 x = e + ln(c x/2^e) / ln 2 is good to about 2^-50 absolute, more than Pow needs. No division: about a third of the time of the s = (m - 1)/(m + 1) series it replaces.
 function Log2FloatCore(double x) -> double {
     unsigned long b = Bits(x)
     long e = ((b >> 52) as long) - 1023
-    double m = FromBits((b & FRAC) | 4607182418800017408)  // the fraction with exponent 0: m in [1, 2)
-    if (m > 1.4142135623730951) {
-        m = m * 0.5
+    long j = ((b >> 45) & 127) as long
+    unsigned long mb = (b & FRAC) | 4607182418800017408  // the significand as a number in [1, 2)
+    if (j >= 53) {
+        mb = mb - HIDDEN  // m/2
         e = e + 1
     }
-    double s = (m - 1.0) / (m + 1.0)
-    double z = s * s
-    double lm = 2.0 * s + 2.0 * s * z * (0.3333333333333333 + z * (0.2 + z * (0.14285714285714285 + z * (0.1111111111111111 +
-             z * (0.09090909090909091 + z * 0.07692307692307693)))))
-    return (e as double) + lm * INV_LN2_HI
+    double r = FromBits(mb) * LOG_INVC[j] - 1.0
+    double z = r * r
+    double p = r - z * (0.5 - r * (0.3333333333333333 - r * (0.25 - r * 0.2)))
+    return (e as double) + (LOG_C_HI[j] + (p + LOG_C_LO[j])) * INV_LN2_HI
 }
 
 // atan a for a >= 0 (inf too): a > 1 uses pi/2 - atan(1/a); t > tan(pi/12) uses pi/6 + atan((t sqrt3 - 1)/(sqrt3 + t));
@@ -1223,7 +1408,7 @@ const double TAU_F32_VALUE = 6.2831854820251465
 const double E_F32_VALUE = 2.7182817459106445
 
 // The bits of 2/pi after the binary point, 32 to a word, most significant first (Payne-Hanek reduction).
-unsigned long[40] TWO_OVER_PI = [
+const unsigned long[40] TWO_OVER_PI = [
     2734261102, 1313084713, 4230436817, 4113882560, 3680671129, 1011060801, 4266746795, 3736847713, 3072618042,
     1112396512, 105459434, 164729372, 4263373596, 2972297022, 3900847605, 784024708, 3919343654, 3026157121,
     965858873, 2203269620, 2625920907, 3187222587, 536385535, 3724908559, 4012839307, 1510632735, 1832287951,
@@ -1232,7 +1417,7 @@ unsigned long[40] TWO_OVER_PI = [
 ]
 
 // 2^(j/64) for j = 0..63 as hi + lo.
-double[64] EXP_T_HI = [
+const double[64] EXP_T_HI = [
     1.0, 1.0108892860517005, 1.0218971486541166, 1.0330248790212284, 1.0442737824274138, 1.0556451783605572,
     1.0671404006768237, 1.0787607977571199, 1.0905077326652577, 1.102382583307841, 1.1143867425958924,
     1.1265216186082418, 1.1387886347566916, 1.1511892299529827, 1.1637248587775775, 1.1763969916502812,
@@ -1247,7 +1432,7 @@ double[64] EXP_T_HI = [
     1.8340080864093424, 1.8539791250833855, 1.8741676341103, 1.8945759815869656, 1.9152065613971474,
     1.9360617934922943, 1.9571441241754002, 1.978456026387951
 ]
-double[64] EXP_T_LO = [
+const double[64] EXP_T_LO = [
     0.0, -1.5234778603368577e-17, 5.109225028973444e-17, 7.600838874027088e-18, 8.551889705537965e-17,
     1.759325738772092e-18, -7.899853966841582e-17, -6.656660436056593e-17, -3.046782079812471e-17,
     5.2660368715706944e-17, 1.0410278456845571e-16, 5.165856758795457e-17, 8.912812676025408e-17,
@@ -1268,7 +1453,7 @@ double[64] EXP_T_LO = [
 
 // log: for interval j (top 7 bits of the significand), 1/c rounded, and log(c') = -log(invc) as hi + lo with hi
 // a multiple of 2^-42. Intervals 53..126 use m/2; 0 and 127 use 1 (x near 1 is reduced exactly).
-double[128] LOG_INVC = [
+const double[128] LOG_INVC = [
     1.0, 0.9884169884169884, 0.9808429118773946, 0.973384030418251, 0.9660377358490566, 0.9588014981273408,
     0.9516728624535316, 0.9446494464944649, 0.9377289377289377, 0.9309090909090909, 0.924187725631769,
     0.9175627240143369, 0.9110320284697508, 0.9045936395759717, 0.8982456140350877, 0.89198606271777,
@@ -1296,7 +1481,7 @@ double[128] LOG_INVC = [
     1.0260521042084167, 1.0219560878243512, 1.0178926441351888, 1.0138613861386139, 1.009861932938856,
     1.005893909626719, 1.0
 ]
-double[128] LOG_C_HI = [
+const double[128] LOG_C_HI = [
     0.0, 0.011650617220084314, 0.019342962843211353, 0.026976587698300136, 0.034552381506728125,
     0.04207121392073532, 0.04953393512232651, 0.056941376400118315, 0.06429435070549516, 0.07159365318693744,
     0.07884006170775137, 0.0860343373417436, 0.0931772248541165, 0.10026945316371894, 0.10731173578915332,
@@ -1326,7 +1511,7 @@ double[128] LOG_C_HI = [
     -0.029734598942923185, -0.02571852928804219, -0.021718523954632474, -0.017734454939727584,
     -0.013766195764219447, -0.009813621448302001, -0.00587660848896121, 0.0
 ]
-double[128] LOG_C_LO = [
+const double[128] LOG_C_LO = [
     0.0, -1.09063168484285e-13, -8.036693048181555e-14, -9.805486731713484e-14, -6.839920367892967e-14,
     -4.827398202723614e-14, -4.983347157413005e-14, 2.013845605378757e-14, -9.790431775816417e-14,
     7.137394961516977e-14, 2.4614627230508595e-14, 5.956009723799441e-14, 6.68382595141703e-14,
@@ -1362,11 +1547,11 @@ double[128] LOG_C_LO = [
 ]
 
 // atan(j/8) for j = 0..8 as hi + lo.
-double[9] ATAN_C_HI = [
+const double[9] ATAN_C_HI = [
     0.0, 0.12435499454676144, 0.24497866312686414, 0.35877067027057225, 0.4636476090008061, 0.5585993153435624,
     0.6435011087932844, 0.7188299996216245, 0.7853981633974483
 ]
-double[9] ATAN_C_LO = [
+const double[9] ATAN_C_LO = [
     0.0, -3.1253241424539383e-18, 1.0698755618734451e-17, -2.4623815582638635e-17, 2.2698777452961687e-17,
     -5.4556305485916264e-18, 1.5834785051444286e-17, -2.1478388444456983e-17, 3.061616997868383e-17
 ]
@@ -1471,3 +1656,1211 @@ public interface Fieldwise<T> {
         panic("no field")
     }
 }
+
+// ---- Checked and saturating whole-number arithmetic, and a checked conversion (design note 116.5). For every integer
+// type. None of these panics or wraps, in any build: a checked function gives None when the exact result is no value
+// of T, a saturating one gives the nearest value T has. The tests behind them, AddOverflows, SubOverflows,
+// MulOverflows and DivOverflows, and the limits MinValue<T>() and MaxValue<T>(), are the compiler's own (Check.cpp
+// MathIntrinsic): for 64-bit operands they read the CPU's overflow or carry flag after the operation.
+public function CheckedAdd<T: Integer>(T a, T b) -> T? {
+    if (AddOverflows(a, b)) {
+        return None
+    }
+    return a +% b
+}
+public function CheckedSub<T: Integer>(T a, T b) -> T? {
+    if (SubOverflows(a, b)) {
+        return None
+    }
+    return a -% b
+}
+public function CheckedMul<T: Integer>(T a, T b) -> T? {
+    if (MulOverflows(a, b)) {
+        return None
+    }
+    return a *% b
+}
+// None for a zero divisor, and for the smallest signed value divided by -1 (its result is one above the largest).
+public function CheckedDiv<T: Integer>(T a, T b) -> T? {
+    if (DivOverflows(a, b)) {
+        return None
+    }
+    return a / b
+}
+// A sum past the largest value is the largest; one below the smallest is the smallest (it can only pass the end that
+// b points to).
+public function SaturatingAdd<T: Integer>(T a, T b) -> T {
+    if (!AddOverflows(a, b)) {
+        return a +% b
+    }
+    return if (b < 0) MinValue<T>() else MaxValue<T>()
+}
+public function SaturatingSub<T: Integer>(T a, T b) -> T {
+    if (!SubOverflows(a, b)) {
+        return a -% b
+    }
+    return if (b < 0) MaxValue<T>() else MinValue<T>()
+}
+// A product that does not fit is the largest value when the signs agree, the smallest when they differ.
+public function SaturatingMul<T: Integer>(T a, T b) -> T {
+    if (!MulOverflows(a, b)) {
+        return a *% b
+    }
+    return if ((a < 0) != (b < 0)) MinValue<T>() else MaxValue<T>()
+}
+// The body of math.Narrow<To>(x) (the compiler adds From, the type of x): x as a To when To has that value. `as`
+// keeps the low bits; the value is the same when converting back gives x again and the sign did not change.
+public function NarrowFrom<To: Integer, From: Integer>(From x) -> To? {
+    To y = x as To
+    if ((y as From) != x || (y < 0) != (x < 0)) {
+        return None
+    }
+    return y
+}
+
+// ---- exp(x) - 1, ln(1 + x), the hyperbolic functions and their inverses, cube roots, scaling by powers of two, the
+// next float (design note 170). Our own code from the definitions (sinh x = (e^x - e^-x)/2 and so on, ISO C Annex F
+// F.10 for the special values) and the double-double helpers above; the Taylor coefficients are 1/n!, worked out
+// exactly as quotients here. The double functions are good to about 2^-58 of the result before the last rounding, so
+// each is within 1 ulp (tests/math/run_math.sh compares them with the C library); a float is the double result rounded
+// once.
+
+// 1/n! for the Taylor series of e^x - 1 near 0 (n = 3 .. 15)
+const double F3 = 1.0 / 6.0
+const double F4 = 1.0 / 24.0
+const double F5 = 1.0 / 120.0
+const double F6 = 1.0 / 720.0
+const double F7 = 1.0 / 5040.0
+const double F8 = 1.0 / 40320.0
+const double F9 = 1.0 / 362880.0
+const double F10 = 1.0 / 3628800.0
+const double F11 = 1.0 / 39916800.0
+const double F12 = 1.0 / 479001600.0
+const double F13 = 1.0 / 6227020800.0
+const double F14 = 1.0 / 87178291200.0
+const double F15 = 1.0 / 1307674368000.0
+const double LN2_HALF = 0.34657359027997264   // ln 2 / 2, where the series and the table method meet
+const double TWO_P28 = 268435456.0
+const double TWO_M28 = 3.725290298461914e-09
+const double TWO_M54 = 5.551115123125783e-17
+
+// e^(x + xl) = 2^m (out.hi + out.lo) for |x| <= 746 (out.hi + out.lo in [0.99, 2), good to about 2^-65 of it):
+// ExpCore's steps without the final rounding; xl is a low part of the argument (0 for a plain double; Erfc and Gamma
+// pass one, design note 180).
+function ExpSplit(double x, double xl, ref DD out) -> long {
+    double kf = (x * INV_LN2N + MAGIC) - MAGIC
+    long k = kf as long
+    double r = ((x - kf * LN2N_HI) - kf * LN2N_LO) + xl
+    long j = k & 63
+    double p = r + r * r * (0.5 + r * (EXP_C0 + r * (EXP_C1 + r * (EXP_C2 + r * EXP_C3))))
+    double th = EXP_T_HI[j]
+    QuickSum(th, EXP_T_LO[j] + th * p, ref out)
+    return k >> 6
+}
+
+// e^x - 1 as hi + lo for |x| <= 40, good to about 2^-58 of the result. Near 0 (|x| < ln2/2) the Taylor series
+// x + x^2/2 + x^3 (1/3! + x/4! + ... + x^12/15!), whose first two terms are kept exactly (x^2 as hi + lo; the rest is
+// below 0.02 x and its truncation below 2^-60 x); elsewhere 2^m (hi + lo) - 1 from ExpSplit, where the result is at
+// least 0.29 of e^x so nothing cancels.
+function Expm1DD(double x, ref DD out) {
+    if (AbsNumber(x) < LN2_HALF) {
+        double hh = x * x
+        double hl = TwoProdLo(x, x, hh)
+        double q = x * hh * (F3 + x * (F4 + x * (F5 + x * (F6 + x * (F7 + x * (F8 + x * (F9 + x * (F10 + x * (F11 +
+            x * (F12 + x * (F13 + x * (F14 + x * F15))))))))))))
+        double h2 = 0.5 * hh
+        double s = x + h2
+        QuickSum(s, TwoSumLo(x, h2, s) + (0.5 * hl + q), ref out)
+        return
+    }
+    long m = ExpSplit(x, 0.0, ref out)
+    double sc = Pow2(m)
+    double h = out.hi * sc
+    double l = out.lo * sc
+    double s = h + -1.0
+    QuickSum(s, TwoSumLo(h, -1.0, s) + l, ref out)
+}
+
+// ln(out) for a positive finite hi + lo value: ln hi + lo/hi (lo is below an ulp of hi, so the second term of the
+// series is below 2^-105 of the result's scale).
+function LogOfDD(double h, double l, ref DD out) {
+    double c = l / h
+    LogCore(h, ref out)
+    double s = out.hi + c
+    QuickSum(s, (TwoSumLo(out.hi, c, s) + out.lo), ref out)
+}
+
+// e^x - 1 (C's expm1): exact near 0 where e^x - 1 would lose every digit to the subtraction.
+public function Expm1<T: Floating>(T x) -> T {
+    when T == float {
+        return Expm1(x as double) as float
+    } else {
+        if (x != x || x > 40.0) {
+            return Exp(x)  // NaN, and above 40 the 1 is below half an ulp of e^x (inf from 709.78 on)
+        }
+        if (x < -40.0) {
+            return -1.0  // e^-40 is below half an ulp of 1
+        }
+        if (AbsNumber(x) < TWO_M54) {
+            return x  // zeros keep their sign; x + x^2/2 rounds to x
+        }
+        var r = DD { hi = 0.0, lo = 0.0 }
+        Expm1DD(x, ref r)
+        return r.hi + r.lo
+    }
+}
+
+// ln(1 + x) (C's log1p): 1 + x as hi + lo (exact), then its logarithm with the low part kept.
+public function Log1p<T: Floating>(T x) -> T {
+    when T == float {
+        // float: 1 + x is exact in double for every float above -1 below 2^29 (and its rounding above is far below a
+        // float's ulp of the logarithm), so ln(1 + x) is Log2FloatCore's; below 2^-25 x - x^2/2 rounds to x itself
+        double v = x as double
+        if (!(v > -1.0 && v < INF)) {
+            return Log1p(v) as float  // NaN, -1, below -1, inf
+        }
+        if (AbsNumber(v) < 0.0000000298023223876953125) {
+            return x
+        }
+        return (Log2FloatCore(1.0 + v) * LN2_FULL_HI) as float
+    } else {
+        if (x != x || x == INF) {
+            return x
+        }
+        if (x <= -1.0) {
+            return if (x == -1.0) -INF else NAN
+        }
+        if (AbsNumber(x) < TWO_M54) {
+            return x
+        }
+        double s = 1.0 + x
+        var r = DD { hi = 0.0, lo = 0.0 }
+        LogOfDD(s, TwoSumLo(1.0, x, s), ref r)
+        return r.hi + r.lo
+    }
+}
+
+// sinh x = (e^x - e^-x)/2 = (E + E/(E + 1))/2 with E = e^|x| - 1 (no cancellation for small x); e^|x|/2 from 20 on,
+// as e^(|x| - ln 2) so it overflows only where sinh does (|x| > 710.4758...).
+public function Sinh<T: Floating>(T x) -> T {
+    when T == float {
+        // float: the same formula in plain double (29 more bits than a float needs, so no hi + lo); the double
+        // Expm1 is within 1 ulp of a double, far inside half an ulp of a float but for rare double roundings
+        double a = AbsNumber(x as double)
+        if (a < 0.000244140625 || x != x) {
+            return x  // below 2^-12, x + x^3/6 rounds to x
+        }
+        double r = INF
+        if (a < 100.0) {
+            double em = Expm1(a)
+            r = 0.5 * (em + em / (em + 1.0))
+        }
+        return (if (x < 0.0) -r else r) as float
+    } else {
+        double a = AbsNumber(x)
+        if (a < TWO_M28 || x != x) {
+            return x  // x + x^3/6 rounds to x; zeros keep their sign
+        }
+        double r = 0.0
+        if (a > 20.0) {
+            r = HalfExp(a)
+        } else {
+            var e = DD { hi = 0.0, lo = 0.0 }
+            Expm1DD(a, ref e)
+            var f = DD { hi = 0.0, lo = 0.0 }
+            double d = e.hi + 1.0
+            DivDD(e.hi, e.lo, d, TwoSumLo(e.hi, 1.0, d) + e.lo, ref f)
+            double s = e.hi + f.hi
+            r = 0.5 * (s + ((TwoSumLo(e.hi, f.hi, s) + e.lo) + f.lo))
+        }
+        return if (x < 0.0) -r else r
+    }
+}
+
+// e^a / 2 for a > 20, without overflow before the result: e^(a - ln 2), the subtraction kept as hi + lo.
+function HalfExp(double a) -> double {
+    double zh = a - LN2_FULL_HI
+    return ExpCore(zh, TwoSumLo(a, -LN2_FULL_HI, zh) - LN2_FULL_LO)
+}
+
+// cosh x = (A + 1/A)/2 with A = e^|x| as hi + lo (both terms positive: nothing cancels); e^|x|/2 from 20 on.
+public function Cosh<T: Floating>(T x) -> T {
+    when T == float {
+        // float: (A + 1/A)/2 in plain double (see Sinh)
+        double a = AbsNumber(x as double)
+        if (x != x) {
+            return x
+        }
+        if (a >= 100.0) {
+            return INF as float
+        }
+        double e = Exp(a)
+        return (0.5 * (e + 1.0 / e)) as float
+    } else {
+        double a = AbsNumber(x)
+        if (x != x) {
+            return x
+        }
+        if (a > 20.0) {
+            return HalfExp(a)
+        }
+        if (a < TWO_M28) {
+            return 1.0  // 1 + x^2/2 rounds to 1
+        }
+        var e = DD { hi = 0.0, lo = 0.0 }
+        long m = ExpSplit(a, 0.0, ref e)
+        double sc = Pow2(m)
+        double h = e.hi * sc
+        double l = e.lo * sc
+        var inv = DD { hi = 0.0, lo = 0.0 }
+        DivDD(1.0, 0.0, h, l, ref inv)
+        double s = h + inv.hi
+        return 0.5 * (s + ((QuickSumLo(h, inv.hi, s) + l) + inv.lo))
+    }
+}
+
+// tanh x = E/(E + 2) with E = e^(2|x|) - 1 as hi + lo; +-1 from 22 on (1 - tanh x < 2e^-44, below half an ulp of 1).
+public function Tanh<T: Floating>(T x) -> T {
+    when T == float {
+        // float: E/(E + 2) with E = e^(2|x|) - 1 in plain double (see Sinh); 1 from 20 on (from about 9.01 a float
+        // tanh already rounds to 1)
+        double a = AbsNumber(x as double)
+        if (a < 0.000244140625 || x != x) {
+            return x  // below 2^-12, x - x^3/3 rounds to x
+        }
+        double r = 1.0
+        if (a < 20.0) {
+            double em = Expm1(2.0 * a)
+            r = em / (em + 2.0)
+        }
+        return (if (x < 0.0) -r else r) as float
+    } else {
+        double a = AbsNumber(x)
+        if (a < TWO_M28 || x != x) {
+            return x  // x - x^3/3 rounds to x
+        }
+        double r = 1.0
+        if (a < 22.0) {
+            var e = DD { hi = 0.0, lo = 0.0 }
+            Expm1DD(2.0 * a, ref e)
+            double d = e.hi + 2.0
+            var q = DD { hi = 0.0, lo = 0.0 }
+            DivDD(e.hi, e.lo, d, TwoSumLo(e.hi, 2.0, d) + e.lo, ref q)
+            r = q.hi + q.lo
+        }
+        return if (x < 0.0) -r else r
+    }
+}
+
+// asinh x = ln(|x| + sqrt(x^2 + 1)), the argument as hi + lo (so the logarithm of a value near 1 keeps its digits);
+// ln|x| + ln 2 from 2^28 on, where the 1 under the root is below the rounding.
+public function Asinh<T: Floating>(T x) -> T {
+    when T == float {
+        // float: ln(a + sqrt(a^2 + 1)) in plain double with Log2FloatCore (Log's float logarithm): a^2 is exact for a
+        // float a and cannot overflow a double; the sum is near 1 only for a small a, where its rounding (2^-53) is
+        // still below 2^-40 of the result (a >= 2^-12)
+        double a = AbsNumber(x as double)
+        if (a < 0.000244140625 || x != x || a == INF) {
+            return x  // below 2^-12, x - x^3/6 rounds to x
+        }
+        double r = Log2FloatCore(a + Sqrt(a * a + 1.0)) * LN2_FULL_HI
+        return (if (x < 0.0) -r else r) as float
+    } else {
+        double a = AbsNumber(x)
+        if (a < TWO_M28 || x != x || a == INF) {
+            return x  // x - x^3/6 rounds to x
+        }
+        var r = DD { hi = 0.0, lo = 0.0 }
+        if (a > TWO_P28) {
+            LogCore(a, ref r)
+            double s = r.hi + LN2_FULL_HI
+            double v = s + ((QuickSumLo(r.hi, LN2_FULL_HI, s) + r.lo) + LN2_FULL_LO)
+            return if (x < 0.0) -v else v
+        }
+        double ph = a * a
+        double sh = ph + 1.0
+        SqrtDD(sh, TwoSumLo(ph, 1.0, sh) + TwoProdLo(a, a, ph), ref r)  // sqrt(x^2 + 1)
+        double th = r.hi + a
+        LogOfDD(th, QuickSumLo(r.hi, a, th) + r.lo, ref r)
+        double v = r.hi + r.lo
+        return if (x < 0.0) -v else v
+    }
+}
+
+// acosh x = ln(x + sqrt(x^2 - 1)) for x >= 1 (NaN below), with x^2 - 1 and the sum as hi + lo; ln x + ln 2 from 2^28.
+public function Acosh<T: Floating>(T x) -> T {
+    when T == float {
+        // float: ln(x + sqrt(x^2 - 1)) in plain double with Log2FloatCore (see Asinh): x^2 - 1 is exact for a float x,
+        // and the result is at least 2^-11.5, so the sum's rounding stays below 2^-40 of it
+        if (x != x || x == INF) {
+            return x
+        }
+        if (x <= 1.0) {
+            return (if (x == 1.0) 0.0 else NAN) as float
+        }
+        double d = x as double
+        return (Log2FloatCore(d + Sqrt(d * d - 1.0)) * LN2_FULL_HI) as float
+    } else {
+        if (x != x || x == INF) {
+            return x
+        }
+        if (x <= 1.0) {
+            return if (x == 1.0) 0.0 else NAN
+        }
+        var r = DD { hi = 0.0, lo = 0.0 }
+        if (x > TWO_P28) {
+            LogCore(x, ref r)
+            double s = r.hi + LN2_FULL_HI
+            return s + ((QuickSumLo(r.hi, LN2_FULL_HI, s) + r.lo) + LN2_FULL_LO)
+        }
+        double ph = x * x
+        double sh = ph + -1.0
+        SqrtDD(sh, TwoSumLo(ph, -1.0, sh) + TwoProdLo(x, x, ph), ref r)  // sqrt(x^2 - 1); x^2 - 1 > 0 here
+        double th = r.hi + x
+        LogOfDD(th, TwoSumLo(r.hi, x, th) + r.lo, ref r)
+        return r.hi + r.lo
+    }
+}
+
+// atanh x = ln((1 + x)/(1 - x))/2 for |x| < 1, the quotient as hi + lo; +-inf at +-1, NaN beyond.
+public function Atanh<T: Floating>(T x) -> T {
+    when T == float {
+        // float: ln((1 + a)/(1 - a))/2 in plain double for |x| < 1 with Log2FloatCore (1 + a and 1 - a are exact; the
+        // quotient's rounding is below 2^-41 of the result for a >= 2^-12); the double path for
+        // the edges (+-inf at +-1, NaN beyond)
+        double a = AbsNumber(x as double)
+        if (a < 0.000244140625 || x != x) {
+            return x  // below 2^-12, x + x^3/3 rounds to x
+        }
+        if (a >= 1.0) {
+            return Atanh(x as double) as float
+        }
+        double r = 0.5 * LN2_FULL_HI * Log2FloatCore((1.0 + a) / (1.0 - a))
+        return (if (x < 0.0) -r else r) as float
+    } else {
+        double a = AbsNumber(x)
+        if (a < TWO_M28 || x != x) {
+            return x  // x + x^3/3 rounds to x
+        }
+        if (a >= 1.0) {
+            return if (a == 1.0) CopySign(INF, x) else NAN
+        }
+        double nh = 1.0 + a
+        double dh = 1.0 - a  // exact from 0.5 on (Sterbenz); below, the error is kept
+        var q = DD { hi = 0.0, lo = 0.0 }
+        DivDD(nh, TwoSumLo(1.0, a, nh), dh, TwoSumLo(1.0, -a, dh), ref q)
+        LogOfDD(q.hi, q.lo, ref q)
+        double v = 0.5 * (q.hi + q.lo)
+        return if (x < 0.0) -v else v
+    }
+}
+
+// The real cube root (C's cbrt): x = 2^(3q) w with w in [1, 8) (subnormals scaled by 2^54 first), a first guess
+// 1 + (w - 1)/7 (within 11%), three steps of Halley's iteration y = y (y^3 + 2w)/(2y^3 + w) (the error cubes each
+// time), then one Newton step on the exact residual y^3 - w (as hi + lo) for the last bit.
+public function Cbrt<T: Floating>(T x) -> T {
+    when T == float {
+        return Cbrt(x as double) as float
+    } else {
+        if (x != x || x == 0.0 || x == INF || x == -INF) {
+            return x
+        }
+        unsigned long b = Bits(x) & ABS_MASK
+        long e = (b >> 52) as long
+        long adjust = 0
+        if (e == 0) {
+            b = Bits(AbsNumber(x) * TWO_P54)
+            e = (b >> 52) as long
+            adjust = 18  // 2^54 = (2^18)^3
+        }
+        e = e - 1023
+        long q = e / 3
+        long rem = e - 3 * q
+        if (rem < 0) {
+            rem = rem + 3
+            q = q - 1
+        }
+        double w = FromBits((b & FRAC) | 4607182418800017408) * Pow2(rem)  // in [1, 8)
+        double y = 1.0 + (w - 1.0) * 0.14285714285714285
+        for i in 0..3 {
+            double y3 = y * y * y
+            y = y * (y3 + 2.0 * w) / (2.0 * y3 + w)
+        }
+        double sh = y * y
+        double sl = TwoProdLo(y, y, sh)
+        double ch = sh * y
+        double cl = TwoProdLo(sh, y, ch) + sl * y  // y^3 = ch + cl
+        y = y - ((ch - w) + cl) / (3.0 * sh)
+        double r = y * Pow2(q - adjust)
+        return if (x < 0.0) -r else r
+    }
+}
+
+// x * 2^n, rounded once (C's ldexp and scalbn): the exponent field changed directly, and a result below the normal
+// range rounded to nearest, ties to even, on the subnormal grid. Overflow gives an infinity, underflow a zero, both
+// with x's sign.
+public function Ldexp<T: Floating>(T x, long n) -> T {
+    when T == float {
+        long k = Clamp(n, -400, 400)  // enough to overflow or underflow any float
+        return Ldexp(x as double, k) as float  // exact in double, so rounded once
+    } else {
+        if (x != x) {
+            return x + x  // a signalling NaN comes back quiet, as from any operation
+        }
+        if (x == 0.0 || x == INF || x == -INF || n == 0) {
+            return x
+        }
+        unsigned long b = Bits(x)
+        unsigned long sign = b & SIGN
+        long e = ((b >> 52) & 2047) as long
+        unsigned long sig = b & FRAC
+        if (e == 0) {
+            b = Bits(x * TWO_P54)
+            e = (((b >> 52) & 2047) as long) - 54
+            sig = b & FRAC
+        }
+        long t = e + Clamp(n, -4200, 4200)
+        if (t >= 2047) {
+            return FromBits(sign | INF_BITS)
+        }
+        if (t >= 1) {
+            return FromBits(sign | ((t as unsigned long) << 52) | sig)
+        }
+        long shift = 1 - t  // the subnormal result is (sig | hidden) >> shift, rounded
+        if (shift > 53) {
+            return FromBits(sign)
+        }
+        unsigned long full = sig | HIDDEN
+        unsigned long qv = full >> (shift as unsigned long)
+        unsigned long rest = full - (qv << (shift as unsigned long))
+        unsigned long half = (1 as unsigned long) << ((shift - 1) as unsigned long)
+        if (rest > half || (rest == half && (qv & 1) == 1)) {
+            qv = qv + 1  // may carry into the smallest normal number, whose bits follow on
+        }
+        return FromBits(sign | qv)
+    }
+}
+
+// x = m * 2^exponent with |m| in [0.5, 1) (C's frexp); zeros, infinities and NaN come back as they are with exponent 0.
+public function Frexp<T: Floating>(T x, ref long exponent) -> T {
+    when T == float {
+        double m = Frexp(x as double, ref exponent)
+        return m as float  // exact: the float's bits, with another exponent
+    } else {
+        exponent = 0
+        if (x != x || x == 0.0 || x == INF || x == -INF) {
+            return x + x  // a signalling NaN comes back quiet
+        }
+        unsigned long b = Bits(x)
+        long e = ((b >> 52) & 2047) as long
+        long extra = 0
+        if (e == 0) {
+            b = Bits(x * TWO_P54)
+            e = ((b >> 52) & 2047) as long
+            extra = 54
+        }
+        exponent = e - 1022 - extra
+        return FromBits((b & (SIGN | FRAC)) | 4602678819172646912)  // the exponent field of 0.5
+    }
+}
+
+// The next value after x in the direction of y (C's nextafter): y when they are equal, NaN when either is; from a zero
+// the smallest subnormal with y's sign.
+public function NextAfter<T: Floating>(T x, T y) -> T {
+    when T == float {
+        if (x != x || y != y) {
+            return x + y
+        }
+        if (x == y) {
+            return y
+        }
+        if (x == 0.0) {
+            return if (y > 0.0) FromBits(1 as unsigned int) else FromBits(2147483649 as unsigned int)
+        }
+        unsigned int b = Bits(x)
+        bool up = (y > x) == (x > 0.0)  // away from zero
+        return FromBits(if (up) b + 1 else b - 1)
+    } else {
+        if (x != x || y != y) {
+            return x + y
+        }
+        if (x == y) {
+            return y
+        }
+        if (x == 0.0) {
+            return if (y > 0.0) FromBits(1 as unsigned long) else FromBits(SIGN | 1)
+        }
+        unsigned long b = Bits(x)
+        bool up = (y > x) == (x > 0.0)
+        return FromBits(if (up) b + 1 else b - 1)
+    }
+}
+
+// ---- fused multiply-add (design note 177): a * b + c rounded once, as IEEE 754's fusedMultiplyAdd and C's fma. The
+// emulation of Boldo and Melquiond ("Emulation of FMA and correctly rounded sums: proved algorithms using rounding to
+// odd", IEEE Transactions on Computers, 2008): with a * b = uh + ul exactly (Dekker's product) and c + uh = th + tl
+// exactly (TwoSum), the answer is RN(th + RO(tl + ul)), where RO rounds to odd (an inexact result takes the neighbour
+// whose last bit is 1). a and b are first scaled to [1, 2) and c by the same power of two, so nothing overflows or
+// underflows on the way; the power is put back at the end, by rounding to odd once more and letting Ldexp round when
+// the answer is below the normal range (rounding to odd and then to nearest with at least two bits fewer is a correct
+// rounding). A c far below the product only decides ties, so it is replaced by a tiny value of its sign; a product far
+// below c cannot move c at all.
+
+// x + y rounded to odd: the sum if it is exact, else whichever of its two neighbours has an odd last bit.
+function AddOdd(double x, double y) -> double {
+    double s = x + y
+    double e = TwoSumLo(x, y, s)
+    if (e == 0.0 || !(AbsNumber(s) < INF)) {
+        return s  // exact (no bits to look at), or an infinity or NaN: nothing to round
+    }
+    unsigned long b = Bits(s)
+    if ((b & 1) == 0) {
+        b = if ((e > 0.0) == (s > 0.0)) b + 1 else b - 1
+        return FromBits(b)
+    }
+    return s
+}
+
+// The range where Fma needs no scaling: |a|, |b| in (2^-450, 2^450) and |c| in (2^-900, 2^900) keep every step of
+// the emulation normal and finite (the product's low part is above 2^-1006, the sums below 2^902), which is all the
+// theorem asks for.
+const double TWO_P450 = 2.9073548971824276e+135
+const double TWO_M450 = 3.4395525670743494e-136
+const double TWO_P900 = 8.452712498170644e+270
+const double TWO_M900 = 1.1830521861667747e-271
+
+// The exponent of a finite nonzero x: x = m * 2^e with |m| in [1, 2).
+function ExponentOf(double x) -> long {
+    long e = 0
+    Frexp(x, ref e)
+    return e - 1
+}
+
+public function Fma<T: Floating>(T a, T b, T c) -> T {
+    when T == float {
+        double p = (a as double) * (b as double)  // exact: 24 + 24 bits
+        return AddOdd(p, c as double) as float     // rounded to odd in 53 bits, then once to 24
+    } else {
+        double aa = AbsNumber(a)
+        double ab = AbsNumber(b)
+        double ac = AbsNumber(c)
+        if (aa > TWO_M450 && aa < TWO_P450 && ab > TWO_M450 && ab < TWO_P450 && ac > TWO_M900 && ac < TWO_P900) {
+            // the common case, with no scaling: the theorem's steps as they stand (NaNs fail the comparisons). An
+            // exact zero comes out as +0 (th = -v), as IEEE 754 gives it in round to nearest.
+            double uh = a * b
+            double ul = TwoProdLo(a, b, uh)
+            double th = c + uh
+            return th + AddOdd(TwoSumLo(c, uh, th), ul)
+        }
+        if (IsFinite(a) && IsFinite(b) && !IsFinite(c)) {
+            return c + c  // the exact product is finite (even where a * b would overflow): c decides; NaN made quiet
+        }
+        if (!(IsFinite(a) && IsFinite(b)) || a == 0.0 || b == 0.0) {
+            return a * b + c  // an infinite or NaN factor, or a zero product (exact): the IEEE answer as it stands
+        }
+        if (c == 0.0) {
+            return a * b  // the product rounded once (a + 0 keeps it; -0 + +0 would be +0, as a * b + 0 is)
+        }
+        long ea = ExponentOf(a)
+        long eb = ExponentOf(b)
+        long k = ea + eb
+        long ec = ExponentOf(c)
+        if (ec - k > 160) {
+            return c  // |a * b| < 2^(ec - 158): far below half an ulp of c, so c is the nearest value
+        }
+        double sa = Ldexp(a, -ea)
+        double sb = Ldexp(b, -eb)
+        double sc = if (k - ec > 160) CopySign(Pow2(-200), c) else Ldexp(c, -k)  // tiny: it only breaks ties
+        double uh = sa * sb
+        double ul = TwoProdLo(sa, sb, uh)
+        double th = sc + uh
+        double tl = TwoSumLo(sc, uh, th)
+        double v = AddOdd(tl, ul)
+        double r = th + v
+        if (r == 0.0) {
+            return a * b + c  // an exact zero: its sign as IEEE 754 gives it (+0 in round to nearest)
+        }
+        if (ExponentOf(r) + k >= -1022) {
+            return Ldexp(r, k)  // exact, or an overflow to infinity that the rounded r already decides
+        }
+        // Below the normal range the answer's grid is 2^-1074, 2^(-1074 - k) here: adding B = 2^(-1022 - k) (with the
+        // answer's sign) puts the sum in the binade whose 53-bit grid is exactly that, so one rounding to nearest there
+        // is the subnormal rounding (as gradual underflow does it); B + th is split exactly again and the low parts
+        // rounded to odd in turn, then B is taken off (exact: Sterbenz).
+        double big = CopySign(Pow2(-1022 - k), r)
+        double h2 = big + th
+        double l2 = TwoSumLo(big, th, h2)
+        double r2 = h2 + AddOdd(l2, v)
+        return Ldexp(CopySign(r2 - big, r), k)  // an answer that rounds to zero keeps the sign of the exact one
+    }
+}
+
+// ---- the error function and the gamma function (design note 180; tracker row L-47). Coefficients and constants are
+// in the generated block below, worked out by okayscript/native/tests/math/fit_special.py (high-precision values from
+// the functions' definitions, Chebyshev interpolation, rounded to doubles; the largest error of each fit is in the
+// note). float versions compute in double and round once.
+
+// c[from] + c[from + 1] v + ... + c[from + n - 1] v^(n - 1), by Horner's rule.
+function Horner(const double[] c, long from, long n, double v) -> double {
+    double s = c[from + n - 1]
+    long i = n - 2
+    while (i >= 0) {
+        s = s * v + c[from + i]
+        i--
+    }
+    return s
+}
+
+// erfc x = 2^m (out.hi + out.lo) for 0.5 <= x < 27.3, the returned m at least -1080. With h(x) = sqrt(pi) x e^(x^2)
+// erfc x (between 0.54 and 1, smooth, going to 1 like 1 - 1/(2x^2)), erfc x = e^(-x^2) h(x) / (x sqrt pi): h is a
+// polynomial in x - c on six intervals up to 4 (H0 = h(c) plus a small part), and in w = 1/x^2 above; x^2 is kept as
+// hi + lo for the exponential, and the product and the division by x keep their low parts.
+function ErfcCore(double x, ref DD out) -> long {
+    double h0 = 1.0
+    double p = 0.0
+    if (x >= 4.0) {
+        p = Horner(ERFC_W, 0, 15, 1.0 / (x * x))
+    } else {
+        long i = 5
+        if (x < 0.75) {
+            i = 0
+        } else if (x < 1.0) {
+            i = 1
+        } else if (x < 1.5) {
+            i = 2
+        } else if (x < 2.25) {
+            i = 3
+        } else if (x < 3.0) {
+            i = 4
+        }
+        h0 = ERFC_H0[i]
+        p = Horner(ERFC_X, i * 16, 16, x - ERFC_MID[i])  // x - c is exact (Sterbenz)
+    }
+    double sh = h0 * INV_SQRTPI_HI  // (h0 + p) / sqrt(pi) as hi + lo
+    double sl = TwoProdLo(h0, INV_SQRTPI_HI, sh) + (h0 * INV_SQRTPI_LO + p * INV_SQRTPI_HI)
+    double qh = x * x
+    var e = DD { hi = 0.0, lo = 0.0 }
+    long m = ExpSplit(-qh, -TwoProdLo(x, x, qh), ref e)
+    double nh = e.hi * sh
+    double nl = TwoProdLo(e.hi, sh, nh) + (e.hi * sl + e.lo * sh)
+    double q = nh / x
+    double pq = q * x
+    QuickSum(q, (((nh - pq) - TwoProdLo(q, x, pq)) + nl) / x, ref out)
+    return m
+}
+
+// erfc x for a float x with 0.5 <= x < 27.3, in plain double: the same h fits as ErfcCore, but e^(-x^2) by the double
+// Exp (x^2 is exact: a float's 24 bits squared fit in 53) and no hi + lo; good to a few ulps of a double, far inside
+// half an ulp of a float. e^(-x^2) stays a normal double here (x^2 < 746).
+function ErfcFloatCore(double x) -> double {
+    double h0 = 1.0
+    double p = 0.0
+    if (x >= 4.0) {
+        p = Horner(ERFC_W, 0, 15, 1.0 / (x * x))
+    } else {
+        long i = 5
+        if (x < 0.75) {
+            i = 0
+        } else if (x < 1.0) {
+            i = 1
+        } else if (x < 1.5) {
+            i = 2
+        } else if (x < 2.25) {
+            i = 3
+        } else if (x < 3.0) {
+            i = 4
+        }
+        h0 = ERFC_H0[i]
+        p = Horner(ERFC_X, i * 16, 16, x - ERFC_MID[i])
+    }
+    return Exp(-(x * x)) * ((h0 + p) * INV_SQRTPI_HI) / x
+}
+
+// erf x = x + x Q(x^2) for |x| < 0.84375 (Q fitted on [0, 0.72]), 1 - erfc |x| above (with erfc's low part), and +-1
+// from 6 on (erfc 6 is below 2^-54).
+public function Erf<T: Floating>(T x) -> T {
+    when T == float {
+        // float: plain double throughout (ErfcFloatCore); from 4 on erfc x < 2^-25, so erf rounds to +-1
+        double v = x as double
+        double av = AbsNumber(v)
+        if (av < 0.84375) {
+            return (v + v * Horner(ERF_Q, 0, 11, v * v)) as float
+        }
+        if (!(av < 4.0)) {
+            return if (x != x) x else CopySign(1.0, v) as float
+        }
+        double r = 1.0 - ErfcFloatCore(av)
+        return (if (v < 0.0) -r else r) as float
+    } else {
+        double ax = AbsNumber(x)
+        if (ax < 0.84375) {
+            return x + x * Horner(ERF_Q, 0, 11, x * x)
+        }
+        if (!(ax < 6.0)) {
+            return if (x != x) x else CopySign(1.0, x)
+        }
+        var c = DD { hi = 0.0, lo = 0.0 }
+        double sc = Pow2(ErfcCore(ax, ref c))  // m >= -40 here: exact
+        double ch = c.hi * sc
+        double a = 1.0 - ch
+        double r = a + (QuickSumLo(1.0, -ch, a) - c.lo * sc)
+        return if (x < 0.0) -r else r
+    }
+}
+
+// erfc x = 1 - erf x for |x| < 0.5 (1 - x and x Q(x^2) kept as hi + lo), ErfcCore from 0.5 on, 2 - erfc |x| below
+// -0.5; 0 from 27.3 on (the value is below half the smallest subnormal) and 2 below -6.
+public function Erfc<T: Floating>(T x) -> T {
+    when T == float {
+        // float: plain double; below 0.5 1 - erf x (erf x < 0.53, no cancellation), from 27.3 on 0, below -4 the
+        // answer is within 2^-26 of 2 and rounds to 2
+        double v = x as double
+        if (v != v) {
+            return x
+        }
+        double av = AbsNumber(v)
+        if (av < 0.5) {
+            return (1.0 - (v + v * Horner(ERF_Q, 0, 11, v * v))) as float
+        }
+        if (v >= 27.3) {
+            return 0.0
+        }
+        if (v < -4.0) {
+            return 2.0
+        }
+        double c = ErfcFloatCore(av)
+        return (if (v < 0.0) 2.0 - c else c) as float
+    } else {
+        if (x != x) {
+            return x
+        }
+        double ax = AbsNumber(x)
+        if (ax < 0.5) {
+            double qv = Horner(ERF_Q, 0, 11, x * x)
+            double ph = x * qv
+            double a = 1.0 - x
+            double b = a - ph
+            return b + ((TwoSumLo(a, -ph, b) + TwoSumLo(1.0, -x, a)) - TwoProdLo(x, qv, ph))
+        }
+        if (x >= 27.3) {
+            return 0.0
+        }
+        if (x < -6.0) {
+            return 2.0
+        }
+        var c = DD { hi = 0.0, lo = 0.0 }
+        long m = ErfcCore(ax, ref c)
+        if (x > 0.0) {
+            if (m >= -1000) {
+                return (c.hi + c.lo) * Pow2(m)
+            }
+            // A subnormal answer is rounded once on the subnormal grid (units of 2^-1074), from hi and lo apart: hi in
+            // those units is exact, its rounding RoundEven, and lo only decides a tie (it is below half an ulp of hi, so
+            // it cannot move a value that is not halfway). Rounding hi + lo first and then again would round twice.
+            double q = Ldexp(c.hi, m + 1074)
+            if (!(q < 4503599627370496.0)) {
+                return Ldexp(c.hi + c.lo, m)  // a normal answer: the scaling is exact
+            }
+            double n = RoundEven(q)
+            double rest = q - n
+            double lo = Ldexp(c.lo, m + 1074)
+            if (rest == 0.5 && lo > 0.0) {
+                n = n + 1.0
+            } else if (rest == -0.5 && lo < 0.0) {
+                n = n - 1.0
+            }
+            return Ldexp(n, -1074)
+        }
+        double sc = Pow2(m)
+        double ch = c.hi * sc
+        double a = 2.0 - ch
+        return a + (QuickSumLo(2.0, -ch, a) - c.lo * sc)
+    }
+}
+
+// ln Gamma(y + yl) for y >= 10 (yl a small low part, |yl| <= ulp(y)) as hi + lo, good to about 1e-20 absolute:
+// Stirling's series (y - 1/2) ln y - y + ln sqrt(2 pi) + sum B_2k / (2k (2k - 1) y^(2k - 1)) for k = 1..8 (the next
+// term is below 2e-18 of the result at y = 10), plus yl times the derivative ln y - 1/(2y).
+function LogGammaBig(double y, double yl, ref DD out) {
+    var l = DD { hi = 0.0, lo = 0.0 }
+    LogCore(y, ref l)
+    double ah = y - 0.5
+    double al = TwoSumLo(y, -0.5, ah)
+    double ph = ah * l.hi
+    double pl = TwoProdLo(ah, l.hi, ph) + (ah * l.lo + al * l.hi)
+    double sh = ph - y
+    double sl = TwoSumLo(ph, -y, sh) + pl
+    double inv = 1.0 / y
+    double iy = y * inv
+    double invl = ((1.0 - iy) - TwoProdLo(y, inv, iy)) / y  // 1/y = inv + invl
+    double s0 = inv * STIRLING0_HI  // inv / 12 as hi + lo, then the small rest of the series
+    double tail = ((TwoProdLo(inv, STIRLING0_HI, s0) + (inv * STIRLING0_LO + invl * STIRLING0_HI)) +
+        inv * (inv * inv) * Horner(STIRLING, 0, 7, inv * inv)) + yl * (l.hi - 0.5 * inv)
+    double th = sh + LN_SQRT2PI_HI
+    double tl = TwoSumLo(sh, LN_SQRT2PI_HI, th) + (sl + LN_SQRT2PI_LO)
+    double uh = th + s0
+    QuickSum(uh, TwoSumLo(th, s0, uh) + (tl + tail), ref out)
+}
+
+// For 2^-54 <= x < 10 (and a low part xl): y = x + n >= 10 as hi + lo (the high part returned, the low part in yl) and
+// the product (x + xl) (x + 1 + xl) ... (x + n - 1 + xl) as hi + lo in `prod`, so Gamma(x + xl) = Gamma(y) / prod. xl
+// moves the product by xl times its log-derivative, the sum of 1 / (x + i).
+function GammaShift(double x, double xl, ref double yl, ref DD prod) -> double {
+    double ph = x
+    double pl = 0.0
+    double d = 1.0 / x
+    double k = 1.0
+    while (x + k < 10.0) {
+        double ah = x + k
+        double al = TwoSumLo(x, k, ah)
+        double nh = ph * ah
+        pl = TwoProdLo(ph, ah, nh) + (ph * al + pl * ah)
+        ph = nh
+        d = d + 1.0 / ah
+        k = k + 1.0
+    }
+    QuickSum(ph, pl + ph * (xl * d), ref prod)
+    double y = x + k
+    yl = TwoSumLo(x, k, y) + xl
+    return y
+}
+
+// ln Gamma(x + xl) for 2^-54 <= x < 2^500 as hi + lo, good to about 1e-20 absolute.
+function LogGammaPos(double x, double xl, ref DD out) {
+    if (x >= 10.0) {
+        LogGammaBig(x, xl, ref out)
+        return
+    }
+    double yl = 0.0
+    var prod = DD { hi = 0.0, lo = 0.0 }
+    double y = GammaShift(x, xl, ref yl, ref prod)
+    LogGammaBig(y, yl, ref out)
+    var lp = DD { hi = 0.0, lo = 0.0 }
+    LogOfDD(prod.hi, prod.lo, ref lp)
+    SubDD(out.hi, out.lo, lp.hi, lp.lo, ref out)
+}
+
+// Gamma(x + xl) = 2^m (out.hi + out.lo) for 2^-54 <= x <= 200: e^(ln Gamma) kept as 2^m (hi + lo), divided by the
+// product of GammaShift below 10.
+function GammaPos(double x, double xl, ref DD out) -> long {
+    var g = DD { hi = 0.0, lo = 0.0 }
+    if (x >= 10.0) {
+        LogGammaBig(x, xl, ref g)
+        return ExpSplit(g.hi, g.lo, ref out)
+    }
+    double yl = 0.0
+    var prod = DD { hi = 0.0, lo = 0.0 }
+    double y = GammaShift(x, xl, ref yl, ref prod)
+    LogGammaBig(y, yl, ref g)
+    var e = DD { hi = 0.0, lo = 0.0 }
+    long m = ExpSplit(g.hi, g.lo, ref e)
+    double q = e.hi / prod.hi
+    double pq = q * prod.hi
+    QuickSum(q, ((((e.hi - pq) - TwoProdLo(q, prod.hi, pq)) + e.lo) - q * prod.lo) / prod.hi, ref out)
+    return m
+}
+
+// sin(pi x) as hi + lo for |x| < 2^52, x not a whole number: x = k + r with |r| <= 1/2 exact; for |r| <= 1/4,
+// r (pi - c1 z + c2 z^2 - z^3 P(z)) with z = r^2, and above cos(pi u) with u = 1/2 - |r| (exact) as 1 - d1 z + d2 z^2 -
+// z^3 Q(z), z = u^2: the Taylor series of sin and cos at pi r. z, the first three terms and their coefficients are hi +
+// lo, only the rest (below 5e-5 of the value) plain doubles, so the result is good to about 1e-20 relative (design note
+// 183; the fitted polynomials before were good to about 1e-17, which LogGamma below 0 lost next to its zeros); times
+// (-1)^k.
+function SinPi(double x, ref DD out) {
+    double k = Round(x)
+    double r = x - k
+    double ar = AbsNumber(r)
+    double h = 0.0
+    double l = 0.0
+    double v = if (ar <= 0.25) r else 0.5 - ar
+    double z = v * v
+    double zl = TwoProdLo(v, v, z)
+    double z2 = z * z
+    double z2l = TwoProdLo(z, z, z2) + 2.0 * z * zl
+    if (ar <= 0.25) {
+        double t1 = SINPI_C1_HI * z
+        double t1l = TwoProdLo(SINPI_C1_HI, z, t1) + (SINPI_C1_HI * zl + SINPI_C1_LO * z)
+        double t2 = SINPI_C2_HI * z2
+        double t2l = TwoProdLo(SINPI_C2_HI, z2, t2) + (SINPI_C2_HI * z2l + SINPI_C2_LO * z2)
+        double tail = z * z2 * Horner(SINPI_P, 0, 7, z)
+        double bh = PI_HI - t1
+        double bl = QuickSumLo(PI_HI, -t1, bh)
+        double ch = bh + t2
+        double low = ((bl + QuickSumLo(bh, t2, ch)) + ((PI_LO - t1l) + t2l)) - tail
+        h = r * ch
+        l = TwoProdLo(r, ch, h) + r * low
+    } else {
+        double p1 = z * PI2O2_HI
+        double p1l = TwoProdLo(z, PI2O2_HI, p1) + (z * PI2O2_LO + zl * PI2O2_HI)
+        double p2 = COSPI_D2_HI * z2
+        double p2l = TwoProdLo(COSPI_D2_HI, z2, p2) + (COSPI_D2_HI * z2l + COSPI_D2_LO * z2)
+        double tail = z * z2 * Horner(COSPI_Q, 0, 7, z)
+        double h1 = 1.0 - p1
+        h = h1 + p2
+        l = ((QuickSumLo(1.0, -p1, h1) + QuickSumLo(h1, p2, h)) + (p2l - p1l)) - tail
+        if (r < 0.0) {
+            h = -h
+            l = -l
+        }
+    }
+    double half = k * 0.5
+    if (half != Trunc(half)) {
+        h = -h
+        l = -l
+    }
+    QuickSum(h, l, ref out)
+}
+
+// ln |Gamma(x)| (C's lgamma): for x > 0 from LogGammaPos, with ln Gamma(1 + e) = e (-gamma + e G1(e)) and ln Gamma(2 +
+// e) = e ((1 - gamma) + e G2(e)) for |e| <= 1/8 (where the value goes through 0); for x < 0 ln pi - ln |sin pi x| -
+// ln Gamma(1 - x), every part as hi + lo, and next to the four zeros below 0 (-2.457, -2.748, -3.144, -3.955) the same
+// form as at 1 and 2, e (C + e G(e)) with the zero and C = digamma(zero) as hi + lo (design note 183). +inf at 0, at the negative whole numbers and at the infinities.
+public function LogGamma<T: Floating>(T x) -> T {
+    when T == float {
+        return LogGamma(x as double) as float
+    } else {
+        if (x != x) {
+            return x
+        }
+        double ax = AbsNumber(x)
+        if (ax == INF || x == 0.0) {
+            return INF
+        }
+        if (ax < TWO_M54) {
+            return -Log(ax)  // ln |Gamma x| = -ln |x| - gamma x + ..., the rest below half an ulp
+        }
+        if (x > 0.0) {
+            double e1 = x - 1.0
+            if (AbsNumber(e1) <= 0.125) {
+                double t = e1 * (LGAMMA_C1_LO + e1 * Horner(LGAMMA_G1, 0, 15, e1))
+                double rh = e1 * LGAMMA_C1_HI
+                return rh + (TwoProdLo(e1, LGAMMA_C1_HI, rh) + t)
+            }
+            double e2 = x - 2.0
+            if (AbsNumber(e2) <= 0.125) {
+                double t = e2 * (LGAMMA_C2_LO + e2 * Horner(LGAMMA_G2, 0, 12, e2))
+                double rh = e2 * LGAMMA_C2_HI
+                return rh + (TwoProdLo(e2, LGAMMA_C2_HI, rh) + t)
+            }
+            if (x > TWO_P500) {
+                return x * (Log(x) - 1.0)  // the rest is below half an ulp; past 2.5e305 it is +inf
+            }
+            var g = DD { hi = 0.0, lo = 0.0 }
+            LogGammaPos(x, 0.0, ref g)
+            return g.hi + g.lo
+        }
+        if (ax >= 4503599627370496.0 || x == Trunc(x)) {
+            return INF  // a pole (every double from 2^52 on is a whole number)
+        }
+        if (x < -2.25 && x > -4.0) {  // next to a zero z (|Gamma z| = 1): e (C + e G(e)), e = x - z as hi + lo
+            for i in 0..4 {
+                double eh = x - LGAMMA_Z_HI[i]  // exact (Sterbenz)
+                if (AbsNumber(eh) <= LGAMMA_ZW[i]) {
+                    double es = eh - LGAMMA_Z_LO[i]
+                    double esl = TwoSumLo(eh, -LGAMMA_Z_LO[i], es)
+                    double ch = LGAMMA_ZC_HI[i]
+                    double ph = es * ch
+                    return ph + (TwoProdLo(es, ch, ph) + ((es * LGAMMA_ZC_LO[i] + esl * ch) +
+                        es * es * Horner(LGAMMA_ZG, i * 18, 18, es)))
+                }
+            }
+        }
+        var s = DD { hi = 0.0, lo = 0.0 }
+        SinPi(x, ref s)
+        var ls = DD { hi = 0.0, lo = 0.0 }
+        if (s.hi < 0.0) {
+            LogOfDD(-s.hi, -s.lo, ref ls)
+        } else {
+            LogOfDD(s.hi, s.lo, ref ls)
+        }
+        double yh = 1.0 - x
+        var g = DD { hi = 0.0, lo = 0.0 }
+        LogGammaPos(yh, TwoSumLo(1.0, -x, yh), ref g)
+        SubDD(LN_PI_HI, LN_PI_LO, ls.hi, ls.lo, ref ls)
+        SubDD(ls.hi, ls.lo, g.hi, g.lo, ref ls)
+        return ls.hi + ls.lo
+    }
+}
+
+// Gamma(x) (C's tgamma): e^(ln Gamma) for x >= 10; Gamma(y) / (x (x + 1) ... (x + n - 1)) below (GammaPos); for x < 0
+// pi / (sin(pi x) Gamma(1 - x)) with every part as hi + lo, scaled back at the end. +-inf at +-0, NaN at the negative
+// whole numbers and at -inf, +inf above 171.62, +-0 below -190.
+public function Gamma<T: Floating>(T x) -> T {
+    when T == float {
+        // float, 0 < x < 36 (above, inf: Gamma(35.04) is past a float): plain double. y = x + n >= 10 and the product
+        // x (x + 1) ... (x + n - 1), then ln Gamma(y) by Stirling's series with the same coefficients as LogGammaBig,
+        // e^ that over the product. Each step is a few ulps of a double, and Gamma has no zeros here, so the result is
+        // far inside half an ulp of a float. Zero, below zero, NaN and inf go to the double function.
+        double v = x as double
+        if (!(v > 0.0 && v < 36.0)) {
+            return Gamma(v) as float
+        }
+        double y = v
+        double prod = 1.0
+        while (y < 10.0) {
+            prod = prod * y
+            y = y + 1.0
+        }
+        double inv = 1.0 / y
+        double z = inv * inv
+        double lg = ((y - 0.5) * Log(y) - y) + (LN_SQRT2PI_HI + inv * (STIRLING0_HI + z * Horner(STIRLING, 0, 7, z)))
+        return (Exp(lg) / prod) as float
+    } else {
+        if (x != x) {
+            return x
+        }
+        double ax = AbsNumber(x)
+        if (ax < TWO_M54) {
+            return 1.0 / x  // 1/x - gamma + ...: gamma is below half an ulp of 1/x; +-inf at +-0
+        }
+        if (x > 0.0) {
+            if (x > 171.7) {
+                return INF
+            }
+            if (x >= 10.0) {
+                var g = DD { hi = 0.0, lo = 0.0 }
+                LogGammaBig(x, 0.0, ref g)
+                return ExpCore(g.hi, g.lo)
+            }
+            var e = DD { hi = 0.0, lo = 0.0 }
+            double sc = Pow2(GammaPos(x, 0.0, ref e))  // below 20: 2^m with m < 60
+            return (e.hi + e.lo) * sc
+        }
+        if (x == -INF || x == Trunc(x)) {
+            return NAN  // a pole, or -inf (also every double below -2^52)
+        }
+        var s = DD { hi = 0.0, lo = 0.0 }
+        SinPi(x, ref s)
+        if (x < -190.0) {
+            return CopySign(0.0, s.hi)  // below the smallest subnormal
+        }
+        double yh = 1.0 - x
+        var g = DD { hi = 0.0, lo = 0.0 }
+        long m = GammaPos(yh, TwoSumLo(1.0, -x, yh), ref g)
+        double dh = s.hi * g.hi
+        double dl = TwoProdLo(s.hi, g.hi, dh) + (s.hi * g.lo + s.lo * g.hi)
+        var q = DD { hi = 0.0, lo = 0.0 }
+        DivDD(PI_HI, PI_LO, dh, dl, ref q)
+        if (m <= 1000) {
+            return (q.hi + q.lo) * Pow2(-m)
+        }
+        return Ldexp(q.hi + q.lo, -m)  // a subnormal answer: rounded again on the subnormal grid
+    }
+}
+
+// ---- BEGIN GENERATED by okayscript/native/tests/math/fit_special.py (do not edit by hand)
+const double[11] ERF_Q = [
+    0.12837916709551256, -0.3761263890318336, 0.11283791670933264, -0.02686617064038413, 0.005223977572514907,
+    -0.000854832357563797, 0.00012055192652208321, -1.4921969577624702e-05, 1.6399720736388881e-06,
+    -1.5701227105190677e-07, 1.0687686191469846e-08
+]
+const double[96] ERFC_X = [
+    4.590538272863198e-17, 0.5079635537913527, -0.4488641446408588, 0.3209368268576616, -0.19895000470088658,
+    0.11073091225360915, -0.05651106182752171, 0.02681904304390865, -0.01195554218881297, 0.005044268790045139,
+    -0.0020262536338517293, 0.0007785976972318791, -0.0002872998084649333, 0.00010213883624004225,
+    -3.5317396623202584e-05, 1.1742199548859254e-05, -1.3536611945857678e-17, 0.3331449733461317, -0.2682991544038215,
+    0.17663713327723582, -0.10158735712709033, 0.052762991644136295, -0.025245736954630338, 0.011276229642721526,
+    -0.004746392466819957, 0.0018961477642761824, -0.0007229280442949661, 0.00026421828298363943,
+    -9.290800128458017e-05, 3.152882497239528e-05, -1.0416571959430076e-05, 3.3156332982964373e-06,
+    2.1785839251253888e-17, 0.18929022195880188, -0.13351436075828438, 0.07802825466023158, -0.040241914676210716,
+    0.018893169992009812, -0.008224611707248163, 0.003360362006717512, -0.0012997759257453005, 0.00047904162984919963,
+    -0.0001690789046055204, 5.738141302670213e-05, -1.8783045172376717e-05, 5.949492264466184e-06,
+    -1.8677925353454508e-06, 5.56819608775815e-07, 1.1477913845115832e-17, 0.08534122474736883, -0.04916439826917276,
+    0.023885726910902932, -0.010383396533804374, 0.004155316055092197, -0.001556286079428785, 0.00055138066655737,
+    -0.0001861934686082744, 6.026454835002224e-05, -1.8777264819258515e-05, 5.651655160066418e-06,
+    -1.6466944844240331e-06, 4.6627682083970285e-07, -1.337450591917435e-07, 3.5850250643964356e-08,
+    -3.322283215697426e-17, 0.03926889587056348, -0.018278187438598218, 0.007282067853016599, -0.002627744235314255,
+    0.0008819024794279858, -0.0002794330246416478, 8.439272467648661e-05, -2.4455281040195763e-05,
+    6.83260021322618e-06, -1.8473983315888055e-06, 4.848118074421716e-07, -1.237304134543546e-07,
+    3.079923834171474e-08, -7.726594166734248e-09, 1.834432816753728e-09, 2.2254128889548693e-17,
+    0.018896366582081988, -0.00710685162645525, 0.0023137127870197496, -0.0006889037070185787, 0.00019239120368329151,
+    -5.1105078521759996e-05, 1.3025322719763474e-05, -3.2042934455809187e-06, 7.641022682500208e-07,
+    -1.771951662476767e-07, 4.006118012703125e-08, -8.840980012061362e-09, 1.9109628939933944e-09,
+    -4.226474119052484e-10, 8.770236635687489e-11
+]
+const double[6] ERFC_H0 = [
+    0.6168293171197728, 0.7200994969591566, 0.8149364308966066, 0.8954104026647554, 0.9393204804505864,
+    0.9633779326681289
+]
+const double[6] ERFC_MID = [
+    0.625, 0.875, 1.25, 1.875, 2.625, 3.5
+]
+const double[15] ERFC_W = [
+    -2.23725441904022e-18, -0.49999999999998385, 0.7499999999805639, -1.874999990695462, 6.5624976492784475,
+    -29.530889037058596, 162.38527287466977, -1053.1570566524629, 7786.174619718648, -62310.85062377134,
+    495943.15951242734, -3506928.947098753, 19353168.895223595, -70751730.08672003, 124956731.23593348
+]
+const double INV_SQRTPI_HI = 0.5641895835477563
+const double INV_SQRTPI_LO = 7.66772980658294e-18
+const double LGAMMA_C1_HI = -0.5772156649015329
+const double LGAMMA_C1_LO = 4.942915152430645e-18
+const double[15] LGAMMA_G1 = [
+    0.8224670334241132, -0.40068563438653143, 0.27058080842778454, -0.20738555102864314, 0.16955717699737907,
+    -0.14404989679013636, 0.12550966954485648, -0.11133425939176178, 0.1000994513930872, -0.09095502774481004,
+    0.08335479526128102, -0.07684826542129629, 0.07135335649498774, -0.07022659734497104, 0.0658618038238387
+]
+const double LGAMMA_C2_HI = 0.42278433509846713
+const double LGAMMA_C2_LO = 4.942915152430645e-18
+const double[12] LGAMMA_G2 = [
+    0.3224670334241132, -0.0673523010531981, 0.020580808427784692, -0.0073855510286740525, 0.0028905103306335,
+    -0.0011927539116529044, 0.0005096695542256825, -0.00022315477219722382, 9.945387730802947e-05,
+    -4.492454203844993e-05, 2.071360325213438e-05, -9.535696732434743e-06
+]
+const double SINPI_C1_HI = 5.16771278004997
+const double SINPI_C1_LO = -2.2665622825789447e-16
+const double SINPI_C2_HI = 2.5501640398773455
+const double SINPI_C2_LO = -7.931006345326556e-17
+const double COSPI_D2_HI = 4.0587121264167685
+const double COSPI_D2_LO = -2.6602000824298645e-16
+const double[7] SINPI_P = [
+    0.5992645293207921, -0.08214588661112823, 0.0073704309457143504, -0.00046630280576761255, 2.1915353447830217e-05,
+    -7.952054001475513e-07, 2.2948428997269873e-08
+]
+const double[7] COSPI_Q = [
+    1.3352627688545895, -0.2353306303588932, 0.02580689139001406, -0.0019295743094039231, 0.0001046381049248457,
+    -4.303069587032947e-06, 1.3878952462213771e-07
+]
+const double PI2O2_HI = 4.934802200544679
+const double PI2O2_LO = 3.1326477543698557e-16
+const double[4] LGAMMA_Z_HI = [
+    -2.4570247382208006, -2.7476826467274127, -3.14358088834998, -3.955294284858598
+]
+const double[4] LGAMMA_Z_LO = [
+    -3.7075610815513266e-17, 9.055340329338315e-17, -2.1818179852331714e-16, -1.999428391746348e-17
+]
+const double[4] LGAMMA_ZC_HI = [
+    1.5156034480216574, -1.9143501856115988, 7.781884658131351, -20.725060845803707
+]
+const double[4] LGAMMA_ZC_LO = [
+    -4.0695290379659363e-17, -6.288473508186805e-17, -1.2366266971852707e-16, 1.4319348367658305e-15
+]
+const double[4] LGAMMA_ZW = [
+    0.015625, 0.015625, 0.015625, 0.00390625
+]
+const double[72] LGAMMA_ZG = [
+    4.8583209516339965, 1.41129114307798, 8.721782583815346, 5.800414566599873, 24.824942121894072,
+    24.038823062292956, 82.22915682704253, 100.6481235455116, 296.4364135076137, 425.1798456843831, 1130.457858171657,
+    1811.2054187903611, 4487.21849388176, 7776.158182328362, 18347.005927247923, 33630.13318800488, 77080.66025334933,
+    147138.84108903547, 9.575189475709667, -20.095134916842603, 62.627282713513715, -194.76615530344623,
+    646.9059997129283, -2193.112776480624, 7610.397986658325, -26804.578420618098, 95617.45164341974,
+    -344497.5934350973, 1251567.4456967292, -4578716.591454804, 16850490.023651335, -62330706.548429266,
+    231570088.88505605, -863785411.3518428, 3284231370.6338453, -12332219776.759602, 25.831338372387957,
+    112.268986297176, 588.8907422380014, 3277.1937854953417, 19023.061984356365, 113559.6642371352, 692049.6022895037,
+    4284377.443644182, 26855525.061278403, 170037345.85957593, 1085573154.2028716, 6979114949.73365,
+    45136050388.90539, 293402484300.89984, 1913844597741.009, 12545152262880.271, 86677746199593.45,
+    572058547662016.2, 251.7146825868894, -3730.6047156806126, 62588.08191876606, -1119991.501665522,
+    20877114.72650333, -400276998.18746364, 7834398183.738102, -155772242416.56757, 3135952925366.2266,
+    -63769616183820.85, 1307561699859950.5, -2.69983384991486e+16, 5.607773951977777e+17, -1.1707502345193017e+19,
+    2.454122062679315e+20, -5.166567059433671e+21, 1.1263115534833199e+23, -2.3871824315566982e+24
+]
+const double LN_SQRT2PI_HI = 0.9189385332046728
+const double LN_SQRT2PI_LO = -3.8782941580672414e-17
+const double LN_PI_HI = 1.1447298858494002
+const double LN_PI_LO = 1.0265951162707826e-17
+const double STIRLING0_HI = 0.08333333333333333
+const double STIRLING0_LO = 4.625929269271485e-18
+const double[7] STIRLING = [
+    -0.002777777777777778, 0.0007936507936507937, -0.0005952380952380953, 0.0008417508417508417,
+    -0.0019175269175269176, 0.00641025641025641, -0.029550653594771242
+]
+// ---- END GENERATED (special functions)

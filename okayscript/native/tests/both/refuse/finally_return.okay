@@ -1,0 +1,11 @@
+// A `finally` block may not leave itself (S-103): it runs while its block is being left (OS2184, as a `defer`).
+function F(long n) -> long {
+    try {
+        print(n)
+    } finally {
+        return 1
+    }
+    return n
+}
+
+print(F(2))

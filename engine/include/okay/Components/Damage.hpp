@@ -3,6 +3,7 @@
 // Every health holder (Health Stat, Survival Stats, RPG Stats, NPC Controller) takes a DamageEvent and
 // tells the same listeners, so melee, shots, traps, quests, scripts and survival all go through one path.
 // Written from the engine's own needs; no outside code.
+#include "okay/Combat/CombatLogic.hpp"
 #include "okay/Math/Vec3.hpp"
 #include <cctype>
 #include <cmath>
@@ -63,10 +64,7 @@ struct DamageEvent {
 
 /// A damage amount that makes sense: NaN and zero or negative amounts give 0 (no damage);
 /// an infinite amount is a huge but finite one (it kills, and does no further harm).
-inline float SaneDamage(float a) {
-    if (std::isnan(a) || !(a > 0.0f)) return 0.0f;
-    return std::isinf(a) ? 3.0e38f : a;
-}
+inline float SaneDamage(float a) { return combatlogic::SaneDamage(a); }
 /// The same for healing.
 inline float SaneHeal(float a) { return SaneDamage(a); }
 

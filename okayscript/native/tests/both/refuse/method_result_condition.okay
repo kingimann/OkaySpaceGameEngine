@@ -1,0 +1,7 @@
+// A method's declared result as a condition (design note 190): natively "expected bool, found long".
+struct P {
+    public long n
+    public function Len() -> long { return n }
+}
+var p = P { n = 2 }
+if (p.Len()) { print("yes") }

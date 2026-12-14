@@ -1,0 +1,25 @@
+// Several mistakes in one run (design note 117): each independent one is reported once, and nothing that only follows
+// from an earlier one. `total` failed to declare, so the lines that use it say nothing; `Twice` has its own mistake;
+// the lambda's mistake ends the statement it is in.
+module multi_statements
+
+function Sum(int a, int b) -> int {
+    var total = a + missing
+    total = total + b
+    print(total)
+    return total
+}
+
+function Twice(int x) -> int {
+    bool wrong = x
+    return x * 2
+}
+
+function main() {
+    var f = (int v) => {
+        return v + nowhere
+    }
+    print(f(1))
+    print(Sum(1, 2) + Twice(3))
+    string_view s = 5
+}

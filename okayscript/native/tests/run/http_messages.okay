@@ -1,0 +1,299 @@
+module http_messages
+import okay.net
+import okay.http
+import okay.time
+
+// okay.http's messages over loopback (127.0.0.1) only, in one thread so it runs the same on every target (also in the
+// AArch64 simulator): the kernel keeps what one end writes in its buffers, so one thread can write the bytes of a
+// message on a raw socket and read them with an http.Connection on the other end, and the other way round.
+// Checked, with answers worked out by hand from RFC 9112 and RFC 9110: URLs, fields, reason phrases, requests read
+// (pipelined, Content-Length, chunked with extensions and trailers, empty lines first, bare LF, Expect: 100-continue,
+// HTTP/1.0 keep-alive) and refused (each smuggling shape, limits, bad versions, a close in the middle), responses read
+// (1xx skipped, chunked, to the end of the connection, HEAD, 204, line folding joined, both framings), and the bytes
+// WriteRequest and WriteResponse send.
+
+function Pair(ref net.TcpListener server, ref net.TcpStream raw) -> http.Connection throws http.HttpError {
+    try {
+        raw = try net.Connect(try server.LocalAddress())
+        raw.SetTimeout(2000)
+        http.Connection c = http.Over(try server.Accept())
+        c.SetTimeout(2000)
+        return c
+    } catch (net.NetError e) {
+        throw http.HttpError.Net(e)
+    }
+}
+
+// `bytes` written on the raw socket; then its writing side shut (`shut`), or the socket closed (`close`).
+function RawSend(ref net.TcpStream raw, string_view bytes, bool shut, bool close) throws http.HttpError {
+    try {
+        try raw.Write(bytes)
+        if (shut) {
+            try raw.ShutdownWrite()
+        }
+        if (close) {
+            try raw.Close()
+        }
+    } catch (net.NetError e) {
+        throw http.HttpError.Net(e)
+    }
+}
+
+// The bytes `raw` has until the other end closes, with CR shown as "\r" and LF as "\n" so the output is one line.
+function Drain(ref net.TcpStream raw) -> string {
+    string all = string("")
+    while (true) {
+        unsigned long n = raw.Read(ref all, 4096) catch 0
+        if (n == 0) {
+            break
+        }
+    }
+    string o = string("")
+    string_view a = all.AsStr()
+    for (unsigned long i = 0; i < a.length; i++) {
+        if (a[i] == 13) {
+            o.Append("\\r")
+        } else if (a[i] == 10) {
+            o.Append("\\n")
+        } else {
+            o.PushByte(a[i])
+        }
+    }
+    return o
+}
+
+// A listener on 127.0.0.1 with a port the system picks.
+function ListenHere() -> net.TcpListener throws http.HttpError {
+    try {
+        return try net.Listen(net.Loopback4(0))
+    } catch (net.NetError e) {
+        throw http.HttpError.Net(e)
+    }
+}
+
+// A port nothing listens on: listened on and closed again.
+function ClosedPort() -> unsigned short throws http.HttpError {
+    try {
+        net.TcpListener gone = try net.Listen(net.Loopback4(0))
+        net.Address at = try gone.LocalAddress()
+        try gone.Close()
+        return at.port
+    } catch (net.NetError e) {
+        throw http.HttpError.Net(e)
+    }
+}
+
+function ShowUrl(string_view text) {
+    try {
+        http.Url u = try http.ParseUrl(text)
+        print($"url {text}: host {u.host.AsStr()} port {u.port} authority {u.authority.AsStr()} target {u.target.AsStr()}")
+    } catch (http.HttpError e) {
+        print($"url {text}: {http.ErrorText(e).AsStr()}")
+    }
+}
+
+// Each request that `bytes` holds, read on a fresh connection, until the client's end (or an error).
+function Requests(ref net.TcpListener server, string_view label, string_view bytes, unsigned long maxBody = 1000) {
+    try {
+        net.TcpStream raw = net.TcpStream()
+        http.Connection c = try Pair(ref server, ref raw)
+        c.maxBody = maxBody
+        try RawSend(ref raw, bytes, true, false)
+        unsigned long count = 0
+        while (true) {
+            http.Request? next = try c.ReadRequest()
+            if (next is None) {
+                print($"{label}: end after {count}")
+                break
+            }
+            http.Request q = next ?? http.Request()
+            count++
+            string fields = string("")
+            for (unsigned long i = 0; i < q.headers.Count(); i++) {
+                fields.Append($" [{q.headers.Name(i)}={q.headers.Value(i)}]")
+            }
+            print($"{label}: {q.method.AsStr()} {q.Path()} ? {q.Query()} v{q.version} keep {q.KeepAlive()}{fields.AsStr()} body \"{q.body.AsStr()}\"")
+        }
+        c.Close()
+        string sent = Drain(ref raw)
+        if (sent.Length() > 0) {
+            print($"{label}: server sent {sent.AsStr()}")
+        }
+    } catch (http.HttpError e) {
+        print($"{label}: {http.ErrorText(e).AsStr()} -> {http.StatusFor(e)}")
+    }
+}
+
+// The response `bytes` holds, read for `method`.
+function OneResponse(ref net.TcpListener server, string_view label, string_view method, string_view bytes, bool close) {
+    try {
+        net.TcpStream raw = net.TcpStream()
+        http.Connection c = try Pair(ref server, ref raw)
+        // here the accepted end plays the client: `raw` is the server
+        try RawSend(ref raw, bytes, false, close)
+        http.Response r = try c.ReadResponse(method)
+        string fields = string("")
+        for (unsigned long i = 0; i < r.headers.Count(); i++) {
+            fields.Append($" [{r.headers.Name(i)}={r.headers.Value(i)}]")
+        }
+        print($"{label}: {r.status} \"{r.reason.AsStr()}\" v{r.version}{fields.AsStr()} body \"{r.body.AsStr()}\"")
+    } catch (http.HttpError e) {
+        print($"{label}: {http.ErrorText(e).AsStr()}")
+    }
+}
+
+function main() {
+    // ---- URLs
+    ShowUrl("http://example.test/a/b?x=1#frag")
+    ShowUrl("HTTP://127.0.0.1:8080")
+    ShowUrl("http://[::1]:81?q")
+    ShowUrl("http://host:/p")
+    ShowUrl("https://example.test/")
+    ShowUrl("ftp://example.test/")
+    ShowUrl("example.test/")
+    ShowUrl("http://user@example.test/")
+    ShowUrl("http://example.test:65536/")
+    ShowUrl("http://example.test/a b")
+    ShowUrl("http:///path")
+    ShowUrl("http://::1/")
+    ShowUrl("http://[::1/")
+
+    // ---- fields
+    http.Headers h = http.Headers()
+    h.Add("Content-Type", "text/plain")
+    h.Add("Connection", "keep-alive, Upgrade")
+    h.Add("connection", "TE")
+    print($"get any case: {h.Get("content-type") ?? "none"}; missing: {h.Get("Accept") ?? "none"}")
+    print($"all: {h.GetAll("CONNECTION").AsStr()}; tokens: {h.HasToken("Connection", "upgrade")} {h.HasToken("Connection", "te")} {h.HasToken("Connection", "close")}")
+    h.Set("Connection", "close")
+    print($"after Set: {h.Count()} lines, {h.GetAll("Connection").AsStr()}; removed {h.Remove("content-TYPE")}, left {h.Count()}")
+    print($"tokens: {http.IsToken("X-Custom_1")} {http.IsToken("a b")} {http.IsToken("")} {http.ListHas(" a , ,B ", "b")}")
+    print($"reasons: {http.ReasonFor(200)} / {http.ReasonFor(404)} / {http.ReasonFor(413)} / {http.ReasonFor(431)} / [{http.ReasonFor(299)}]")
+
+    // ---- dates (RFC 9110 5.6.7's own example)
+    print(time.FromUnix(784111777).HttpDate().AsStr())
+    print(time.FromUnix(951782400).HttpDate().AsStr())
+
+    try {
+        net.TcpListener server = try ListenHere()
+
+        // ---- requests read
+        Requests(ref server, "two pipelined", "GET /a?b=c HTTP/1.1\r\nHost: x\r\n\r\nPOST /up HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+        Requests(ref server, "chunked", "POST /c HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n4;name=value\r\nWiki\r\n6 \r\npedia \r\nE\r\nin the middle.\r\n0\r\nExpires: never\r\n\r\n")
+        Requests(ref server, "empty lines and LF", "\r\n\nGET / HTTP/1.1\nHost: x\nX-Value:   spaced out \t\n\n")
+        Requests(ref server, "HTTP/1.0", "GET /old HTTP/1.0\r\n\r\nGET /kept HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")
+        Requests(ref server, "expect", "PUT /e HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\nok")
+        Requests(ref server, "same lengths", "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3, 3\r\nContent-Length: 3\r\n\r\nabc")
+        Requests(ref server, "space before colon", "GET / HTTP/1.1\r\nHost : x\r\n\r\n")
+        Requests(ref server, "folding", "GET / HTTP/1.1\r\nHost: x\r\nX-A: one\r\n two\r\n\r\n")
+        Requests(ref server, "both framings", "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+        Requests(ref server, "lengths differ", "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3, 4\r\n\r\nabcd")
+        Requests(ref server, "length not a number", "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: +3\r\n\r\nabc")
+        Requests(ref server, "gzip", "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip, chunked\r\n\r\n")
+        Requests(ref server, "chunked twice", "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked, chunked\r\n\r\n")
+        Requests(ref server, "coding on 1.0", "POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+        Requests(ref server, "no host", "GET / HTTP/1.1\r\n\r\n")
+        Requests(ref server, "two hosts", "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n")
+        Requests(ref server, "HTTP/2.0", "GET / HTTP/2.0\r\nHost: x\r\n\r\n")
+        Requests(ref server, "lower-case version", "GET / http/1.1\r\nHost: x\r\n\r\n")
+        Requests(ref server, "two spaces", "GET  / HTTP/1.1\r\nHost: x\r\n\r\n")
+        Requests(ref server, "bare CR", "GET / HTTP/1.1\r\nHost: x\rY\r\n\r\n")
+        Requests(ref server, "control in value", "GET / HTTP/1.1\r\nHost: x\r\nX-A: a\u{1}b\r\n\r\n")
+        Requests(ref server, "body too large", "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1001\r\n\r\n")
+        Requests(ref server, "chunk too large", "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3e9\r\n")
+        Requests(ref server, "huge chunk size", "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffffff\r\n", 1000000000000)
+        Requests(ref server, "chunk without CRLF", "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabc\r\n0\r\n\r\n")
+        Requests(ref server, "chunk size missing", "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n;x\r\n")
+        Requests(ref server, "closed in the head", "GET / HTTP/1.1\r\nHost: x\r\n")
+        Requests(ref server, "closed in the body", "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc")
+        string longLine = string("GET /")
+        for (unsigned long i = 0; i < 9000; i++) {
+            longLine.Append("a")
+        }
+        longLine.Append(" HTTP/1.1\r\nHost: x\r\n\r\n")
+        Requests(ref server, "line too long", longLine.AsStr())
+        string many = string("GET / HTTP/1.1\r\nHost: x\r\n")
+        for (unsigned long i = 0; i < 100; i++) {
+            many.Append($"X-{i}: v\r\n")
+        }
+        many.Append("\r\n")
+        Requests(ref server, "too many fields", many.AsStr())
+
+        // ---- responses read
+        OneResponse(ref server, "1xx skipped", "GET", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </s>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcEXTRA", false)
+        OneResponse(ref server, "chunked", "GET", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n", false)
+        OneResponse(ref server, "to the end", "GET", "HTTP/1.0 200 Fine\r\nServer: test\r\n\r\nall of this", true)
+        OneResponse(ref server, "HEAD", "HEAD", "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n", false)
+        OneResponse(ref server, "204", "GET", "HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\n", false)
+        OneResponse(ref server, "no reason", "GET", "HTTP/1.1 404\r\nContent-Length: 0\r\n\r\n", false)
+        OneResponse(ref server, "folding joined", "GET", "HTTP/1.1 200 OK\r\nX-A: one\r\n \t two\r\nContent-Length: 0\r\n\r\n", false)
+        OneResponse(ref server, "both framings", "GET", "HTTP/1.1 200 OK\r\nContent-Length: 99\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n", false)
+        OneResponse(ref server, "bad status", "GET", "HTTP/1.1 20x OK\r\n\r\n", false)
+        OneResponse(ref server, "status 600", "GET", "HTTP/1.1 600 Odd\r\n\r\n", false)
+        OneResponse(ref server, "HTTP/3.0", "GET", "HTTP/3.0 200 OK\r\n\r\n", false)
+        OneResponse(ref server, "closed early", "GET", "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc", true)
+
+        // ---- what WriteRequest and WriteResponse send
+        net.TcpStream raw = net.TcpStream()
+        http.Connection c = try Pair(ref server, ref raw)
+        http.Request q = http.NewRequest("POST", "/form?a=1")
+        q.headers.Add("Host", "example.test")
+        q.headers.Add("Transfer-Encoding", "chunked")
+        q.body = string("x=1")
+        try c.WriteRequest(ref q)
+        http.Request g = http.NewRequest("GET", "/")
+        g.headers.Add("Host", "example.test")
+        g.headers.Add("Content-Length", "7")
+        try c.WriteRequest(ref g)
+        http.Response r = http.NewResponse(201, "made")
+        r.headers.Add("Date", "Sun, 06 Nov 1994 08:49:37 GMT")
+        try c.WriteResponse(ref r, "POST")
+        http.Response hr = http.NewResponse(200, "unseen")
+        hr.headers.Add("Date", "Sun, 06 Nov 1994 08:49:37 GMT")
+        try c.WriteResponse(ref hr, "HEAD")
+        http.Response nc = http.NewResponse(204, "")
+        nc.headers.Add("Date", "Sun, 06 Nov 1994 08:49:37 GMT")
+        nc.headers.Add("Content-Length", "4")
+        nc.reason = string("Nothing Here")
+        try c.WriteResponse(ref nc, "GET")
+        http.Response dated = http.NewResponse(200, "")
+        try c.WriteResponse(ref dated, "GET")
+        c.Close()
+        string sent = Drain(ref raw)
+        string_view s = sent.AsStr()
+        long cut = s.FindLast("Date: ")
+        // the last response's Date is the time now: shown only as its length (29 characters, RFC 9110 5.6.7)
+        long end = s[(cut as unsigned long)..s.length].Find("\\r")
+        print(s[0..(cut as unsigned long)])
+        print($"last Date has {end - 6} characters, ends with GMT: {s[((cut + end - 3) as unsigned long)..((cut + end) as unsigned long)]}; then {s[((cut + end) as unsigned long)..s.length]}")
+
+        // refused when writing
+        http.Request badq = http.NewRequest("GET", "/a b")
+        try {
+            try c.WriteRequest(ref badq)
+        } catch (http.HttpError e) {
+            print($"write a bad target: {http.ErrorText(e).AsStr()}")
+        }
+        http.Response badr = http.NewResponse(200, "")
+        badr.headers.Add("X-A", "line\r\nInjected: yes")
+        try {
+            try c.WriteResponse(ref badr, "GET")
+        } catch (http.HttpError e) {
+            print($"write a CRLF in a value: {http.ErrorText(e).AsStr()}")
+        }
+        try {
+            http.Response x = try http.Get("https://127.0.0.1/", 100)
+        } catch (http.HttpError e) {
+            print($"Get https: {http.ErrorText(e).AsStr()}")
+        }
+        // a refused connection: a port that was listened on and closed again
+        unsigned short goneAt = try ClosedPort()
+        try {
+            http.Response x = try http.Get($"http://127.0.0.1:{goneAt}/", 2000)
+        } catch (http.HttpError e) {
+            print($"Get a closed port: {http.ErrorText(e).AsStr()} -> {http.StatusFor(e)}")
+        }
+    } catch (http.HttpError e) {
+        print($"unexpected: {http.ErrorText(e).AsStr()}")
+    }
+}

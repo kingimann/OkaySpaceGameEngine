@@ -59,6 +59,11 @@ struct Rela {
 struct Obj {
     std::uint16_t machine = 0;
     std::vector<unsigned char> text, ro, data;
+    // Thread-local data (.tdata, SHF_TLS): the first values of every thread's copy (gABI "Thread-Local Storage").
+    std::vector<unsigned char> tdata;
+    std::uint64_t tdataAlign = 1;
+    std::uint64_t tdataVa = 0;  // where the main thread's copy is (see linkObjects)
+    int tdataId = -1;
     std::vector<Sym> syms;
     std::vector<Rela> relas;
     std::uint64_t textVa = 0;
@@ -171,16 +176,38 @@ bool parseObj(const std::vector<unsigned char>& b, Obj& o, std::string& error) {
             o.relas.push_back(rel);
         }
     };
+    int itd = find(".tdata");
+    for (int i = 0; i < shnum; ++i) {
+        // SHF_TLS (0x400) on any other section (.tbss, or a .tdata.name of its own) is not linked here: refused, so
+        // nothing thread-local is dropped without a word.
+        if (i != itd && (field(i, 8, 8) & 0x400u) != 0) {
+            error = "thread-local section " + secs[static_cast<std::size_t>(i)].name + " is not supported (only .tdata)";
+            return false;
+        }
+    }
+    if (itd >= 0) {
+        o.tdata = secs[static_cast<std::size_t>(itd)].data;
+        o.tdataId = itd;
+        o.tdataAlign = field(itd, 48, 8);
+        if (o.tdataAlign == 0) o.tdataAlign = 1;
+        if (o.tdataAlign & (o.tdataAlign - 1)) {
+            error = ".tdata alignment is not a power of two";
+            return false;
+        }
+    }
     int irt = find(".rela.text");
     int irr = find(".rela.rodata");
     int ird = find(".rela.data");
+    int irtd = find(".rela.tdata");
     loadRela(irt, itext);
     loadRela(irr, iro);
     loadRela(ird, idata);
+    loadRela(irtd, itd);
     return true;
 }
 
 std::uint64_t align16(std::uint64_t n) { return (n + 15) & ~std::uint64_t{15}; }
+std::uint64_t alignUp(std::uint64_t n, std::uint64_t a) { return (n + a - 1) & ~(a - 1); }
 
 void poke(std::vector<unsigned char>& b, std::size_t at, std::uint64_t v, int n) {
     for (int i = 0; i < n; ++i) b[at + static_cast<std::size_t>(i)] = static_cast<unsigned char>((v >> (8 * i)) & 0xffu);
@@ -222,6 +249,7 @@ std::string applyAarch64(std::vector<unsigned char>& image, std::size_t at, std:
     // A GOT load (ADR_GOT_PAGE 311 on the ADRP, LD64_GOT_LO12_NC 312 on the LDR): this linker makes one program and
     // knows every address, so it keeps no GOT and turns the pair back into ADRP + ADD of the symbol's own address.
     case 311:
+    case 541:    // TLSIE_ADR_GOTTPREL_PAGE21: ADRP of the GOT entry holding the TP offset (S here is that entry)
     case 275: {  // ADR_PREL_PG_HI21: ADRP; the distance in 4 KiB pages, immlo at bit 29 and immhi at bit 5
         std::int64_t pages = static_cast<std::int64_t>(V >> 12) - static_cast<std::int64_t>(P >> 12);
         if (pages < -(1 << 20) || pages >= (1 << 20)) return "adrp target is too far";
@@ -235,6 +263,11 @@ std::string applyAarch64(std::vector<unsigned char>& image, std::size_t at, std:
     case 312:  // LD64_GOT_LO12_NC (see 311 above)
         if ((w & 0xFFC00000u) != 0xF9400000u) return "GOT relocation is not on a 64-bit LDR";
         w = 0x91000000u | (w & 0x3FFu) | static_cast<std::uint32_t>(V & 0xFFFu) << 10;  // add xt, xn, #lo12
+        break;
+    case 542:  // TLSIE_LD64_GOTTPREL_LO12_NC: the LDR of that GOT entry, its low 12 bits scaled by 8 (S is the entry)
+        if ((w & 0xFFC00000u) != 0xF9400000u) return "initial-exec TLS relocation is not on a 64-bit LDR";
+        if (V & 7u) return "TLS GOT entry is not 8-byte aligned";
+        w |= static_cast<std::uint32_t>((V & 0xFF8u) >> 3) << 10;
         break;
     case 278:    // LDST8_ABS_LO12_NC
     case 284:    // LDST16
@@ -258,8 +291,12 @@ std::string applyAarch64(std::vector<unsigned char>& image, std::size_t at, std:
 // then argv, a null, envp). The words are A64 encodings written out here (Arm Architecture Reference Manual:
 // ORR (shifted register) for MOV, LDR (immediate), ADD (immediate and shifted register), BL, MOVZ, SVC), so the
 // linker needs none of the code generator's other files. `calls` gets the offset of each BL and its target's name.
+//
+// With `setTp` (the program has thread-local data) it first points TPIDR_EL0, the thread pointer, at the main thread's
+// block, which the linker lays out in the image (see linkObjects): ADRP + ADD of its address (the caller patches them,
+// they are the first two words) and MSR TPIDR_EL0 (op0 3, op1 3, CRn 13, CRm 0, op2 2).
 std::vector<unsigned char> aarch64Start(const std::vector<std::string>& inits, const std::vector<std::string>& finis,
-                                        std::vector<std::pair<std::size_t, std::string>>& calls) {
+                                        std::vector<std::pair<std::size_t, std::string>>& calls, bool setTp) {
     std::vector<unsigned char> code;
     auto emit = [&](std::uint32_t w) {
         for (int i = 0; i < 4; ++i) code.push_back(static_cast<unsigned char>((w >> (8 * i)) & 0xffu));
@@ -270,6 +307,11 @@ std::vector<unsigned char> aarch64Start(const std::vector<std::string>& inits, c
         calls.emplace_back(code.size(), name);
         emit(0x94000000u);
     };
+    if (setTp) {
+        emit(0x90000000u);  // adrp x0, block
+        addImm(0, 0, 0);    // add x0, x0, :lo12:block
+        emit(0xD51BD040u);  // msr tpidr_el0, x0
+    }
     // x19 = argc, x20 = argv, x21 = envp (all callee-saved, so the constructors called first keep them); x29 = 0
     // ends the frame chain.
     mov(29, 31);
@@ -329,9 +371,27 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
             if (s.name.compare(0, 12, "__okay_init_") == 0) inits.push_back(s.name);
             if (s.name.compare(0, 12, "__okay_fini_") == 0) finis.insert(finis.begin(), s.name);
         }
+    // Thread-local data (each object's .tdata). AArch64 uses TLS variant 1 ("ELF for the Arm 64-bit Architecture"
+    // and the TLS model it names, Drepper's "ELF Handling For Thread-Local Storage"): the thread pointer TPIDR_EL0
+    // points at a 16-byte thread control block, and the thread's TLS block follows it at the TCB size rounded up to
+    // the block's alignment; a variable's TP offset is that plus its offset in the block. No loader runs before this
+    // program, so the linker lays out the main thread's block in the image itself, already holding the first values
+    // (.tdata, with its relocations applied in place), and the start code points TPIDR_EL0 at it. The C library
+    // linked with okay-ld starts no threads, so no copy of the block is made at run time.
+    bool anyTls = false;
+    std::uint64_t tlsAlign = 16;
+    for (const Obj& o : objs)
+        if (o.tdataId >= 0) {
+            anyTls = true;
+            if (o.tdataAlign > tlsAlign) tlsAlign = o.tdataAlign;
+        }
+    if (anyTls && !arm) {
+        error = "thread-local data (.tdata) is linked only into AArch64 programs";
+        return {};
+    }
     std::vector<std::pair<std::size_t, std::string>> armCalls;
     std::vector<unsigned char> armStart;
-    if (arm) armStart = aarch64Start(inits, finis, armCalls);
+    if (arm) armStart = aarch64Start(inits, finis, armCalls, anyTls && needStart);
     const int kStart = arm ? static_cast<int>(armStart.size()) : 21 + 22 + 5 * static_cast<int>(inits.size() + finis.size());
     if (needStart) {
         startVa = va;
@@ -349,11 +409,25 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
             va = align16(va + o.data.size());
         }
     }
+    // The main thread's block: the TCB (16 bytes, zero), then each object's .tdata at its own alignment.
+    std::uint64_t tpVa = 0;
+    if (anyTls) {
+        tpVa = alignUp(va, tlsAlign);
+        std::uint64_t off = alignUp(16, tlsAlign);
+        for (Obj& o : objs) {
+            if (o.tdataId < 0) continue;
+            off = alignUp(off, o.tdataAlign);
+            o.tdataVa = tpVa + off;
+            off += o.tdata.size();
+        }
+        va = align16(tpVa + off);
+    }
     // A global (STB_GLOBAL) symbol may be defined once. A weak one (STB_WEAK, an inline function
     // or a vtable) may be defined in many objects: the first is kept, and a global definition
     // wins over a weak one (ELF gABI, "Symbol Table").
     std::map<std::string, std::uint64_t> global;
     std::set<std::string> weakOnly;
+    std::set<std::string> tlsGlobal;  // global names defined in a .tdata
     for (const Obj& o : objs) {
         for (const Sym& s : o.syms) {
             if ((s.bind != 1 && s.bind != 2) || s.shndx == 0 || s.name.empty()) continue;
@@ -361,7 +435,9 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
             if (s.shndx == o.textId) base = o.textVa;
             else if (s.shndx == o.roId) base = o.roVa;
             else if (s.shndx == o.dataId) base = o.dataVa;
+            else if (s.shndx == o.tdataId) base = o.tdataVa;
             else continue;
+            if (s.shndx == o.tdataId) tlsGlobal.insert(s.name);
             if (s.bind == 2) {
                 if (global.count(s.name)) continue;
                 weakOnly.insert(s.name);
@@ -387,7 +463,13 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
         if (shndx == o.textId) return o.textVa;
         if (shndx == o.roId) return o.roVa;
         if (shndx == o.dataId) return o.dataVa;
+        if (shndx == o.tdataId) return o.tdataVa;
         return 0;
+    };
+    auto isTls = [&](const Obj& o, std::uint32_t si) {
+        const Sym& s = o.syms[si];
+        if (s.shndx != 0) return o.tdataId >= 0 && s.shndx == o.tdataId;
+        return tlsGlobal.count(s.name) != 0;
     };
     auto resolve = [&](const Obj& o, std::uint32_t si, std::uint64_t& out) -> bool {
         if (si >= o.syms.size()) return false;
@@ -418,23 +500,59 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
                 if (s.shndx != 0 && !s.name.empty() && secVa(o, s.shndx) != 0)
                     map << std::hex << secVa(o, s.shndx) + s.value << ' ' << s.name << '\n';
     }
+    // Initial-exec TLS (R_AARCH64_TLSIE_*, 541 and 542): the code loads the variable's TP offset from a GOT entry,
+    // G(GTPREL(S+A)) in AAELF64's relocation table. One 8-byte entry per symbol and addend, after everything else;
+    // the linker knows every TP offset, so it writes them in (no dynamic relocation).
+    std::map<std::string, std::size_t> tlsGot;
+    auto tlsKey = [&](std::size_t oi, const Rela& r) {
+        const Sym& s = objs[oi].syms[r.sym];
+        bool byName = !s.name.empty() && (s.shndx == 0 || ((s.bind == 1 || s.bind == 2) && global.count(s.name)));
+        return (byName ? "g" + s.name : "l" + std::to_string(oi) + ":" + std::to_string(r.sym)) + "+" +
+               std::to_string(r.addend);
+    };
+    if (arm)
+        for (std::size_t oi = 0; oi < objs.size(); ++oi)
+            for (const Rela& r : objs[oi].relas)
+                if ((r.type == 541 || r.type == 542) && r.sym < objs[oi].syms.size())
+                    tlsGot.emplace(tlsKey(oi, r), tlsGot.size());
+    std::uint64_t gotVa = 0;
+    if (!tlsGot.empty()) {
+        gotVa = va;
+        va = align16(va + 8 * tlsGot.size());
+    }
     std::vector<unsigned char> image(static_cast<std::size_t>(va - (kBase + kLoad)), 0);
     auto place = [&](std::uint64_t at, const std::vector<unsigned char>& bytes) {
         if (bytes.empty()) return;
         std::size_t off = static_cast<std::size_t>(at - (kBase + kLoad));
         for (std::size_t i = 0; i < bytes.size(); ++i) image[off + i] = bytes[i];
     };
-    for (Obj& o : objs) {
+    for (std::size_t oi = 0; oi < objs.size(); ++oi) {
+        Obj& o = objs[oi];
         place(o.textVa, o.text);
         place(o.roVa, o.ro);
         place(o.dataVa, o.data);
+        place(o.tdataVa, o.tdata);
         for (const Rela& r : o.relas) {
             std::uint64_t S = 0;
             if (!resolve(o, r.sym, S)) return {};
             std::uint64_t P = secVa(o, r.sec) + r.offset;
             std::size_t at = static_cast<std::size_t>(P - (kBase + kLoad));
             if (arm) {
-                std::string why = applyAarch64(image, at, r.type, P, S, r.addend);
+                const bool tlsRel = r.type == 541 || r.type == 542;
+                if (tlsRel != isTls(o, r.sym)) {
+                    error = tlsRel ? "TLS relocation against " + o.syms[r.sym].name + ", which is not thread-local"
+                                   : "thread-local " + o.syms[r.sym].name + " used by a relocation that is not for TLS";
+                    return {};
+                }
+                std::int64_t A = r.addend;
+                if (tlsRel) {
+                    // The GOT entry gets the TP offset of S + A; the instruction reaches the entry.
+                    std::uint64_t entry = gotVa + 8 * tlsGot.at(tlsKey(oi, r));
+                    wr(image, static_cast<std::size_t>(entry - (kBase + kLoad)), S + static_cast<std::uint64_t>(A) - tpVa, 8);
+                    S = entry;
+                    A = 0;
+                }
+                std::string why = applyAarch64(image, at, r.type, P, S, A);
                 if (!why.empty()) {
                     error = why;
                     return {};
@@ -462,6 +580,14 @@ std::vector<unsigned char> linkObjects(const std::vector<std::vector<unsigned ch
     if (needStart && arm) {
         std::size_t at = static_cast<std::size_t>(startVa - (kBase + kLoad));
         for (std::size_t i = 0; i < armStart.size(); ++i) image[at + i] = armStart[i];
+        if (anyTls) {  // the first two words: adrp + add of the main thread's block (aarch64Start)
+            std::string why = applyAarch64(image, at, 275, startVa, tpVa, 0);
+            if (why.empty()) why = applyAarch64(image, at + 4, 277, startVa + 4, tpVa, 0);
+            if (!why.empty()) {
+                error = why;
+                return {};
+            }
+        }
         for (const auto& c : armCalls) {
             std::string why = applyAarch64(image, at + c.first, 283, startVa + c.first, global[c.second], 0);
             if (!why.empty()) {

@@ -1,0 +1,145 @@
+module engine.core.command_line_c
+import engine.core.command_line as cl
+
+// The C interface of command_line.okay (design note 87), in its own file (OS2040).
+//   uint64_t okay_cmdline_run(const uint8_t* spec, uint64_t ns, const uint8_t* args, uint64_t na, uint8_t* out,
+//                             uint64_t room)
+// `spec` is records split by 0x1E, fields by 0x1F: "F" name help, "V" name valueName help default, "O" name valueName
+// help, "S" letter (Short for the last option), "U" (AllowUnknown), "Q" name (one more name to ask about). `args` is the
+// arguments, each ended by 0x1E. The answer is the dump of Parse, every getter for every name and Usage
+// (tests/okayscript_compare/interop/command_line_compare.cpp writes the same from the C++).
+//   bool okay_cmdline_int_strict(const uint8_t* p, uint64_t n, int64_t* v)     (ParseIntStrict)
+//   bool okay_cmdline_float_strict(const uint8_t* p, uint64_t n, double* v)    (ParseFloatStrict)
+// Our own code.
+
+function Split(unsigned char[] s, unsigned char sep) -> List<string> {
+    List<string> out = List<string>()
+    if (s.length == 0) { return out }
+    unsigned long a = 0
+    for i in 0..s.length + 1 {
+        if (i == s.length || s[i] == sep) {
+            string piece = string()
+            unsafe {
+                piece.AppendBytes(s[a..i].Data(), i - a)
+            }
+            out.Push(piece)
+            a = i + 1
+        }
+    }
+    return out
+}
+
+function FieldsOf(string rec) -> List<string> {
+    unsafe {
+        return Split(rec.AsStr().Data()[0..rec.Length()], 31)
+    }
+}
+
+function Field(List<string> f, unsigned long k) -> string {
+    if (k < f.Length()) { return f.Get(k).Copy() }
+    return string()
+}
+
+function AddText(ref string out, string_view s) {
+    out.AppendU64(s.length)
+    out.PushByte(58)
+    out.Append(s)
+}
+
+function FloatBits(float v) -> unsigned int {
+    float x = v
+    unsafe {
+        return (&x as ptr<unsigned int>)[0]
+    }
+}
+
+function Run(unsigned char[] spec, unsigned char[] args, unsigned char[] outBuf) -> unsigned long {
+    cl.CommandLine c = cl.CommandLine()
+    List<string> names = List<string>()
+    foreach (rec in Split(spec, 30)) {
+        List<string> f = FieldsOf(rec)
+        string kind = Field(f, 0)
+        if (kind.AsStr() == "F") {
+            c.Flag(Field(f, 1).AsStr(), Field(f, 2).AsStr())
+            names.Push(Field(f, 1))
+        } else if (kind.AsStr() == "V") {
+            c.Value(Field(f, 1).AsStr(), Field(f, 2).AsStr(), Field(f, 3).AsStr(), Field(f, 4).AsStr())
+            names.Push(Field(f, 1))
+        } else if (kind.AsStr() == "O") {
+            c.OptionalValue(Field(f, 1).AsStr(), Field(f, 2).AsStr(), Field(f, 3).AsStr())
+            names.Push(Field(f, 1))
+        } else if (kind.AsStr() == "S") {
+            string l = Field(f, 1)
+            if (l.Length() > 0) { c.Short(l.AsStr()[0]) }
+        } else if (kind.AsStr() == "U") {
+            c.AllowUnknown(true)
+        } else if (kind.AsStr() == "Q") {
+            names.Push(Field(f, 1))
+        }
+    }
+    string out = string()
+    List<string> argList = Split(args, 30)
+    if (argList.Length() > 0) { argList.Pop() }  // each argument ends with 0x1E: the piece after the last is empty
+    bool ok = c.Parse(argList)
+    if (ok) { out.Append("P1") } else { out.Append("P0") }
+    AddText(ref out, c.Error())
+    List<string> pos = c.Positionals()
+    out.AppendU64(pos.Length())
+    foreach (p in pos) { AddText(ref out, p.AsStr()) }
+    foreach (n in names) {
+        string_view nm = n.AsStr()
+        out.Append("\n")
+        AddText(ref out, nm)
+        if (c.Has(nm)) { out.Append("h1") } else { out.Append("h0") }
+        AddText(ref out, c.Get(nm, "dflt").AsStr())
+        List<string> all = c.GetAll(nm)
+        out.AppendU64(all.Length())
+        foreach (a in all) { AddText(ref out, a.AsStr()) }
+        out.Append(" i")
+        out.AppendI64(c.GetInt(nm, 7) as long)
+        out.Append(" f")
+        out.AppendHex(FloatBits(c.GetFloat(nm, 0.5)) as unsigned long)
+        if (c.GetBool(nm, false)) { out.Append(" b1") } else { out.Append(" b0") }
+        if (c.GetBool(nm, true)) { out.Append("1") } else { out.Append("0") }
+        int iv = 3
+        if (c.TryGetInt(nm, -5, 100, ref iv)) { out.Append(" t1") } else { out.Append(" t0") }
+        out.AppendI64(iv as long)
+        float fv = 0.25
+        if (c.TryGetFloat(nm, -2.5, 1000000.0, ref fv)) { out.Append(" u1") } else { out.Append(" u0") }
+        out.AppendHex(FloatBits(fv) as unsigned long)
+        AddText(ref out, c.Error())
+    }
+    out.Append("\n")
+    out.Append(c.Usage("prog", "Does things.").AsStr())
+    unsigned long n = out.Length()
+    unsigned long fits = n
+    if (fits > outBuf.length) { fits = outBuf.length }
+    if (fits > 0) {
+        unsafe {
+            CopyBytes(outBuf.Data(), out.AsStr().Data(), fits)
+        }
+    }
+    return n
+}
+
+function IntStrict(unsigned char[] bytes, ref long v) -> bool {
+    string s = string()
+    unsafe {
+        s.AppendBytes(bytes.Data(), bytes.length)
+    }
+    return cl.ParseIntStrict(s.AsStr(), ref v)
+}
+
+function FloatStrict(unsigned char[] bytes, ref double v) -> bool {
+    string s = string()
+    unsafe {
+        s.AppendBytes(bytes.Data(), bytes.length)
+    }
+    return cl.ParseFloatStrict(s.AsStr(), ref v)
+}
+
+export "C" "okay_cmdline_" {
+    run = Run
+    int_strict = IntStrict
+    float_strict = FloatStrict
+}

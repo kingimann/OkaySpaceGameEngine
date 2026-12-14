@@ -1,0 +1,5 @@
+// A call is run for the check (OS2262 when it gives false)
+function Sorted(int a, int b, int c) -> bool {
+    return a <= b && b <= c
+}
+const assert(Sorted(1, 3, 2), "the three levels go up")

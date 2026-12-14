@@ -1,0 +1,11 @@
+module bad
+
+struct Header {
+    public unsigned int magic
+    public unsigned char kind
+}
+
+function main() {
+    const assert(SizeOf<Header>() == 5, "Header is 5 bytes in the file format")
+    print(1)
+}

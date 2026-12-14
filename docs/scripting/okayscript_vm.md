@@ -83,6 +83,20 @@ variables, statics, named and default arguments, events. Added in stage 2, each 
   behind `detail::HasInt<V>`, false for `VsValue`: they compile away there, `123L` is the engine's float, and the
   float fast paths (`NumberArith`) are untouched (the bench did not move). `int x` still holds a float (an Int stays
   an Int in it).
+- **The typed number model (2026-12-08; `Limits::nativeNumbers`, on in the `okayscript` command, off by default and in
+  the engine; LANGUAGE_COMPLETENESS U-1).** The native compiler's numbers for `okayscript script`, so a program prints
+  the same both ways (`native/tests/both/`). An Int carries its type (`Int64::kind`: signed char ... unsigned long,
+  char, or a literal with no type yet) and a `Real` is a double or a float kept rounded to 32 bits. The compiler emits
+  literals with their exact values (`push_int` with a type, `push_real`; no folding in 32-bit floats, no `binary_k`),
+  and declarations keep their exact kinds (KI8 ... KChar; with the model off they are written as the engine's coarse
+  kinds, so engine code and files are byte for byte what they were). The rules, in `detail/TypedNumbers.hpp`: a literal
+  takes the type beside it or the declared type (two literals work exactly first, as the compiler folds them), an
+  untyped variable makes it an `int` / `double`; + - * and negation out of range, MIN / -1, x / 0, x % 0 and a shift
+  past the width are a `PanicError` with the native message (the CLI: "panic: ...", exit code 70; `try` does not catch
+  it); floats are IEEE (x / 0.0 is inf); `print` writes the shortest text that reads back (`Value::FormatReal`, the
+  native layout); `x as T` converts as natively. The thread-local `TypedNumbersOn()` (set by `LimitScope`) tells the
+  lazy compiler and the conversions. Not yet: refusing the mixes the native compiler refuses (the script checker), the
+  library functions (they return engine floats). It needs 128-bit integers in the C++ compiler (GCC, Clang, MinGW).
 - **Destructuring.** `var [a, b] = list`, `var {x, y} = map`, `var {x: px} = map`, `_` skips an item, and without
   `var` the same as assignments (`[a, b] = [b, a]`). One `unpack` per name (an item by index, or a key), read with the
   index rules (a missing one is 0).

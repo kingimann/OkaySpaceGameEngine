@@ -1,0 +1,40 @@
+module struct_of_lambdas_from_object
+
+// A function given a class object may return a struct whose function fields are owning lambdas that keep the object
+// (design note 211): the struct holds the object (a counted reference), not a view of its text, so it is not OS2156.
+// Before, `Router r = Routes(site)` was refused ("a view of a string inside a class object").
+class Site {
+    public long hits
+    public string name
+    public function Routes(this) -> Router {
+        Router r = Router()
+        r.run = own () => this.hits + 1
+        r.routes.Push(own () => this.hits * 10)
+        return r
+    }
+}
+struct Router {
+    public () => long run
+    public List<() => long> routes
+    public constructor() {
+        run = () => 0
+        routes = List<() => long>()
+    }
+}
+
+function Routes(Site s) -> Router {
+    Router r = Router()
+    r.run = own () => s.hits + 2
+    return r
+}
+
+function main() {
+    var site = Site()
+    site.hits = 4
+    Router a = site.Routes()
+    Router b = Routes(site)
+    site.hits = 5
+    print(a.run())
+    print(a.routes[0]())
+    print(b.run())
+}

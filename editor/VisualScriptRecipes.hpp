@@ -4,6 +4,8 @@
 // carries a budget (most nodes, most wires) that tests/test_vs_recipes.cpp enforces, and each one is run in a
 // headless scene by that test. Wording is for a 10 year old: short names, no programming words.
 #include "VisualScriptGlossary.hpp"
+#include "okay/VisualScript/Builder/OkayBuilder.hpp"   // recipes and templates that point at an OkayBuilder rule
+#include "okay/VisualScript/VsEditGraph.hpp"
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -20,7 +22,26 @@ struct VsRecipe {
     int maxWires;
     const char* oldTemplate; // the longer template that does the same job (VisualScriptTemplates.hpp), or ""
     std::string graph;
+    /// OkayBuilder's setup when the recipe is one of its rules (docs/design/okaybuilder.md 11.6, "the overlap removed"): `graph` is
+    /// then what the rule makes in an empty graph, with its records, never a copy kept here; putting it on a graph builds the rule
+    /// there (VsPlaceRecipe), so its answers can be changed later. "" for a recipe no rule covers yet.
+    const char* setup = "";
 };
+
+/// The graph OkayBuilder makes from `setup` in an empty graph (with its `#ob` records): what a recipe or template that points at its
+/// rule gives. "" when the setup does not build (vs_recipes and vs_templates check that every one does).
+inline std::string VsRuleGraph(const char* setup) {
+    okay::vs::VsEditGraph g;
+    return okay::vs::builder::BuildSetup(g, setup ? setup : "").ok ? g.toText() : std::string();
+}
+/// The setups of the recipes and templates OkayBuilder's rules cover (one place, so a recipe and a template of one behaviour say
+/// the same thing the same way).
+namespace rulesetup {
+inline constexpr const char* kMoveArrows = "okaybuilder 1 setup\nuse walk okay.core/move.keys\nset walk keys arrows\nset walk speed 5\n";
+inline constexpr const char* kMoveBoth = "okaybuilder 1 setup\nuse walk okay.core/move.keys\nset walk keys both\nset walk speed 5\n";
+inline constexpr const char* kCoinSound = "okaybuilder 1 setup\nuse coin okay.core/pickup.score\nset coin points 1\nset coin sound yes\n";
+inline constexpr const char* kCoinQuiet = "okaybuilder 1 setup\nuse coin okay.core/pickup.score\nset coin points 1\nset coin sound no\n";
+} // namespace rulesetup
 
 namespace recipe {
 /// A Rule block (WHEN / ONLY IF / DO, up to four actions) with every field written out, so no default sneaks in.
@@ -37,22 +58,20 @@ inline std::string Note(const char* t) { return std::string("comment 16 8 520 90
 } // namespace recipe
 
 // Recipes are built from Quick blocks (okay/VisualScript/QuickBlocks.hpp): one block does a whole job, with the
-// values typed on the block. Budget for every recipe: at most 3 blocks and 2 wires.
+// values typed on the block. Budget for every recipe: at most 3 blocks and 2 wires. A recipe an OkayBuilder rule covers is that
+// rule's setup instead (`setup`): its real blocks, framed, whose answers "Build it for me" can change; it has no budget.
 inline const std::vector<VsRecipe>& VsRecipes() {
     using recipe::Note;
     static const std::vector<VsRecipe> all = {
         {"Move with arrow keys", "The object slides when you press the arrow keys. Example: press the right arrow to go right.",
-         "", "Solid", 1, 0, "Move with WASD",
-         Note("Hold the arrow keys to move. Change the keys or the speed on the block.") +
-         "node 1 QbMoveWithKeys\npos 1 40 40\ndefault 1 0 arrows\ndefault 1 1 5\n"},
+         "", "Solid", 0, 0, "", VsRuleGraph(rulesetup::kMoveArrows), rulesetup::kMoveArrows},
         {"Jump with Space", "The object jumps up when you press Space. Example: press Space to hop over a box.",
          "The object needs a physics body (it is added for you).", "Rigidbody", 1, 0, "Jump",
          Note("Press Space to jump. Change the key or the strength on the block.") +
          "node 1 QbJumpOnKey\npos 1 40 40\ndefault 1 0 space\ndefault 1 1 7\n"},
         {"Collect coins and score", "Touch this object to get a point, and it disappears. Example: touch a coin to score 1.",
-         "The object needs a touch zone (it is added for you).", "Trigger,Audio", 1, 0, "Pickup",
-         Note("When something touches this, add points, play its sound and hide it.") +
-         "node 1 QbCollectOnTouch\npos 1 40 40\ndefault 1 0 1\n"},
+         "The object needs a touch zone (it is added for you).", "Trigger,Audio", 0, 0, "", VsRuleGraph(rulesetup::kCoinSound),
+         rulesetup::kCoinSound},
         {"Open a door when touched", "The door slides up when something touches it. Example: walk into the door to open it.",
          "The object needs a touch zone (it is added for you).", "Trigger", 1, 0, "Door",
          Note("When something touches this, it slides up out of the way.") +

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <set>
 
 namespace okaycodegen {
@@ -18,7 +19,7 @@ bool knownOp(Inst::Op op) {
     case Inst::Op::Br: case Inst::Op::Call: case Inst::Op::Ret: case Inst::Op::Local: case Inst::Op::Lea:
     case Inst::Op::LeaSym: case Inst::Op::LeaFrame: case Inst::Op::Load: case Inst::Op::Store:
     case Inst::Op::GLoad: case Inst::Op::GStore: case Inst::Op::Cvt: case Inst::Op::Sqrt: case Inst::Op::Switch:
-    case Inst::Op::Vec: case Inst::Op::Select:
+    case Inst::Op::Vec: case Inst::Op::Select: case Inst::Op::Bit:
         return true;
     }
     return false;
@@ -106,7 +107,7 @@ bool pureOp(const Inst& in) {
     case Inst::Op::Or: case Inst::Op::Xor: case Inst::Op::Shl: case Inst::Op::Shr: case Inst::Op::Neg:
     case Inst::Op::Not: case Inst::Op::Ceq: case Inst::Op::Cne: case Inst::Op::Clt: case Inst::Op::Cle:
     case Inst::Op::Cgt: case Inst::Op::Cge: case Inst::Op::Lea: case Inst::Op::LeaSym: case Inst::Op::LeaFrame:
-    case Inst::Op::Local: case Inst::Op::Cvt: case Inst::Op::Sqrt: case Inst::Op::Select:
+    case Inst::Op::Local: case Inst::Op::Cvt: case Inst::Op::Sqrt: case Inst::Op::Select: case Inst::Op::Bit:
         return true;
     case Inst::Op::Div: case Inst::Op::Mod:
         // round E6: by a constant that is neither 0 nor (signed) -1, an integer division cannot fault, so it may be
@@ -146,9 +147,13 @@ std::vector<char> addressTaken(const Function& f) {
 
 void run(Module& m, int level) {
     if (level <= 0) return;
-    for (Function& f : m.funcs)
-        if (understood(f)) scalarRounds(f);
+    {
+        PhaseClock t("opt scalar");
+        for (Function& f : m.funcs)
+            if (understood(f)) scalarRounds(f);
+    }
     if (level >= 2) optimizeMore(m);
+    PhaseClock t("opt loops and layout");
     for (Function& f : m.funcs) {
         rotateLoops(f);
         if (level >= 2) copyInvariantsIntoLoops(f);
@@ -157,11 +162,20 @@ void run(Module& m, int level) {
 }
 
 static void optimizeMore(Module& m) {
+    InlineBudget budget;
     for (int round = 0; round < 2; ++round) {
-        inlineCalls(m);
+        {
+            PhaseClock t("opt inline");
+            inlineCalls(m, budget);
+        }
+        PhaseClock t("opt scalar after inlining");
         for (Function& f : m.funcs)
             if (understood(f)) scalarRounds(f);
     }
+    if (phaseTimesOn())
+        std::fprintf(stderr, "inline: module %lld instructions, budget %lld, used %lld\n", budget.base, budget.total,
+                     budget.total - budget.left);
+    PhaseClock t("opt select, code motion, versioning");
     for (Function& f : m.funcs) {
         if (!understood(f)) continue;
         // if-conversion first: a loop whose body was an if is then one block, which the passes below see whole

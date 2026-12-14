@@ -1,0 +1,19 @@
+// Still refused: a `ref` local declared before the loop, in scope, whose owner is lent inside it and which is used
+// again in the next round (design note 95, part 2; run/ref_local_scope_loop is the case that is allowed).
+struct Item {
+    public int v
+}
+struct W {
+    public List<Item> items
+}
+function Touch(ref W w) { w.items[0].v += 1 }
+function Run(ref W w) {
+    ref Item b = w.items.At(0)
+    for i in 0..3 {
+        b.v += 1
+        Touch(ref w)
+    }
+}
+W w = W { items = List<Item>() }
+w.items.Push(Item { v = 1 })
+Run(ref w)

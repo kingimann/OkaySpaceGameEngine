@@ -1,0 +1,81 @@
+module threads_obj
+import okay.thread
+import okay.sync
+import okay.mem
+
+// Threads in an object linked into a C++ program (design note 96): the C++ side (threads_obj.cpp) calls these from its
+// main thread and from several of its own threads at once. OkayScript starts threads here too (spawn, a Channel
+// pipeline, thread.Gather) and keeps a threadlocal count per thread. The heap is shared by every thread, the C++ ones
+// included. okay.async in an object is net_obj's (okay.async imports okay.os, whose Windows stand-ins are only for
+// programs, so this one also runs as Windows code through the stand-ins).
+
+sync.Atomic<long> calls  // every call of os_add from any thread
+threadlocal long mine = 100  // each thread's own count of its os_add calls, starting at 100
+
+// One call from a C++ thread: counts the call twice (once for everyone, once for this thread), allocates and frees a
+// few Lists and Strings (the shared heap), and gives this thread's own count.
+export "C" function os_add(long k) -> long {
+    calls.Add(1, sync.Order.Relaxed)
+    mine += 1
+    List<long> xs = List<long>()
+    for (long i = 0; i < k % 7 + 1; i++) {
+        xs.Push(i * k)
+    }
+    string s = $"call {k} {xs.Length()}"
+    if (s.Length() < 6) {
+        panic("short text")
+    }
+    return mine
+}
+
+export "C" function os_calls() -> long {
+    return calls.Load(sync.Order.SeqCst)
+}
+
+// The number of the thread that runs this: 0 for a thread the C++ program started.
+export "C" function os_thread_number() -> long {
+    return thread.Current() as long
+}
+
+function Produce(own sync.Shared<sync.Channel<long>> ch, long n) {
+    for (long i = 1; i <= n; i++) {
+        ch.Get().Send(i)
+    }
+    ch.Get().Close()
+}
+
+function Consume(own sync.Shared<sync.Channel<long>> ch) -> long {
+    long sum = 0
+    long got = 0
+    while (ch.Get().Receive(ref got)) {
+        sum += got
+    }
+    return sum
+}
+
+// A thread's threadlocal copy starts at 100, whatever other threads did with theirs; its number is not 0.
+function Fresh() -> long {
+    mine += 5
+    return mine * 1000 + (if (thread.Current() != 0) 1 else 0)
+}
+
+// Two threads joined through a Channel of 8, a third that checks its own threadlocal copy, and a Gather of `parts`
+// sums: n(n+1)/2 + 105001 + the sum of i*i for i below `parts`.
+export "C" function os_spawn(long n, long parts) -> long {
+    var ch = sync.Shared<sync.Channel<long>>(sync.Channel<long>(8))
+    var c = spawn Consume(ch.Clone())
+    var p = spawn Produce(ch.Clone(), n)
+    var f = spawn Fresh()
+    p.Join()
+    long total = c.Join() + f.Join()
+    List<long> squares = thread.Gather(parts as unsigned long, (unsigned long i) => (i * i) as long)
+    for (unsigned long i = 0; i < squares.Length(); i++) {
+        total += squares[i]
+    }
+    return total
+}
+
+// Blocks handed out by the heap and not given back yet: 0 once every List and String above has ended.
+export "C" function os_live_blocks() -> long {
+    return mem.LiveBlocks()
+}

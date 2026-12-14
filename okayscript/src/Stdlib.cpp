@@ -71,6 +71,7 @@ void InstallCoreLibrary(Interpreter& in) {
 
 void InstallStandardLibrary(Interpreter& in) {
     InstallCoreLibrary(in);
+    InstallLibraryModules(in);
 
     Interpreter* self = &in;
     auto printLine = [self](Args& a) {
@@ -169,6 +170,7 @@ void InstallSystemLibrary(Interpreter& in) {
         if (ec) a.Fail("can't delete '" + a.String(0) + "': " + ec.message());
         return Value::Int((std::int64_t)n);
     }, Arity::Exactly(1));
+    InstallSystemModules(in);
     // ---- The process ----
     in.Define("env", [](Args& a) {   // env(name [, default])
         const char* v = std::getenv(a.String(0).c_str());

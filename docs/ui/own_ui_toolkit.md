@@ -480,7 +480,7 @@ Not done: reordering by dragging, scrolling or shrinking tabs that do not fit (t
 
 ### 4.22 Gap-closing step 18: tooltips and small helpers (families 5, 16)
 
-Built: `SetTooltip(fmt, ...)` (printf-style, always shown: the caller decides, usually `if (IsItemHovered())`; about 1500 calls in the editor), tooltips of several lines ("\n"), and every tooltip box now stays inside the display (`Input::displayW/H`) by flipping to the left of the cursor or above it; `TextUnformatted(text, end)`; `GetItemRectMin/Max/Size`; `GetTime()` and `GetFrameCount()` (new `Input::time`, otherwise frames / 60); `IsMouseDoubleClicked()` (second press within 0.3 s and 6 px, a third press is a new first press); `IsMouseDragging(button, threshold)` (left button held and moved more than the threshold, default 4 px); and `AlignTextToFramePadding()`, which does nothing because text in a row is already vertically centred.
+Built: `SetTooltip(fmt, ...)` (printf-style, always shown: the caller decides, usually `if (IsItemHovered())`; about 1500 calls in the editor), tooltips of several lines ("\n"), and every tooltip box now stays inside the display (`Input::displayW/H`) by flipping to the left of the cursor or above it; `TextUnformatted(text, end)`; `GetItemRectMin/Max/Size`; `GetTime()` and `GetFrameCount()` (new `Input::time`, otherwise frames / 60); `IsMouseDoubleClicked()` (second press within `DoubleClickSeconds()` and 6 px, a third press is a new first press; the time is `IO::MouseDoubleClickTime` when set, else the system setting (Windows: GetDoubleClickTime, 0.5 s by default), else 0.5 s; it was a fixed 0.3 s until 2026-12-06); `IsMouseDragging(button, threshold)` (left button held and moved more than the threshold, default 4 px); and `AlignTextToFramePadding()`, which does nothing because text in a row is already vertically centred.
 
 Tested (`test_okayui_values.cpp`): the item rectangle corner helpers equal `GetItemRect`, `SetTooltip` draws a box, a second line makes it taller, near the right edge it flips to the left, double click true for two quick presses and false for a third, a slow second press and a far one, dragging true only after the threshold and only for the left button, time and frame count advance, null arguments are harmless.
 
@@ -1571,7 +1571,7 @@ test; no code from any other project.
 | Panel | Where | Why |
 |---|---|---|
 | Import settings | the Inspector, for a picture, model or sound clicked in the Project panel (`editor/ProjectPanelUI.cpp`) | seen every time an asset is picked; 33 calls, 100% covered by name; combos, a formatted drag (`%.4f`, `%.0f deg`), check boxes, disabled Apply and Revert, a failure popup |
-| Lighting > Post-processing | View > Panels > Lighting, first section (`editor/main.cpp` `DrawLookSections`) | the most used part of the Lighting window; 41 calls, 100% covered; a combo with a list of presets, framed sliders with formats, three-cell sliders (`SliderFloat3` with a format, new here), rows that appear with their switch, wrapped notes |
+| Lighting > Post-processing | View > Panels > Lighting, the Post-processing section (`editor/main.cpp` `LightingPost`, was `DrawLookSections`) | the most used part of the Lighting window; 41 calls, 100% covered; a combo with a list of presets, framed sliders with formats, three-cell sliders (`SliderFloat3` with a format, new here), rows that appear with their switch, wrapped notes |
 | Project Settings > Player and Rendering | Edit > Project Settings, the two sections open at the top | with Physics and Tags and Layers (section 10) four of the window's five sections are now ported; text fields, `InputInt` with its step buttons (new look here), a slider, a check box, a button |
 
 Not chosen: Build Settings (much larger, and it repeats these widgets), Preferences (menu items, not a panel), the Animation clip list
@@ -3871,6 +3871,8 @@ the same three scales. Pictures are outside the repository.
   with `test_okayui_render_gl` and the editor's font set.
 - The editor's software screenshot path (`OKAY_UI_SHOT` without `OKAY_UI_GPU`) draws no text at any scale: the software painter
   skips the per-size font textures (a known gap of the software painter).
+- `OKAY_UI_WINDOW_SIZE=WxH` (for example `1920x1080`, added 2026-12-07) makes the editor's main window that size instead of 1280 x 800, for
+  full-window screenshots with `OKAY_UI_SHOT` on an Xvfb screen at least as big; bad values are ignored, sizes are kept to 640 x 480 .. 7680 x 4320.
 - Not reached: the launcher's pages after sign-in (needs an account), the editor with a project open, Tab through the Inspector in
   the running editor (the Tab order itself is covered by the headless tests above).
 
@@ -4003,3 +4005,77 @@ Pictures are outside the repository.
 **Unverified:** Windows (nothing here was built with MinGW or run there), a real GPU, a real display at 125% or 150% (the scale was
 set through the appearance file). Not run: the launcher's other pages after this round, the `launcher_*` and other `editor_*` tests
 besides `editor_layout`.
+
+## 43. Popups: the size and place asked for, "appearing" inside a popup, no clicks on cut-away rows (owner's report, 2026-12-06)
+
+The owner: "add part doesnt work ... it shows a list but when i click anything, nothing happens." The Inspector's **+ Add Part**
+browser (`editor/main.cpp`, popup `AddComponent`) is a plain popup with a group list and a part list side by side, each a child
+region. Written from how these calls are documented to behave in the Dear ImGui API the editor is written against; our own code.
+
+| Symptom | Cause | Change | Test |
+|---|---|---|---|
+| Clicking a part did nothing | `BeginPopup` dropped `SetNextWindowSize` / `SetNextWindowPos` (only modals used them). The browser asks for 680 px; it was only as wide as its title and search box, and the part list, placed 218 px in and "the rest of the row" wide, had no width (rows -11 px wide): drawn, but no click could land on them | `beginPopupBody` gives a plain popup (not a modal, not a combo's list) the width and height asked for (0: the content's) and the place, with its pivot; `Cond_Appearing`, `Cond_Once` and `Cond_FirstUseEver` apply in the frame it opened and the one after (the second has the measured height, so a centred popup is centred on its real height) (`OkayUI_Menus.cpp` `applyNextPopupGeometry`) | `okayui_port_addpart` (row click, group click, the editor's frame settings) |
+| Typing in the browser did nothing until the search box was clicked | `IsWindowAppearing` inside a popup answered for the window the popup was begun in, so "focus the search box as the popup opens" never ran | inside a popup or modal body (not a menu list) it answers for the popup: true in the first frame it is shown (`PopupCtx::appearing`) | `okayui_port_addpart` (type, then Enter adds the first match) |
+| A row scrolled out of a list in a popup could take a click meant for what is drawn over it | `hit()` skipped the clip test for everything inside a popup, and the rows are drawn after what is above the list, so a cut-away row won the press | inside a popup body `hit()` also needs the pointer inside the current clip (a child region's, or a tall modal's box) | `okayui_port_addpart` (a button over a scrolled list, in a popup and in a modal; it failed before) |
+
+Other popups that ask for a size or place now get it, as their code intends: the editor's import settings (360 wide), the flow
+op picker (320 x 380), the Layout menu (under its button, right-aligned), the mesh command palette; the launcher's media popup
+(392 x 440), its marketplace trailer popup and its new-collection popup. Tests run on the branch (built by hand from the OkayUI sources, the full build being too slow on the shared machine):
+`okayui_port_addpart` 28/28 (9 failures before), `okayui_windows`, `behaviour`, `calls`, `imcompat`, `scopes`, `names`, `itemedit`,
+`widgets`, `values`, `compat`, `internals`, `tables`, `dockaware`, `contexts`, `fuzz`, `windows_fuzz`, `port_modalguard`: 0 failures.
+Not run here: the golden pictures, the screens and launcher tests (CI runs them). **Unverified:** the editor on Windows.
+
+## 44. Plain popups: a row height, and popups taller than the display scroll (editor UI round 9, 2026-12-07)
+
+From the editor UI audit (`docs/editor/editor_ui_audit.md`, item 29). Our own code, written from the rules below; the maths is in
+`okay/UI/OkayUIPopupFit.hpp` (tested in `tests/test_editor_layout.cpp`), the drawing in `okayui/src/OkayUI_Menus.cpp`.
+
+- `SetPopupRowHeight(px)` / `GetPopupRowHeight()`: the height of a plain popup's `MenuItem` and sub-menu rows in Dear ImGui's look
+  (`StyleVar_FramedWidgets`). 0 (the default), a negative or a non-finite value: one text line and the item spacing, as before. A
+  value is never made shorter than that. The text is centred in the row and the highlight fills it. A sub-menu list opened from such
+  a row takes the same height. The editor sets it every frame from its spacing scale (24 px at 100%, 36 at 150%).
+- A plain popup (not a modal, not a combo's list, no height asked for) whose box would be taller than the display less 8 px above and
+  below is made that tall, placed 8 px from the top, and its content scrolls with the wheel, cut to the box, as a tall modal's does.
+  Its scroll bar gets 10 px of its own at the right (the content is that much narrower than the box), so it never covers a shortcut.
+  A popup that fits is not touched. One golden picture changed for this: `port_project_contextmenu_sub` (a menu taller than the
+  test's 200 px display, which ran off its bottom, now scrolls inside it).
+- A sub-menu list opened from a row of such a scrolling popup draws its box unclipped (the popup's clip had cut the box away, leaving
+  its rows drawn over whatever was behind), and closes when the wheel scrolls its row away from a still pointer.
+
+Tests: `okayui_compat` (off by default, 40-px rows, a click in a row's added room, 30 rows in a 480 px display scrolled to the last
+row and picked, a sub-menu's box beside the scrolled popup, which failed before the clip fix, bad heights); `editor_layout`
+(`RowHeight`, `FitTallPopup`). **Unverified:** Windows, a real GPU.
+
+## 45. Sub-menus taller than the display: a margin, a scroll bar and a clip (editor UI round 10, 2026-12-07)
+
+From the editor UI audit (`docs/editor/editor_ui_audit.md`, item 38). Our own code, written from the rules below; the drawing is in
+`okayui/src/OkayUI_Menus.cpp` (`menuListBegin`, `menuBodyBegin`), the height rule is round 9's `popfit::FitTallPopup`.
+
+- A sub-menu's list (a `BeginMenu` inside a menu) that is taller than the display used to take the whole display: its first line
+  against the display's top, its last against the bottom, and nothing said it scrolled (the editor's **Edit > Appearance** at 150%,
+  and at 100% in an 800 px window). Now its box keeps 8 px clear of the display's top and bottom (its rows 12 px), its content
+  scrolls with the wheel as before, and it shows the thin scroll bar the menu bar's lists have, in 10 px of its own at the right: the
+  list is 10 px wider than its content, and its rows and widgets stop 10 px short of its right edge. A sub-menu that fits is not touched.
+- A menu list that scrolls (a sub-menu as above, or a menu bar's list under the bar, round 8) now cuts the widgets drawn in it (any
+  widget between `BeginMenu` and `EndMenu`, not only its rows, which are drawn whole or not at all) to the band it shows, so a
+  scrolled-away widget is not drawn over the menu bar or in the margin. A sub-menu opened from a row of a scrolled sub-menu draws its
+  box unclipped, as round 9 did for a scrolled popup.
+- A list keeps its scroll while it is closed: it opens where it was left (as the menu bar's lists already did).
+
+Tests: `okayui_values` (`TallSubMenuTests`: a short sub-menu unchanged, a 40-row one 12 px from the top with its rows as wide as
+before, scrolled to its last row 12 px from the bottom and picked, its bar drawn right of the rows, a button scrolled one row up not
+drawn above the box). **Unverified:** Windows, a real GPU.
+
+## 46. A plain popup's padding (editor UI round 11, 2026-12-08)
+
+From the editor UI audit (`docs/editor/editor_ui_audit.md`, item 41). Our own code; `okay/UI/OkayUIPopupFit.hpp` (`SetPopupPadding`,
+`GetPopupPadding`, `popfit::Padding`), used in `okayui/src/OkayUI_Menus.cpp` (`beginPopupBody`, `applyNextPopupGeometry`).
+
+- A plain popup (a right-click menu, a small list a button opens, a combo's list; not a modal) padded its content a fixed 6 px on
+  every side. `SetPopupPadding(px)` sets that padding, at most 40 px; 0 or less, or not finite, is the old 6 px (the default, so
+  nothing changes for a program that does not call it). A pushed `StyleVar_PopupPadding` still wins, and a modal keeps its window
+  padding. It is a per-context value, like `SetPopupRowHeight`.
+- The editor sets it once a frame to 6 px times its UI scale (9 px at 150%, the room the menu bar's lists give their text).
+
+Tests: `okayui_compat` (off by default; 12 px moves the rows 6 px right and down; a pushed padding wins; at most 40; bad values turn
+it off), `editor_layout` (`popfit::Padding`, the editor's padding at several scales). **Unverified:** Windows, a real GPU.

@@ -1,0 +1,56 @@
+import okay.window
+
+// okay.window's Windows back end (user32 and gdi32 loaded while the program runs; okayscript/okay/window.okay): a
+// window is made, a canvas with text is shown and read back, the clipboard is written and read, the window is sized
+// (a Resize event) and asked to close (a Close event), then closed. Windows only (window_windows.targets). With
+// --windows-stand-ins the kernel32 stand-ins have no user32.dll, so the program stops at Open with that error
+// (window_windows.out); on a real Windows machine (.github/workflows/okaycodegen-run.yml through target_programs.sh) it
+// must print window_windows.real.out (unverified until it runs there).
+
+// The next event of `kind`, others skipped; false after about 5 seconds.
+function Next(ref window.Display d, window.EventKind kind, ref window.Event e) -> bool throws window.WindowError {
+    for i in 0..500 {
+        if (!try d.Wait(ref e, 10)) {
+            continue
+        }
+        if (e.kind == kind) {
+            return true
+        }
+    }
+    return false
+}
+
+try {
+    window.Display d = try window.Open()
+    print($"font {d.charWidth > 0 && d.fontAscent > 0}")
+    window.Window w = try d.NewWindow("OkayScript window test", 200, 100)
+    window.Event e = window.Event()
+    print($"redraw {try Next(ref d, window.EventKind.Redraw, ref e)}")
+    window.Canvas c = window.Canvas(200, 100)
+    c.Fill(0x103050)
+    c.FillRect(10, 10, 40, 20, 0xff8000)
+    c.Text(60, 40, "Hello", 0xffffff)
+    try d.Show(w, c)
+    window.Canvas back = try d.Capture(w)
+    print($"pixels {back.Pixel(2, 2) == 0x103050} {back.Pixel(20, 20) == 0xff8000}")
+    long lit = 0
+    for y in 25..45 {
+        for x in 55..100 {
+            if (back.Pixel(x as int, y as int) != 0x103050) {
+                lit++
+            }
+        }
+    }
+    print($"text drawn {lit > 10}")
+    try d.SetClipboard(w, "copied é")
+    string got = try d.Clipboard(w, 1000)
+    print($"clipboard [{got}]")
+    try d.Place(ref w, 50, 50, 240, 120)
+    print($"resize {try Next(ref d, window.EventKind.Resize, ref e)} {e.width}x{e.height}")
+    try d.RequestClose(w)
+    print($"close {try Next(ref d, window.EventKind.Close, ref e)} {e.window == w.id}")
+    try d.CloseWindow(w)
+    d.Close()
+} catch (window.WindowError e) {
+    print(window.ErrorText(e))
+}

@@ -1,0 +1,1 @@
+bad/c_layout_nested.okay:9:11: error OS2130: `inner` of the @c_layout struct Outer cannot be an Inner: a struct inside a @c_layout struct is @c_layout too: write @c_layout before `Inner`

@@ -1,0 +1,17 @@
+// A list or map variable, and a lambda parameter keep their declared item types (design note 135):
+// a value given later is converted as the first one was.
+List<long> xs = [1, 2]
+xs = [2147483647, 1]
+print(xs[0] + xs[1])
+var total = (List<long> ys) => {
+    long s = 0
+    foreach (y in ys) {
+        s = s + y
+    }
+    return s
+}
+List<long> big = [2147483647, 2147483647]
+print(total(big))
+Map<string_view, long> m = {"a": 1}
+m = {"b": 2147483647}
+print(m["b"] + 1)

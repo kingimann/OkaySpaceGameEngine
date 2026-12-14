@@ -216,7 +216,8 @@ public:
     float ResistanceTo(DamageType t) const { int i = (int)t; return (i >= 0 && i < kDamageTypeCount) ? typeResistance[i] : 0.0f; }
     void  SetResistance(DamageType t, float r) {
         int i = (int)t;
-        if (i >= 0 && i < kDamageTypeCount && std::isfinite(r)) typeResistance[i] = Mathf::Clamp(r, -1.0f, 1.0f);
+        float v = 0.0f;
+        if (i >= 0 && i < kDamageTypeCount && combatlogic::ResistanceValue(r, v)) typeResistance[i] = v;
     }
     /// Problems with the settings, in plain words (empty when all is well).
     std::vector<std::string> Validate() const {
@@ -237,22 +238,21 @@ public:
 
     void ApplyDamage(float amount) { ApplyDamage(DamageEvent::Make(amount)); }
     bool ApplyDamage(DamageEvent ev) {
-        const float amount = SaneDamage(ev.amount);
-        if (dead || godMode || m_iframes > 0.0f || amount <= 0.0f) return false;
-        if (HumanoidActions::DodgeIFrames(gameObject)) return false;
-        const float typeRes = ResistanceTo(ev.type);
-        if (typeRes >= 1.0f) return false;   // immune to this kind: no i-frames, regen delay, listeners or flinch
-        float dmg = Mathf::Max(0.0f, amount - (armor + equipArmor));
-        dmg *= (1.0f - Mathf::Clamp01(resistance));
-        dmg *= (1.0f - typeRes);
-        if (dmg < minDamage) dmg = Mathf::Min(minDamage, amount);   // mitigation never fully nullifies a hit
-        const float before = health;
-        health -= dmg;
+        // The arithmetic is combatlogic::HealthDamage (Combat/CombatLogic.hpp); a dodge is asked only when the
+        // other reasons let the hit through, as before.
+        combatlogic::HealthHit h{};
+        h.health = health; h.armor = armor; h.equipArmor = equipArmor; h.resistance = resistance;
+        h.minDamage = minDamage; h.amount = ev.amount;
+        h.blocked = dead || godMode || m_iframes > 0.0f ||
+                    (SaneDamage(ev.amount) > 0.0f && HumanoidActions::DodgeIFrames(gameObject));
+        h.typeRes = h.blocked ? 0.0f : ResistanceTo(ev.type);
+        if (!combatlogic::HealthDamage(h)) return false;
+        health = h.health;
         m_timer = regenDelay;
         m_iframes = invincibleTime;
-        ev.target = gameObject; ev.amount = amount;
-        ev.dealt = Mathf::Max(0.0f, before - Mathf::Max(0.0f, health));
-        ev.killed = health <= 0.0f;
+        ev.target = gameObject; ev.amount = h.sane;
+        ev.dealt = h.dealt;
+        ev.killed = h.killed != 0;
         m_lastEvent = ev;
         NotifyDamaged(ev);
         if (health <= 0.0f) OnDeath();
@@ -262,10 +262,9 @@ public:
         return true;
     }
     void Heal(float a) {
-        a = SaneHeal(a);
-        if (dead || a <= 0.0f) return;
+        if (dead || !(SaneHeal(a) > 0.0f)) return;
         const float before = health;
-        health = Mathf::Min(maxHealth + Mathf::Max(0.0f, overhealMax), health + a);
+        health = combatlogic::HealthHeal(health, maxHealth, overhealMax, dead, a);
         Publish();
         if (health > before) NotifyHealed(gameObject, health - before);
     }

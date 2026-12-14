@@ -1,0 +1,9 @@
+module b
+
+@c_layout
+struct Handler {
+    (int) => int run
+}
+
+function main() {
+}

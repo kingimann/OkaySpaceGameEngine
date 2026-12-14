@@ -260,9 +260,23 @@ bool StartDetached(const std::vector<std::string>& argv, const std::string& cwd,
     return true;
 }
 
+namespace {
+/// Write all of `bytes` to a pipe (Child's standard input, Pty's input). False when the reader is gone (ERROR_NO_DATA).
+bool WritePipeAll(HANDLE h, const std::string& bytes) {
+    std::size_t at = 0;
+    while (at < bytes.size()) {
+        DWORD put = 0;
+        const DWORD n = (DWORD)std::min<std::size_t>(bytes.size() - at, 65536);
+        if (!WriteFile(h, bytes.data() + at, n, &put, nullptr) || put == 0) return false;
+        at += put;
+    }
+    return true;
+}
+} // namespace
+
 // ---- Child (Windows) ---------------------------------------------------------------------------------------------
 struct Child::Impl {
-    HANDLE process = nullptr, job = nullptr, outRead = nullptr, errRead = nullptr;
+    HANDLE process = nullptr, job = nullptr, outRead = nullptr, errRead = nullptr, inWrite = nullptr;
     bool running = false, stopped = false, detached = false;
     int exitCode = -1;
 };
@@ -277,6 +291,7 @@ Child::~Child() {
     Stop();
     std::string a, b;
     Poll(a, b);
+    CloseInput();
     delete impl_;
 }
 
@@ -303,6 +318,21 @@ bool Child::StartDetached(const std::vector<std::string>& argv, const std::strin
 }
 
 bool Child::Start(const std::vector<std::string>& argv, const std::string& cwd, std::string& error) {
+    return StartPiped(argv, cwd, error, false);
+}
+bool Child::StartWithInput(const std::vector<std::string>& argv, const std::string& cwd, std::string& error) {
+    return StartPiped(argv, cwd, error, true);
+}
+bool Child::WriteInput(const std::string& bytes) {
+    Impl& m = *impl_;
+    if (!m.running || !m.inWrite) return false;
+    return WritePipeAll(m.inWrite, bytes);
+}
+void Child::CloseInput() {
+    if (impl_->inWrite) { CloseHandle(impl_->inWrite); impl_->inWrite = nullptr; }
+}
+
+bool Child::StartPiped(const std::vector<std::string>& argv, const std::string& cwd, std::string& error, bool withInput) {
     const std::string exe = BeginChildStart(*impl_, argv, error);
     if (exe.empty()) return false;
     const std::wstring app = okay::restart::Utf8ToWide(exe);
@@ -317,7 +347,13 @@ bool Child::Start(const std::vector<std::string>& argv, const std::string& cwd, 
     }
     SetHandleInformation(impl_->outRead, HANDLE_FLAG_INHERIT, 0);   // the child must not hold our read ends open
     SetHandleInformation(impl_->errRead, HANDLE_FLAG_INHERIT, 0);
-    HANDLE inNul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+    HANDLE inNul = INVALID_HANDLE_VALUE;
+    if (withInput) {   // a pipe the program reads; our write end is not inherited
+        if (!CreatePipe(&inNul, &impl_->inWrite, &sa, 0)) { inNul = INVALID_HANDLE_VALUE; impl_->inWrite = nullptr; }
+        else SetHandleInformation(impl_->inWrite, HANDLE_FLAG_INHERIT, 0);
+    }
+    if (inNul == INVALID_HANDLE_VALUE)
+        inNul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
@@ -335,6 +371,7 @@ bool Child::Start(const std::vector<std::string>& argv, const std::string& cwd, 
     if (!ok) {
         error = "Could not start " + exe + " (error " + std::to_string((unsigned long)GetLastError()) + ").";
         CloseHandle(impl_->outRead); CloseHandle(impl_->errRead);
+        if (impl_->inWrite) CloseHandle(impl_->inWrite);
         if (impl_->job) CloseHandle(impl_->job);
         *impl_ = Impl();
         return false;
@@ -384,6 +421,7 @@ bool Child::Poll(std::string& out, std::string& err) {
         if (m.outRead) { CloseHandle(m.outRead); m.outRead = nullptr; }
         if (m.errRead) { CloseHandle(m.errRead); m.errRead = nullptr; }
         if (m.job) { CloseHandle(m.job); m.job = nullptr; }
+        if (m.inWrite) { CloseHandle(m.inWrite); m.inWrite = nullptr; }
         m.running = false;
         (void)outOpen; (void)errOpen;
     }
@@ -558,14 +596,7 @@ bool Pty::Read(std::string& out) {
 bool Pty::Write(const std::string& bytes) {
     Impl& m = *impl_;
     if (!m.running || !m.inWrite) return false;
-    std::size_t at = 0;
-    while (at < bytes.size()) {
-        DWORD put = 0;
-        const DWORD n = (DWORD)std::min<std::size_t>(bytes.size() - at, 65536);
-        if (!WriteFile(m.inWrite, bytes.data() + at, n, &put, nullptr) || put == 0) return false;
-        at += put;
-    }
-    return true;
+    return WritePipeAll(m.inWrite, bytes);
 }
 
 void Pty::Resize(int cols, int rows) {
@@ -739,7 +770,7 @@ bool Reaped(pid_t pid, int& exitCode) {
 // ---- Child (POSIX) -----------------------------------------------------------------------------------------------
 struct Child::Impl {
     pid_t pid = -1;
-    int outFd = -1, errFd = -1;
+    int outFd = -1, errFd = -1, inFd = -1;
     bool running = false, stopped = false, exited = false, detached = false;
     int exitCode = -1;
 };
@@ -750,6 +781,7 @@ Child::~Child() {
     Stop();
     std::string a, b;
     for (int i = 0; i < 200 && Poll(a, b); ++i) ::usleep(5000);
+    CloseInput();
     delete impl_;
 }
 
@@ -783,21 +815,59 @@ bool Child::StartDetached(const std::vector<std::string>& argv, const std::strin
 }
 
 bool Child::Start(const std::vector<std::string>& argv, const std::string& cwd, std::string& error) {
+    return StartPiped(argv, cwd, error, false);
+}
+bool Child::StartWithInput(const std::vector<std::string>& argv, const std::string& cwd, std::string& error) {
+    return StartPiped(argv, cwd, error, true);
+}
+bool Child::WriteInput(const std::string& bytes) {
+    Impl& m = *impl_;
+    if (!m.running || m.inFd < 0) return false;
+    // SIGPIPE is held back on this thread while writing, so a program that stopped reading gives EPIPE, not a signal that
+    // ends us; a SIGPIPE left pending by that write is taken off before the mask goes back (POSIX pthread_sigmask, sigwait).
+    sigset_t pipeSet, old;
+    sigemptyset(&pipeSet);
+    sigaddset(&pipeSet, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipeSet, &old);
+    bool ok = true;
+    std::size_t at = 0;
+    while (at < bytes.size()) {
+        const ssize_t w = ::write(m.inFd, bytes.data() + at, bytes.size() - at);
+        if (w > 0) { at += (std::size_t)w; continue; }
+        if (w < 0 && errno == EINTR) continue;
+        ok = false;
+        break;
+    }
+    if (!ok) {
+        sigset_t pending;
+        sigpending(&pending);
+        int sig = 0;
+        if (sigismember(&pending, SIGPIPE)) sigwait(&pipeSet, &sig);   // pending, so this returns at once
+    }
+    pthread_sigmask(SIG_SETMASK, &old, nullptr);
+    return ok;
+}
+void Child::CloseInput() { CloseFd(impl_->inFd); }
+
+bool Child::StartPiped(const std::vector<std::string>& argv, const std::string& cwd, std::string& error, bool withInput) {
     const std::string exe = BeginChildStart(*impl_, argv, error);
     if (exe.empty()) return false;
-    int outP[2] = {-1, -1}, errP[2] = {-1, -1}, execP[2] = {-1, -1};
-    if (::pipe(outP) != 0 || ::pipe(errP) != 0 || ::pipe(execP) != 0) {
+    int outP[2] = {-1, -1}, errP[2] = {-1, -1}, execP[2] = {-1, -1}, inP[2] = {-1, -1};
+    if (::pipe(outP) != 0 || ::pipe(errP) != 0 || ::pipe(execP) != 0 || (withInput && ::pipe(inP) != 0)) {
         ClosePipes(outP, errP, execP);
+        CloseFd(inP[0]); CloseFd(inP[1]);
         error = "Could not make a pipe.";
         return false;
     }
     ::fcntl(execP[1], F_SETFD, FD_CLOEXEC);
     ::fcntl(outP[0], F_SETFD, FD_CLOEXEC);
     ::fcntl(errP[0], F_SETFD, FD_CLOEXEC);
+    if (inP[1] >= 0) ::fcntl(inP[1], F_SETFD, FD_CLOEXEC);
     std::vector<char*> av = ArgvOf(argv);
     const pid_t pid = ::fork();
     if (pid < 0) {
         ClosePipes(outP, errP, execP);
+        CloseFd(inP[0]); CloseFd(inP[1]);
         error = "Could not start " + exe + ".";
         return false;
     }
@@ -805,16 +875,18 @@ bool Child::Start(const std::vector<std::string>& argv, const std::string& cwd, 
         ::setpgid(0, 0);   // its own process group: Stop ends it and what it started
         ::close(execP[0]);
         PipesToStd(outP, errP);
+        if (inP[0] >= 0) { ::dup2(inP[0], 0); ::close(inP[0]); ::close(inP[1]); }   // the input pipe instead of /dev/null
         ExecOrReport(exe, av, cwd, execP[1]);
     }
     ::setpgid(pid, pid);   // also from here, so Stop works even if it runs before the child got that far
     CloseFd(outP[1]);
     CloseFd(errP[1]);
+    CloseFd(inP[0]);
     int childErr = 0;
     if (!ExecWorked(execP, childErr)) {
         int st = 0;
         while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-        CloseFd(outP[0]); CloseFd(errP[0]);
+        CloseFd(outP[0]); CloseFd(errP[0]); CloseFd(inP[1]);
         error = "Could not start " + exe + ": " + std::strerror(childErr) + ".";
         return false;
     }
@@ -823,6 +895,7 @@ bool Child::Start(const std::vector<std::string>& argv, const std::string& cwd, 
     impl_->pid = pid;
     impl_->outFd = outP[0];
     impl_->errFd = errP[0];
+    impl_->inFd = inP[1];
     impl_->running = true;
     return true;
 }
@@ -853,6 +926,7 @@ bool Child::Poll(std::string& out, std::string& err) {
         ReadReady(m.errFd, err);
         CloseFd(m.outFd);
         CloseFd(m.errFd);
+        CloseFd(m.inFd);
         m.running = false;
     }
     return m.running;

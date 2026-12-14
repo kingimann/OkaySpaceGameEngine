@@ -1,0 +1,9 @@
+// A block's names end with it, in a function too (OS2001, design note 144).
+function F() -> long {
+    if (true) {
+        long y = 2
+        print(y)
+    }
+    return y
+}
+print(F())

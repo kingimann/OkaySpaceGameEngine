@@ -1,0 +1,1 @@
+bad/const_array_foreach_ref.okay:9:23: error OS2022: `K` is a constant array: its items cannot be changed (copy it into a variable to change the copy: `var t = K`)

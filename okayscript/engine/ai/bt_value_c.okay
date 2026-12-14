@@ -1,0 +1,291 @@
+module bt_value_c
+import okay.mem
+import engine.okayinput.text_bytes as tb
+import engine.math.vec3 as v3
+import bt_value as bv
+
+// The C interface of bt_value.okay (an `export "C"` list), in its own file as the other ports' are. A value goes in as
+// CValue { int32 type; float number; int32 boolean; float x, y, z; uint64 objectId; const char* text; uint64 textLen }
+// (48 bytes) and comes out as COut { int32 type; float number; int32 boolean; float x, y, z; uint64 objectId; uint64
+// textLen } with its text in a buffer (the result's whole length, `room` bytes copied). The live objects are a World
+// handle; a blackboard is a Board handle (0 does nothing and gives 0 or the fallback).
+//   uint64_t okay_bt_world_create(const uint64_t* ids, uint64_t n, const char* names, uint64_t namesLen,
+//                                 const uint64_t* nameEnds, uint64_t n, const Vec3* positions, uint64_t n,
+//                                 const int32_t* hasTransform, uint64_t n)     object i's name: names[end(i-1)..end(i)]
+//   void     okay_bt_world_destroy(uint64_t w)
+//   float    okay_bt_as_number(const CValue* v);   bool okay_bt_as_bool(const CValue* v);   bool okay_bt_is_set(v)
+//   uint64_t okay_bt_as_string(uint64_t w, const CValue* v, char* out, uint64_t room)
+//   void     okay_bt_as_vector(uint64_t w, const CValue* v, Vec3* out)
+//   bool     okay_bt_equals(uint64_t w, const CValue* a, const CValue* b)
+//   uint64_t okay_bt_to_text(uint64_t w, const CValue* v, char* out, uint64_t room)
+//   void     okay_bt_from_text(int32_t type, const char* s, uint64_t n, COut* out, char* text, uint64_t room)
+//   void     okay_bt_infer(const char* s, uint64_t n, COut* out, char* text, uint64_t room)
+//   void     okay_bt_converted(uint64_t w, const CValue* self, const CValue* v, COut* out, char* text, uint64_t room)
+//   uint64_t okay_bt_type_name(int32_t t, char* out, uint64_t room)
+//   bool     okay_bt_type_from_name(const char* s, uint64_t n, int32_t* out)
+//   uint64_t okay_bt_board_create();   void okay_bt_board_destroy(uint64_t b)
+//   void     okay_bt_board_set(uint64_t b, uint64_t w, const char* name, uint64_t n, const CValue* v)
+//   void     okay_bt_board_declare(uint64_t b, const char* name, uint64_t n, const CValue* v)
+//   void     okay_bt_board_remove(uint64_t b, const char* name, uint64_t n);   void okay_bt_board_clear(uint64_t b)
+//   uint64_t okay_bt_board_count(uint64_t b);   uint32_t okay_bt_board_version(uint64_t b)
+//   uint64_t okay_bt_board_entry(uint64_t b, uint64_t i, char* name, uint64_t nameRoom, COut* out, char* text,
+//                                uint64_t room)                         the name's length
+//   float    okay_bt_board_get_number(uint64_t b, const char* name, uint64_t n, float fallback)
+//   bool     okay_bt_board_get_bool(uint64_t b, const char* name, uint64_t n, bool fallback)
+//   uint64_t okay_bt_board_get_string(uint64_t b, uint64_t w, const char* name, uint64_t n, const char* fallback,
+//                                     uint64_t fn, char* out, uint64_t room)
+//   void     okay_bt_board_get_vector(uint64_t b, uint64_t w, const char* name, uint64_t n, Vec3 fallback, Vec3* out)
+// Our own code.
+
+public struct CValue {
+    public int type
+    public float number
+    public int boolean
+    public v3.Vec3 vector
+    public unsigned long objectId
+    public ptr<unsigned char> text
+    public unsigned long textLen
+}
+
+public struct COut {
+    public int type
+    public float number
+    public int boolean
+    public v3.Vec3 vector
+    public unsigned long objectId
+    public unsigned long textLen
+}
+
+function In(ref CValue c) -> bv.Value {
+    var s = string()
+    unsafe {
+        if (c.textLen > 0) { s.AppendBytes(c.text, c.textLen) }
+    }
+    return bv.Value { type = c.type, number = c.number, boolean = c.boolean != 0, text = s, vector = c.vector,
+                      objectId = c.objectId }
+}
+function Out(bv.Value v, ref COut out, unsigned char[] text) {
+    out.type = v.type
+    out.number = v.number
+    out.boolean = if (v.boolean) 1 else 0
+    out.vector = v.vector
+    out.objectId = v.objectId
+    out.textLen = tb.ToC(v.text.AsStr(), text)
+}
+
+unsafe function W(unsigned long w) -> ptr<bv.World> { return w as ptr<bv.World> }
+unsafe function B(unsigned long b) -> ptr<bv.Board> { return b as ptr<bv.Board> }
+
+function WorldCreate(unsigned long[] ids, unsigned char[] names, unsigned long[] nameEnds, v3.Vec3[] positions,
+                     int[] hasTransform) -> unsigned long {
+    var w = bv.EmptyWorld()
+    unsigned long from = 0
+    for (unsigned long i = 0; i < ids.length && i < nameEnds.length && i < positions.length && i < hasTransform.length;
+         i++) {
+        unsigned long to = nameEnds[i]
+        if (to < from || to > names.length) { to = from }
+        var name = string()
+        for (unsigned long k = from; k < to; k++) { name.PushByte(names[k]) }
+        w.objects.Push(bv.LiveObject { id = ids[i], name = name, hasTransform = hasTransform[i] != 0,
+                                       position = positions[i] })
+        from = to
+    }
+    unsafe {
+        ptr<bv.World> h = mem.Alloc(SizeOf<bv.World>()) as ptr<bv.World>
+        *h = w
+        return h as unsigned long
+    }
+}
+function WorldDestroy(unsigned long w) {
+    if (w == 0) { return }
+    unsafe {
+        ptr<bv.World> p = W(w)
+        bv.World gone = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<bv.World>())
+    }
+}
+
+// The world a call asks: the handle's, or an empty one for 0.
+function WithWorld(unsigned long w, ref bv.World empty) -> ptr<bv.World> {
+    unsafe {
+        if (w == 0) { return &empty }
+        return W(w)
+    }
+}
+
+function AsNumber(ref CValue v) -> float { return bv.AsNumber(In(ref v)) }
+function AsBool(ref CValue v) -> bool { return bv.AsBool(In(ref v)) }
+function IsSet(ref CValue v) -> bool { return bv.IsSet(In(ref v)) }
+function AsString(unsigned long w, ref CValue v, unsigned char[] out) -> unsigned long {
+    var empty = bv.EmptyWorld()
+    unsafe {
+        ptr<bv.World> p = WithWorld(w, ref empty)
+        string s = bv.AsString(ref *p, In(ref v))
+        return tb.ToC(s.AsStr(), out)
+    }
+}
+function AsVector(unsigned long w, ref CValue v, ref v3.Vec3 out) {
+    var empty = bv.EmptyWorld()
+    unsafe {
+        ptr<bv.World> p = WithWorld(w, ref empty)
+        out = bv.AsVector(ref *p, In(ref v))
+    }
+}
+function Equals(unsigned long w, ref CValue a, ref CValue b) -> bool {
+    var empty = bv.EmptyWorld()
+    unsafe {
+        ptr<bv.World> p = WithWorld(w, ref empty)
+        return bv.Equals(ref *p, In(ref a), In(ref b))
+    }
+}
+function ToText(unsigned long w, ref CValue v, unsigned char[] out) -> unsigned long {
+    var empty = bv.EmptyWorld()
+    unsafe {
+        ptr<bv.World> p = WithWorld(w, ref empty)
+        string s = bv.ToText(ref *p, In(ref v))
+        return tb.ToC(s.AsStr(), out)
+    }
+}
+function FromText(int type, unsigned char[] s, ref COut out, unsigned char[] text) {
+    string t = tb.FromC(s)
+    Out(bv.FromText(type, t.AsStr()), ref out, text)
+}
+function Infer(unsigned char[] s, ref COut out, unsigned char[] text) {
+    string t = tb.FromC(s)
+    Out(bv.Infer(t.AsStr()), ref out, text)
+}
+function Converted(unsigned long w, ref CValue self, ref CValue v, ref COut out, unsigned char[] text) {
+    var empty = bv.EmptyWorld()
+    unsafe {
+        ptr<bv.World> p = WithWorld(w, ref empty)
+        Out(bv.Converted(ref *p, In(ref self), In(ref v)), ref out, text)
+    }
+}
+function TypeName(int t, unsigned char[] out) -> unsigned long { return tb.ToC(bv.TypeName(t), out) }
+function TypeFromName(unsigned char[] s, ref int out) -> bool {
+    string t = tb.FromC(s)
+    return bv.TypeFromName(t.AsStr(), ref out)
+}
+
+function BoardCreate() -> unsigned long {
+    unsafe {
+        ptr<bv.Board> h = mem.Alloc(SizeOf<bv.Board>()) as ptr<bv.Board>
+        *h = bv.EmptyBoard()
+        return h as unsigned long
+    }
+}
+function BoardDestroy(unsigned long b) {
+    if (b == 0) { return }
+    unsafe {
+        ptr<bv.Board> p = B(b)
+        bv.Board gone = *p
+        mem.Free(p as ptr<unsigned char>, SizeOf<bv.Board>())
+    }
+}
+function BoardSet(unsigned long b, unsigned long w, unsigned char[] name, ref CValue v) {
+    if (b == 0) { return }
+    string n = tb.FromC(name)
+    var empty = bv.EmptyWorld()
+    unsafe {
+        ptr<bv.World> p = WithWorld(w, ref empty)
+        bv.Set(ref *B(b), ref *p, n.AsStr(), In(ref v))
+    }
+}
+function BoardDeclare(unsigned long b, unsigned char[] name, ref CValue v) {
+    if (b == 0) { return }
+    string n = tb.FromC(name)
+    unsafe { bv.Declare(ref *B(b), n.AsStr(), In(ref v)) }
+}
+function BoardRemove(unsigned long b, unsigned char[] name) {
+    if (b == 0) { return }
+    string n = tb.FromC(name)
+    unsafe { bv.Remove(ref *B(b), n.AsStr()) }
+}
+function BoardClear(unsigned long b) {
+    if (b == 0) { return }
+    unsafe { bv.Clear(ref *B(b)) }
+}
+function BoardCount(unsigned long b) -> unsigned long {
+    if (b == 0) { return 0 }
+    unsafe { return (*B(b)).entries.Length() }
+}
+function BoardVersion(unsigned long b) -> unsigned int {
+    if (b == 0) { return 0 }
+    unsafe { return (*B(b)).version }
+}
+function BoardEntry(unsigned long b, unsigned long i, unsigned char[] name, ref COut out, unsigned char[] text)
+    -> unsigned long {
+    if (b == 0) { return 0 }
+    unsafe {
+        ptr<bv.Board> p = B(b)
+        if (i >= (*p).entries.Length()) { return 0 }
+        bv.Value v = bv.Copy((*p).entries[i].value)
+        Out(v, ref out, text)
+        string n = (*p).entries[i].name.Copy()
+        return tb.ToC(n.AsStr(), name)
+    }
+}
+function BoardGetNumber(unsigned long b, unsigned char[] name, float fallback) -> float {
+    if (b == 0) { return fallback }
+    string n = tb.FromC(name)
+    unsafe { return bv.GetNumber(ref *B(b), n.AsStr(), fallback) }
+}
+function BoardGetBool(unsigned long b, unsigned char[] name, bool fallback) -> bool {
+    if (b == 0) { return fallback }
+    string n = tb.FromC(name)
+    unsafe { return bv.GetBool(ref *B(b), n.AsStr(), fallback) }
+}
+function BoardGetString(unsigned long b, unsigned long w, unsigned char[] name, unsigned char[] fallback,
+                        unsigned char[] out) -> unsigned long {
+    string n = tb.FromC(name)
+    string f = tb.FromC(fallback)
+    if (b == 0) { return tb.ToC(f.AsStr(), out) }
+    var empty = bv.EmptyWorld()
+    unsafe {
+        ptr<bv.World> p = WithWorld(w, ref empty)
+        string s = bv.GetString(ref *B(b), ref *p, n.AsStr(), f.AsStr())
+        return tb.ToC(s.AsStr(), out)
+    }
+}
+function BoardGetVector(unsigned long b, unsigned long w, unsigned char[] name, v3.Vec3 fallback, ref v3.Vec3 out) {
+    if (b == 0) {
+        out = fallback
+        return
+    }
+    string n = tb.FromC(name)
+    var empty = bv.EmptyWorld()
+    unsafe {
+        ptr<bv.World> p = WithWorld(w, ref empty)
+        out = bv.GetVector(ref *B(b), ref *p, n.AsStr(), fallback)
+    }
+}
+
+export "C" "okay_bt_" {
+    world_create = WorldCreate
+    world_destroy = WorldDestroy
+    as_number = AsNumber
+    as_bool = AsBool
+    is_set = IsSet
+    as_string = AsString
+    as_vector = AsVector
+    equals = Equals
+    to_text = ToText
+    from_text = FromText
+    infer = Infer
+    converted = Converted
+    type_name = TypeName
+    type_from_name = TypeFromName
+    board_create = BoardCreate
+    board_destroy = BoardDestroy
+    board_set = BoardSet
+    board_declare = BoardDeclare
+    board_remove = BoardRemove
+    board_clear = BoardClear
+    board_count = BoardCount
+    board_version = BoardVersion
+    board_entry = BoardEntry
+    board_get_number = BoardGetNumber
+    board_get_bool = BoardGetBool
+    board_get_string = BoardGetString
+    board_get_vector = BoardGetVector
+}

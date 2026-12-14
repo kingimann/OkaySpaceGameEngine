@@ -1,0 +1,64 @@
+module okay.bench
+import okay.os
+import okay.text
+
+// okay.bench: the benchmarks of `okayscript bench` (docs/design/okayscript_workflow.md). Our own design and code.
+//
+//   @bench function SumToAMillion() { ... }   a benchmark: a function with no parameters and no result, in a module
+//                                             file that imports okay.bench (`okayscript bench` finds it)
+//   bench.Keep(x)                             use a result so the optimizer cannot drop the work that made it
+//
+// `okayscript bench` builds each file once (a release build unless --debug), then runs each benchmark in its own
+// process: first once, to see how long one call takes, then enough calls to fill the time asked for (--time, 200 ms
+// by default), several times over (--runs, 5 by default). It reports the median time per call, the fastest run and
+// the calls per run.
+
+// Marks a benchmark function (read by `okayscript bench`; it changes nothing in the function).
+public attribute bench
+
+long g_sink = 0
+double g_sinkF = 0.0
+
+// Uses a whole number so the work that made it is not optimized away.
+public function Keep(long x) {
+    g_sink = g_sink ^ x
+}
+
+// Uses a floating-point number so the work that made it is not optimized away.
+public function KeepDouble(double x) {
+    g_sinkF = g_sinkF + x
+}
+
+// Used by the program `okayscript bench` makes: whether the benchmark it was started for (its first argument) is
+// `name`.
+public function RunnerPicked(string_view name) -> bool {
+    List<string> args = os.Args()
+    return args.Length() >= 2 && args[1].AsStr() == name
+}
+
+// How many calls this run makes (the program's second argument; 1 when it has none).
+public function Count() -> long {
+    List<string> args = os.Args()
+    long n = 1
+    if (args.Length() >= 3) {
+        if (!text.ParseI64(args[2].AsStr(), ref n) || n < 1) {
+            n = 1
+        }
+    }
+    return n
+}
+
+// The clock at the start of a run.
+public function Start() -> long {
+    return os.MonotonicNs()
+}
+
+// Ends a run: writes "bench-ns <elapsed nanoseconds> <calls>" (with the sinks folded in, so they stay live) for
+// `okayscript bench` to read.
+public function Stop(long start, long calls) {
+    long elapsed = os.MonotonicNs() - start
+    if (g_sink == 1234567 && g_sinkF == 0.5) {
+        elapsed += 1
+    }
+    print($"bench-ns {elapsed} {calls}")
+}

@@ -236,7 +236,9 @@ Status: **Implemented**.
 
 Status: **Implemented** unless the row says **Planned**.
 
-Reserved by the lexer (never names): `var if else while for in function return true false break continue`.
+Reserved by the lexer (never names): `var if else while for in function return true false break continue`. Using one
+where a name is expected (`function F(int in)`) is OS1002, and the message says the word is reserved; `in` stays
+reserved by design, for `foreach (x in xs)` (design note 101).
 
 Words with a meaning in module files:
 
@@ -265,6 +267,7 @@ Words with a meaning in module files:
 | `is` | `x is T`, `if (x is T name)` on interface values; `x is Has(v)`, `x is None`, `t is Token.Number(n)` on enum values (round E1) |
 | `throws`, `throw`, `try`, `catch` | typed errors; `throw` also as a branch's value, `catch return` / `catch continue` / `catch break` (round E1) |
 | `with` | `v with { f = x }`: a changed copy of a struct value (round E1); not reserved (only after a value, before `{`) |
+| `repeat`, `until` | `repeat N { }` and `repeat { } until (c)` loops (design note 112, [details](Functions-and-Control-Flow#repeat)); not reserved (`repeat` only at the start of a statement before `{` or a count, `until` only after the block) |
 | `from` | `Case(from E e)` in an error enum: the case a `try` call's error `E` becomes (round E1); not reserved |
 | `None` | alone where a `T?` is wanted: the empty optional (round E1); a name otherwise |
 | `spawn` | `spawn F(args)` runs F on a new thread |
@@ -283,7 +286,8 @@ Words with a meaning in module files:
 | `dynamic` | the type of a [value whose kind is known while running](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running) (okay.dynamic) |
 
 There is no `null`, `new`, `delete`, `goto`, `static`, `private`, `protected`, `virtual`, `override`, `namespace`,
-`using`, `typedef` or `sizeof`. Using one is an unknown name (OS2001) or a syntax error (OS1002).
+`using`, `typedef` or `sizeof` (a type gets another name with
+[`type Name = Existing`](Data-Types-and-Variables#type-aliases)). Using one is an unknown name (OS2001) or a syntax error (OS1002).
 
 ## Literals
 
@@ -297,8 +301,14 @@ Status: **Implemented**.
 | hexadecimal | `0xFF`, `0X1f` | digits `0-9a-fA-F`; at most 64 bits (OS1001 otherwise) |
 | binary | `0b1010` | digits `0` and `1` |
 
-- There are no digit separators (`1_000` is OS1002), no octal form, and no suffixes (`5L`, `2u`, `1.0f` are OS2011:
-  "a number suffix is not in the language").
+- There are no digit separators (`1_000` is OS1001: `'1_000' is not a number`), no octal form, and no suffixes (`5L`,
+  `2u`, `1.0f` are OS2011: "a number suffix is not in the language").
+- A malformed number is refused where it is written (OS1001): two points (`1.2.3`), a letter glued on (`12abc`), a digit
+  that is not of the base (`0x12G4`, `0b102`), a hex or binary number past 64 bits, a value too large for a double
+  (`1e999`). Compiled programs and game scripts read numbers, escapes and character literals with the same code (one
+  lexer, since 2026-12-08), so they take the same values and give the same errors; `okayscript script` gives the value
+  the same type too, while game scripts in the engine keep it as a 32-bit float
+  ([Scripts and Programs](Scripts-and-Programs#the-same-text-the-same-numbers)).
 - A whole-number literal has no fixed type. It takes the type it is used as: the declared type of the variable, the
   parameter's type, or the other operand's type (`unsigned char a ...; a + 1000` makes `1000` an `unsigned char`, which does not fit:
   OS2003). When nothing decides, it is `int` (`var a = 5` is an `int`; `var a = 3000000000` is OS2003).
@@ -309,6 +319,11 @@ Status: **Implemented**.
 
 `1.5`, `0.25`, `.5`, `2e10`, `1.5e-7`, `3E+2`. A literal with `.` or an exponent is a float. It takes `double` unless the
 place it goes to is `float`. A `float` literal that does not fit is OS2003 (`3.5e38 does not fit in float`).
+A number with more than one `.` (`1.2.3`) is OS1001 (since 2026-12-08, design note 112; it was read as `1.2`).
+A float literal beside a whole-number variable is the same mix as two variables (`long a; 7.5 + a` is OS2012, "`+`
+mixes long and double: convert one side with `as`"), and beside a whole-number literal it makes the operation a double
+one, so `%`, `&`, `|`, `^` refuse it (`7.5 % 2` is OS2012, "`%` needs integers, found double", as `7.5 % 2.0` is);
+before 2026-12-08 both ran the operation on the float's bits as a whole number (design note 112).
 
 ### Booleans
 
@@ -337,8 +352,18 @@ Escapes in normal strings and character literals:
 | `\0` | the zero byte |
 | `\\`, `\"`, `\'` | backslash, double quote, single quote |
 | `\u{X...}` | the Unicode character with that hexadecimal number (1 to 8 hex digits) |
+| `\xHH` | the byte with that hexadecimal value (exactly two hex digits; design note 112) |
 
-Any other escape is OS1001 (`unknown escape \`\q\` in a character literal`). A string literal has type `string_view`.
+Any other escape is OS1001 (`unknown escape \`\q\` in a character literal`).
+
+`\xHH` (since 2026-12-08; the native compiler and `okayscript script` read it with the same code) puts one byte in the
+text. `\x00` to `\x7F` are the ASCII characters (the
+same as `\u{0}` to `\u{7F}`). `\x80` to `\xFF` are single bytes, not characters: `"\xFF"` is one byte long, while
+`"\u{FF}"` is `ÿ`, two bytes of UTF-8. So a string with them is valid UTF-8 only when its bytes make whole UTF-8
+sequences (`"caf\xC3\xA9"` is `"café"`); the compiler does not check that, and `.length` counts bytes. This is for
+binary data written as text, such as a file signature (`"\x89PNG\r\n\x1a\n"`). In a character literal only `\x00` to
+`\x7F` are allowed (a `char` holds a Unicode character, so `'\xE9'` is OS1001, which says to write `'\u{E9}'`). Fewer
+than two hex digits (`"\x4"`) is OS1001. A string literal has type `string_view`.
 A `string` is read as its `string_view` wherever a `string_view` is wanted (round E5, X28), under the view rule
 ([Memory Management](Memory-Management#views-of-strings)).
 
@@ -352,6 +377,7 @@ function main() {
     print(2.5e-3)
     print('x')
     print("tab\there \"quoted\" \u{41}")
+    print("\x48\x69 caf\xC3\xA9")
     print(@"no\escapes")
     print("""two
 lines""")
@@ -365,6 +391,7 @@ lines""")
 0.0025
 x
 tab	here "quoted" A
+Hi café
 no\escapes
 two
 lines
@@ -390,7 +417,8 @@ A hole may end with format marks after a `:`, our own short set, in this order (
 | `.N` | exactly N digits after the point (`float`, `double`; at most 30), rounded from the exact binary value with ties to the even digit, as C's `printf("%.Nf")` | `{2.675:.2}`, `{0.5:.0}` | `2.67`, `0` |
 
 A mark that does not fit the value (`x` on a double, `.2` on a long, `+` on text) is OS2152; one that is not in the
-set is OS2151.
+set is OS2151. `okayscript script` writes these marks the same way since 2026-12-12 (design note 220), and stops
+with OS2152 when the hole is written; a spec outside the set there is its older `format` spec.
 
 **What it compiles to.** `s.Append($"...")`, written as a statement on a string `s` in a variable or a field, appends
 each piece straight into `s`: the same calls as writing them by hand (a literal piece is `Append` of the text, one byte
@@ -463,7 +491,8 @@ OkayScript has exactly these names (since 2026-12-04, before which the types wer
 A type word cannot be the name of a variable declared right after another type word: `long signed = 1` is read as
 the type `long signed` and refused (OS2001 "unknown name \`long signed\`"). Pick another name.
 
-`void` is not a type of value (OS2002); `ptr<void>` is **Planned** (OS2011). `dynamic` is **Implemented** (okay.dynamic, [Data Types](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running)).
+`void` is not a type of value (OS2002), except in `ptr<void>`, a pointer to memory of no known type
+([Memory Management](Memory-Management#unsafe-and-raw-pointers), design note 116). `dynamic` is **Implemented** (okay.dynamic, [Data Types](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running)).
 
 ## Operators and precedence
 
@@ -476,7 +505,7 @@ From the tightest binding (1) to the loosest (13). Operators on one row group le
 |---|---|---|
 | 0 | `if (c) a else b` `match (v) { .. }` `throw E.Case` | a value chosen by a condition or a pattern; no value (round E1; the branches take whole expressions) |
 | 1 | `f(x)` `a[i]` `a[lo..hi]` `a.b` `a?.b` `F(x) catch v` `F(x) catch return v` `v with { f = x }` | call, index, slice, field or method, the same only when `a` holds a value, call with a fallback value or a way out, changed copy |
-| 2 | `-x` `!x` `*p` `&x` `(T)x` `try F(x)` `spawn F(x)` | negate, not, read through pointer, address of, C-style cast, pass an error on, start a thread |
+| 2 | `-x` `!x` `~x` `*p` `&x` `(T)x` `try F(x)` `spawn F(x)` | negate, not, bitwise not, read through pointer, address of, C-style cast, pass an error on, start a thread |
 | 3 | `x as T` `x is T` `x is Case(..)` | convert; test an interface value's struct; test an enum value against a pattern |
 | 4 | `*` `/` `%` `*%` | multiply, divide, remainder, multiply wrapping |
 | 5 | `+` `-` `+%` `-%` | add, subtract, and the same wrapping (two's complement, in every build) |
@@ -490,9 +519,13 @@ From the tightest binding (1) to the loosest (13). Operators on one row group le
 | 13 | `\|\|` | logical or (the right side runs only if the left is false) |
 | 14 | `??` | the value inside a `T?`, or the right side (run only for None); `a ?? b ?? c` is `a ?? (b ?? c)` |
 
-Not operators in OkayScript (each is refused): the ternary `c ? a : b`, `~` (bitwise not; write `x ^ -1` for a signed
-integer, `x ^ 0xFFFFFFFF` for an `unsigned int`), `??=`, chained assignment `a = b = c`, `++`/`--` inside an expression (`print(x++)`),
-`<<=`, `>>=`, `&=`, `|=`, `^=`, `**`, and `+` on strings. Note that `as` binds tighter than `*`: `a * 2 as long` is
+`~x` (bitwise not, design note 82) turns every bit of a whole number around; the result has `x`'s type (`~0` is
+4294967295 as an `unsigned int`, -1 as an `int`). It takes any integer type, and a type parameter with
+`T: math.Integer`, and every integer SIMD vector (`~v` is `v.Not()`, every bit of every lane; design note 112); on a
+float, `bool` (use `!`), `char` or a float vector it is OS2012. Constants with `~` are worked out while compiling.
+
+Not operators in OkayScript (each is refused): the ternary `c ? a : b`, `??=`, chained assignment `a = b = c`, `++`/`--` inside an expression (`print(x++)`),
+`**`, and `+` on strings. Note that `as` binds tighter than `*`: `a * 2 as long` is
 `a * (2 as long)`.
 
 Rules for the operands:
@@ -510,6 +543,15 @@ Rules for the operands:
 - **Shifts**: an `unsigned char` or `unsigned short` shifted left by a constant not below its width, where a wider
   unsigned type is wanted, is computed in that type (`unsigned int w = b << 24`, round E1); otherwise a constant shift
   past the width is OS2015.
+- **Bit assignments** `<<= >>= &= |= ^=` (**Implemented** in the native compiler, design note 116, and in the script
+  VM since 2026-12-10, design note 137, on a name, a field and a list item): `a <<= n` is `a = a << n` with the place `a` read once, and the same for the others. The place
+  must be a whole number (a float is OS2012); `&= |= ^=` take a value of the place's type, the shifts a count of any
+  integer type, with the checks of `<<` and `>>` (a constant count past the width is OS2015, a run-time one panics).
+  The operator is written with nothing between its characters (`a & = b` is OS1002).
+- **Bit functions** (**Implemented** in the native compiler, design note 116): what has no operator is in okay.math:
+  `math.CountOnes(x)`, `math.LeadingZeros(x)`, `math.TrailingZeros(x)`, `math.RotateLeft(x, n)`,
+  `math.RotateRight(x, n)`, `math.SwapBytes(x)`, for every integer type
+  ([Standard Library Reference](Standard-Library-Reference#built-in-functions-compiler-intrinsics)).
 - **Optionals** `??`, `?.` need a `T?` on the left (OS2002).
 - **Structs** have operators only through methods with fixed names: `Plus` (`+`), `Minus` (`-`), `Times` (`*`),
   `Divide` (`/`), `Remainder` (`%`), `Negate` (unary `-`), `Equals` (`==`, `!=`), `Compare` (`<`, `<=`, `>`, `>=`; it
@@ -523,6 +565,20 @@ Rules for the operands:
   result does not fit (integer overflow). `--release` makes the overflow cases wrap (two's complement); the others
   always panic. Float operations never panic (`1.0 / 0.0` is `inf`).
 - **At compile time**: a constant division by zero or shift past the width is OS2015.
+
+```okayscript run
+unsigned int flags = 1
+flags <<= 4      // 16
+flags |= 3       // 19
+flags ^= 1       // 18
+flags &= 0x1E    // 18
+flags >>= 1      // 9
+print(flags)
+```
+
+```output
+9
+```
 
 ```okayscript run
 print(2 + 3 * 4)
@@ -620,7 +676,7 @@ Status: **Implemented** unless marked.
 | `if` | `if (cond) stmt [else stmt]` | `cond` must be `bool`; braces optional |
 | `while` | `while (cond) stmt` | |
 | `for` | `for (init; cond; step) stmt` | each part may be left out; `for (;;)` loops forever; a variable declared in `init` lives in the loop only |
-| range `for` | `for i in a..b stmt` | round E6: a to b - 1, b worked out once, `i` read only ([Ranges](Arrays-and-Collections#ranges)) |
+| range `for` | `for i in a..b stmt` | round E6 (the script VM too since 2026-12-10, design note 125): a to b - 1, b worked out once, `i` read only ([Ranges](Arrays-and-Collections#ranges)); a `{` after `b` starts the body, so `b` may be `lib.COUNT`; a struct literal there goes in parentheses (design note 82) |
 | `foreach` | `foreach (x in e)`, `foreach (i, x in e)`, `foreach (k, v in map)`, `foreach (ref x in e)` | over arrays, slices, `string_view` (characters; `i` is the byte offset), `List`, `Map`, a range, a struct with `Next() -> T?`, and [queries](Arrays-and-Collections#queries); the names are read-only (OS2006) unless `ref` (round E6: changes the item in place); `var` may be written before a name |
 | `ref` local | `ref var x = place`, `ref T x = place` | round E6: x is the place itself ([below](#ref-locals)) |
 | tuple variables | `var (a, b) = tuple` | round E6: takes a tuple apart; `_` skips an item ([below](#tuples)) |
@@ -633,7 +689,8 @@ Status: **Implemented** unless marked.
 | `unsafe` block | `unsafe { ... }` | pointers, raw system calls |
 | `defer` | `defer stmt` | round E8: `stmt` runs at every way out of the block (its end, `return`, `break`, `continue`, an error), the latest `defer` first; only directly in a block (OS2183); it cannot leave its own code (OS2184), and what it uses cannot move before it runs (OS2185) or be a view or a name pointing into another variable (OS2186). A panic does not run it. Details: [Memory Management](Memory-Management#defer-code-that-runs-when-a-block-is-left) |
 | `do`-`while` | `do stmt while (cond)` | the body runs once before the condition is first tested; `continue` goes to the condition; `do` without `while (cond)` after the body is OS1002 ([details](Functions-and-Control-Flow#do-while)) |
-| `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
+| `repeat` | `repeat N { ... }`, `repeat { ... } until (cond)` | design notes 112 and 125, the native compiler and the script VM: N (a whole number, worked out once) rounds, none for zero or less, the `for i in a..b` head rule for the `{`; the `until` form runs the block once before the condition is first tested and stops when it is `true`; `continue` goes to the condition ([details](Functions-and-Control-Flow#repeat)) |
+| `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`, `panic_hook`, `object`, `freestanding`, `hosted` (a linux-x64 program that loads libraries); only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
 | `when` on a type | `when T == float { ... } [else when T != long { ... }] [else { ... }]`; also `T == List` (any List), `T == enum`, `T : math.Integer` (round E4) | in a generic: a choice made for each type it is made for (round E2, [below](#a-choice-by-type)); OS2123 outside a generic |
 
 Patterns of `match`: `_` (anything), a name (takes the value), a literal (`1`, `-1`, `'a'`, `"text"`, `true`), a range
@@ -707,6 +764,7 @@ destructor() { body }                                            in a struct or 
 extend Type [: Iface, Iface] { methods }                        methods (and interfaces) added to a struct or class
 when cond { items } [else when cond { items }] [else { items }] items kept only for some targets or build kinds
 [public] const [T] NAME = value                                  constant, worked out while compiling
+[public] const T[N] NAME = value, [public] const T[] NAME = [..]  constant array: data that is only read
 [public] T name [= value]                                        module variable (zero when no value)
 [public] var name = value                                        module variable, type from the value
 [public] threadlocal T name [= value]                            one copy per thread
@@ -758,6 +816,12 @@ function main() -> int {
 
 `const N = 4` without a type acts like a literal: it takes the type it is used as. With a type it has that type.
 
+A **constant array** (design note 82, native compiler, every target) is written at module level as
+`const T[N] NAME = value` or `const T[] NAME = [a, b, c]` (the length is the literal's). It is data in the program that
+is only read: index it, read `.length`, walk it with `foreach`, copy it (`var t = NAME`). Changing an item, assigning
+it, `ref` to an item, `&` of it, lending it as a slice (a slice can change its items) and `NAME[a..b]` are refused
+(OS2022); copy it to do those. Details: [Data Types and Variables](Data-Types-and-Variables#constant-arrays).
+
 ## Generics and constraints
 
 Status: **Implemented**. A generic function, struct, class, enum or interface takes type parameters (`<T>`, `<K, V>`);
@@ -765,7 +829,15 @@ each distinct list of type arguments makes one copy, checked and compiled like h
 costs what the type's own function would ([Structures and Objects](Structures-and-Objects#generics)). A constraint
 `T: I` (several: `T: I + J`) says what a type argument must have; a generic with constraints is checked once against
 them, so inside it a `T` has only what they give (OS2124, OS2010), and a type argument that does not meet them is
-OS2062.
+OS2062. An interface's own type parameters may have constraints too (`interface Ranked<T: Ordered>`, 2026-12-10).
+
+A **`const` type parameter** (2026-12-10, design notes 122 and 123) takes a value known while compiling instead of a
+type: `struct Fixed<T, const unsigned long N> { public T[N] items }`, used as `Fixed<int, 4>` or `Fixed<T, N * 2>`.
+Its type is a whole-number type, `bool` or `char`; the value is a literal, a constant or `+ - * / %` on them
+(`(N + 1) * 2` may start with a bracket); inside the generic it reads as a typed constant (expressions, array sizes,
+other type arguments, `when N == 4`); a call works it out from a `T[N]` or a `Fixed<T, N>` argument; a default
+(`const int H = W`) fills a left-out last argument. Each value is its own copy. See
+[Functions and Control Flow](Functions-and-Control-Flow#const-type-parameters) for the rules and errors.
 
 ### Built-in constraints
 
@@ -927,7 +999,9 @@ Round E6 (X18, owner default 12). `(T, U)` is a value of two items (up to four) 
 back by a function (`-> (long, long)`) and taken apart by `var (a, b) = value` (`_` skips an item; an item that owns
 something, such as a `string`, names its place in the hidden tuple, which cleans it up). `==`, `<`, Hash and Copy come
 from the items, `print` writes `(a, b)`, and a tuple can be a Map key. Its items cannot be read by name (OS2162): take it
-apart, or use a struct, whose fields have names.
+apart, or use a struct, whose fields have names. `okayscript script` has them too since 2026-12-12 (design note 217): the
+same values, unpacking, `==`, order, printing, Map keys and sorting, a tuple type's items converted and checked, and
+the same refusals (OS2162, OS2002).
 
 ```okayscript run
 function DivMod(long a, long b) -> (long, long) {
@@ -957,9 +1031,17 @@ rook
 Round E6 (X21). `ref var x = place` (or `ref T x = place`, T the place's own type) names a place that exists: a
 variable, a field or item of one, a slice's item, or a call with a `ref` result (`items.At(i)`, `items[i]`,
 `map.At(key)`). Changing x changes the place. Like a `match` name, x points into its variable: after that variable is
-changed, moved or lent with `ref`, x cannot be used (OS2059), so it never sees memory that moved. x can change the
+changed, moved or lent with `ref`, x cannot be used (OS2059), so it never sees memory that moved. Only a change that
+can reach x's place counts: after `ref var b = w.bodies.At(0)`, changing `w.steps` or pushing to another List of `w`
+leaves b usable, while `w.bodies.Push(..)` or `w = ..` ends it. x can change the
 place when the place can be changed (`At`, or `[ ]` on a List the function may change); otherwise it is read only
-(OS2006). A new value or a field of a class object is OS2161.
+(OS2006). A new value or a field of a class object is OS2161. A place inside a place is fine
+(`ref var b = s.actions.At(i).bindings.At(j)`, `grid.At(i).At(j)`; design note 101): x points into `s`, and a change
+to `s` that can reach the path ends it. x ends with its block: once the block is left, its
+variable can be changed or lent again freely, also inside a later loop (since 2026-12-07; before, a `ref` local from
+an earlier loop made `for ... { Change(ref list) }` fail with OS2059, design note 95). A loop that changes or lends the
+variable while x is still in scope is fine when the loop does not read x (design note 101); one that reads x is OS2059
+(the next round would read it after the change).
 
 ```okayscript run
 List<long> xs = List<long>()
@@ -976,6 +1058,39 @@ print(a[1])
 ```output
 14
 20
+```
+
+Two `ref`s to different parts of one value can be given to one call: different fields, and two items of one List,
+which the call checks while the program runs (a panic when they are the same item).
+
+```okayscript run
+struct Body {
+    public float v
+}
+struct World {
+    public List<Body> bodies
+    public int steps
+}
+function Apply(ref Body a, ref Body b, float j) {
+    a.v -= j
+    b.v += j
+}
+World w = World { bodies = List<Body>(), steps = 0 }
+w.bodies.Push(Body { v = 1.0 })
+w.bodies.Push(Body { v = 2.0 })
+long i = 0
+long k = 1
+Apply(ref w.bodies[i as unsigned long], ref w.bodies[k as unsigned long], 0.5)
+ref var first = w.bodies.At(0)
+w.steps += 1
+first.v += 10.0
+print(w.bodies[0].v)
+print(w.bodies[1].v)
+```
+
+```output
+10.5
+2.5
 ```
 
 ## Modules and imports
@@ -1065,9 +1180,10 @@ Status: **Implemented**. These need no import.
 
 | Function | What it does |
 |---|---|
-| `print(x)` | writes one integer, float, `bool`, `char` or `string_view` and a newline (round E3: also anything with text: a `string`, an enum, an array, a `List`, a `Map`, a `T?`, a struct with `AppendText`); `print()` only a newline; anything else is OS2002, more than one argument OS2005 |
-| `panic("message")` | ends the program with `panic: message`, a stack trace and exit code 70; the message must be a literal (OS2002) |
-| `SizeOf<T>()` | the size of `T` in bytes, an `unsigned long` constant |
+| `print(x)` | writes one integer, float, `bool`, `char` or `string_view` and a newline (round E3: also anything with text: a `string`, an enum, an array, a `List`, a `Map`, a `T?`, a struct with `AppendText`); `print()` only a newline; `print(a, b, ..)` writes the values with a space between them, as `print($"{a} {b} ..")` (2026-12-10; the script VM writes the same); anything else is OS2002 |
+| `panic(message)` | ends the program with `panic: message`, a stack trace and exit code 70; the message is any text (a literal, a `string_view`, a `string`, `$".."`; since 2026-12-12), a number is OS2002 |
+| `SizeOf<T>()` | the size of `T` in bytes, an `unsigned long` constant (an array size may be one directly, 2026-12-10) |
+| `AlignOf<T>()` | the alignment of `T` in bytes (its address is always a multiple of it), an `unsigned long` constant (2026-12-10, design note 150) |
 | `NeedsCleanup<T>()` | whether `T` needs cleanup, a `bool` constant |
 | `Hash(x)` | an `unsigned long` hash of an integer, `bool`, `char`, `string_view`, a float (round E3), or anything with `x.Hash()`: a struct with `function Hash(this) -> unsigned long`, an array, an enum with values |
 | `Equal(a, b)` | equality for map keys: numbers, `string_view`, or a struct with `Equals` |
@@ -1083,7 +1199,7 @@ Status: **Implemented**.
 
 These need an `unsafe { }` block or an `unsafe` function (OS2009 otherwise): `&x` (address of a variable, field,
 element), `*p` (read or write through a pointer), `p[i]`, `p[a..b]` (a slice from a pointer), `p + n`, `p - n` (in
-elements), `as` between pointers and integers or two pointer types, calls of `unsafe` functions, calls of `extern "C"` functions and C function pointers,
+elements), `q - p` (the elements between two pointers of one type), `as` between pointers and integers or two pointer types, calls of `unsafe` functions, calls of `extern "C"` functions and C function pointers,
 `CleanupAt`, and the raw system calls `sys.Syscall0` to `sys.Syscall6` of `okay.arch.linux_x64`. Holding or copying a
 pointer needs no `unsafe`. Round E8: slices, `ref` parameters, `math.Bits` and `export "C"` lists do most of what
 pointers were used for, without `unsafe` ([Safe forms instead of pointers](Memory-Management#safe-forms-instead-of-pointers)).
@@ -1122,6 +1238,16 @@ statement, `extend`, `import`) is OS2130.
 - **Words an attribute takes** (round E4): `attribute json(skip, required, names, strict)` lists the plain words it takes;
   any other word written with it (`@json(skp)`) is OS2141, so a misspelt word is a mistake, not ignored. An attribute
   declared without a list takes any word.
+- **`@c_layout`** (the compiler's, 2026-12-10, design note 122) before a struct is the checked promise that it has
+  C's layout and can be handed to C field by field: fields in the order written, each at the next offset its alignment
+  allows, the size a multiple of the largest alignment (the System V and Windows x64 rule, which every struct already
+  follows; the attribute keeps it so if the compiler ever reorders other structs). Each field must have a C type:
+  numbers, `bool`, `char` (32 bits), plain enums (their number type), `ptr<T>`, C function pointers
+  (`extern "C" (T) => R`), arrays of those and other `@c_layout` structs. Refused (OS2130, naming the field and what to
+  use instead): `string`, `string_view`, slices, `List` and the other library types, classes, `weak`, function values,
+  interface values, enums with data and `T?`, SIMD vectors, a struct without `@c_layout`; also `@c_layout` with
+  `@packed` (C has no packed structs), on a struct with no fields or with a destructor, with arguments, or before
+  anything but a struct. `@align(n)` may go with it (C's `_Alignas` on the first field gives the same layout).
 - **`@zeroable`** (the compiler's, round E4) before a struct that has a constructor says that zero bytes are a value of
   it too, so a struct holding one can start as zeros (`T()`). `string` has it: its zero is the empty text.
 - An unknown attribute, wrong arguments or a misplaced one is OS2130.
@@ -1152,8 +1278,23 @@ print(h.size)
 42
 ```
 
-`@c_layout` and `@section(".x")` from design note 1.4 are not added: every struct already has the C layout, and
-nothing places code in sections of its own yet (**Planned**).
+```okayscript run
+@c_layout
+struct Record {
+    public unsigned char kind
+    public int length
+    public double scale
+    public bool done
+}
+
+print(SizeOf<Record>())
+```
+
+```output
+24
+```
+
+`@section(".x")` from design note 1.4 is not added: nothing places code in sections of its own yet (**Planned**).
 
 ## What the compiler refuses
 

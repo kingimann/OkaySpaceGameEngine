@@ -1,0 +1,18 @@
+123 -9223372036854775808 -1
+-2
+NotANumber
+255 18446744073709551615 7 9
+2500.0 -0.125 -1.0 -2.0 0.5
+true abAB
+false abAB
+true [a b c]
+true
+2023-11-14T21:13:20.500Z
+false
+2023-11-14T21:13:20.500Z
+0.75 6
+0.75 0
+state: 73 true true true
+false
+false
+true 77

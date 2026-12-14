@@ -344,7 +344,9 @@ int main() {
         PolyMesh pm = PolyMesh::FromMesh(Mesh::Cube(1.0f));
         CHECK_EQ((int)pm.faces.size(), 6);
         UnwrapReport rep;
-        CHECK(Unwrap(pm, {}, UnwrapOptions(), &rep));
+        UnwrapOptions oneCut;
+        oneCut.maxDensitySpread = 0;   // the cut alone (by default the uneven piece is then split by facing)
+        CHECK(Unwrap(pm, {}, oneCut, &rep));
         CHECK_EQ(rep.islands, 1);
         CHECK_EQ(rep.openedClosed, 1);
         CHECK(rep.seamsAdded >= 1);

@@ -1,0 +1,3 @@
+// A T[N] array literal gives N values (OS2002)
+long[3] b = [1, 2]
+print(b)

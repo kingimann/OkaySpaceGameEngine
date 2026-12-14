@@ -98,6 +98,7 @@ public:
             c.meshesDrawn = s->LastStats().items;
             c.instancedDraws = s->LastStats().instancedDraws;
             c.instances = s->LastStats().instances;
+            c.meshesCulled = s->LastStats().occlusionCulled;   // left out of the colour pass by occlusion culling
         }
         return c;
     }

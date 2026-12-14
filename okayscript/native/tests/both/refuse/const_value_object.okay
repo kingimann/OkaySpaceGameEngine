@@ -1,0 +1,6 @@
+// Not an object (OS2002)
+struct P {
+    public long x
+}
+const P p = P { x = 1 }
+print(p.x)

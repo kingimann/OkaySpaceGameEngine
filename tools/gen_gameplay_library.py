@@ -6,7 +6,7 @@ its plain-English name, help line, topic and level, and the scene test that
 proves it works. The same list writes:
 
   engine/include/okay/VisualScript/NodesGameplayLib.hpp   the runtime nodes
-  engine/include/okay/VisualScript/gplib_rows.inc         pin types
+  engine/include/okay/VisualScript/gplib_rows.inc         block-table rows (pins, labels, exits)
   editor/generated/gplib_*.inc                            registry, names, help, topic, level, playground
   tests/test_vs_gameplay_library.cpp                      one scene test per node
   examples/visual_script/playground/gl_*.okayvs           one playground graph per topic
@@ -489,14 +489,14 @@ inline std::unique_ptr<VsNode> MakeGameplayLibNode(const std::string& type) {{
 '''
     (ROOT / "engine/include/okay/VisualScript/NodesGameplayLib.hpp").write_text(header)
 
-    rows, reg, names, helps, places, levels, pg = [], [], [], [], [], [], []
+    rows, names, helps, places, levels, pg = [], [], [], [], [], []
     for n in NODES:
-        rows.append(f'        {{"{n["type"]}", {"true" if n["exec"] else "false"}, "{letters(n["ins"])}", "{letters(n["outs"])}"}},')
-        eouts = ", ".join(f'"{p}"' for p in (n["exec_outs"] or ([""] if n["exec"] else [])))
-        dins = ", ".join(f'"{s[0]}"' for s in n["ins"])
-        douts = ", ".join(f'"{s[0]}"' for s in n["outs"])
-        reg.append(f'        {{"{n["type"]}", "{n["title"]}", {n["reg"]}, {"true" if n["exec"] else "false"}, {{{eouts}}}, {{{dins}}}, {{{douts}}}, 0, nullptr}},')
-        names.append(f'    {{"{n["type"]}", VsNameKind::{kind_of(n)}, "{n["title"]}", "{n["title"]}", "", nullptr, 0, nullptr, 0}},')
+        # One block-table row (engine/src/VisualScript/VsTypes.cpp): exits, then per pin "letter:label;".
+        eouts = "".join(f"{p};" for p in (n["exec_outs"] or ([""] if n["exec"] else [])))
+        dins = "".join(f"{letters([s])}:{s[0]};" for s in n["ins"])
+        douts = "".join(f"{letters([s])}:{s[0]};" for s in n["outs"])
+        rows.append(f'        {{"{n["type"]}", "{n["title"]}", {n["reg"]}, {"true" if n["exec"] else "false"}, "{eouts}", "{dins}", "{douts}", 0, nullptr}},')
+        names.append(f'    {{"{n["type"]}", VsNameKind::{kind_of(n)}, "{n["title"]}", "{n["title"]}", ""}},')
         helps.append(f'        {{"{n["type"]}", "{n["help"]}"}},')
         sub = f', "{n["sub"]}"' if n["sub"] else ""
         places.append(f'    if (std::strcmp(type, "{n["type"]}") == 0) return VsAt("{n["topic"]}"{sub});')
@@ -505,7 +505,6 @@ inline std::unique_ptr<VsNode> MakeGameplayLibNode(const std::string& type) {{
     (ROOT / "engine/include/okay/VisualScript/gplib_rows.inc").write_text("\n".join(rows) + "\n")
     gen = ROOT / "editor/generated"
     gen.mkdir(exist_ok=True)
-    (gen / "gplib_reg.inc").write_text("\n".join(reg) + "\n")
     (gen / "gplib_names.inc").write_text("\n".join(names) + "\n")
     (gen / "gplib_help.inc").write_text("\n".join(helps) + "\n")
     (gen / "gplib_place.inc").write_text("\n".join(places) + "\n")

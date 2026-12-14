@@ -1,0 +1,152 @@
+// JavaScript interop on wasm32 (docs/design/okayscript_wasm.md): `extern "C"` functions are JavaScript functions the
+// page gives the loader, `export "C"` functions are what JavaScript can call. run_interop.js loads this module with the
+// imports below, runs main, then calls the exports and checks every answer.
+module numbers
+
+extern "C" function js_add(int a, int b) -> int
+extern "C" function js_scale(double x) -> double
+extern "C" function js_half(float x) -> float
+extern "C" function js_big(long a, unsigned long b) -> long
+extern "C" function js_note(long n)
+extern "C" function js_say(string_view text, int times) -> int
+
+export "C" function Add(int a, int b) -> int {
+    return a + b
+}
+
+export "C" function Mix(long a, double b, float c, bool d, unsigned int e) -> double {
+    double r = (a as double) + b + (c as double) + (e as double)
+    if (d) {
+        r = -r
+    }
+    return r
+}
+
+export "C" function Through(int x) -> int {
+    unsafe {
+        return js_add(x, 100) * 2
+    }
+}
+
+export "C" function Big(long a) -> long {
+    unsafe {
+        return js_big(a, 3) + 1
+    }
+}
+
+export "C" function Nothing() {
+    unsafe {
+        js_note(7)
+    }
+}
+
+function Fib(int n) -> int {
+    if (n < 2) {
+        return n
+    }
+    return Fib(n - 1) + Fib(n - 2)
+}
+
+export "C" function FibOf(int n) -> int {
+    return Fib(n)
+}
+
+// text both ways: a JavaScript string in (copied into the heap by the loader for the call), a string_view back
+export "C" function CountBytes(string_view text) -> long {
+    return text.Length() as long
+}
+
+export "C" function Greeting() -> string_view {
+    return "Hello from OkayScript, é"
+}
+
+export "C" function SayTwice(string_view text) -> int {
+    unsafe {
+        return js_say(text, 2)
+    }
+}
+
+// slices of numbers both ways: a JavaScript typed array (or array) in, copied into the heap for the call, the changed
+// values copied back into the typed array; a JavaScript function given a typed array over the program's memory
+extern "C" function js_fill(int[] into)
+
+export "C" function SumInts(int[] xs) -> long {
+    long total = 0
+    foreach (x in xs) {
+        total += x as long
+    }
+    return total
+}
+
+export "C" function ScaleAll(double[] v, double k) {
+    for (unsigned long i = 0; i < v.length; i++) {
+        v[i] = v[i] * k
+    }
+}
+
+export "C" function Checksum(const unsigned char[] data) -> int {
+    int total = 0
+    foreach (b in data) {
+        total += b as int
+    }
+    return total
+}
+
+export "C" function Filled() -> int {
+    int[4] a
+    unsafe {
+        js_fill(a[0..4])
+    }
+    return a[0] + a[1] + a[2] + a[3]
+}
+
+// structs in C's layout both ways: a JavaScript object in (written into a copy), a struct result back as an object,
+// and a JavaScript function given an object and giving one back
+struct Point {
+    public double x
+    public double y
+}
+
+struct Box {
+    public Point low
+    public Point high
+    public int[2] tags
+    public bool open
+    public long id
+}
+
+extern "C" function js_mirror(Point p, double k) -> Point
+
+export "C" function Area(Box b) -> double {
+    double area = (b.high.x - b.low.x) * (b.high.y - b.low.y)
+    return if (b.open) area + (b.tags[0] + b.tags[1]) as double else -area
+}
+
+export "C" function Grow(Box b, double by) -> Box {
+    Box out = b
+    out.high.x = b.high.x + by
+    out.high.y = b.high.y + by
+    out.tags[1] = b.tags[1] * 10
+    out.open = !b.open
+    out.id = b.id + 1
+    return out
+}
+
+export "C" function Mirrored(Point p) -> double {
+    Point q = Point { x = 0.0, y = 0.0 }
+    unsafe {
+        q = js_mirror(p, 2.0)
+    }
+    return q.x * 100.0 + q.y
+}
+
+function main() {
+    unsafe {
+        print(js_add(2, 3))
+        print(js_scale(1.5))
+        print(js_half(5.0))
+        print(js_big(-9000000000, 2))
+        js_note(42)
+        print(js_say("from main", 3))
+    }
+}

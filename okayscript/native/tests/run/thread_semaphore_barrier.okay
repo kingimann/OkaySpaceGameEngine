@@ -1,0 +1,135 @@
+module thread_semaphore_barrier
+import okay.thread
+import okay.sync
+
+// sync.Semaphore and sync.Barrier (2026-12-12). Twelve threads go through a Semaphore of 3 places 200 times each; an
+// Atomic counts the threads inside and keeps the most ever seen, which must never pass 3. TryAcquire and AcquireFor
+// take a free place and give false when none is free (the timed one waits for a Release that only comes after it has
+// returned, so it runs out on every machine and in the ARM64 simulator). A Barrier of 5 threads runs 50 rounds: in each
+// round every thread adds 1 to that round's slot before Wait, and after Wait reads it; it must be 5 (nobody passed
+// before all had arrived), and Wait must name exactly one last thread per round. Expected values worked out by hand.
+sync.Atomic<long> inside
+sync.Atomic<long> most
+sync.Atomic<long> passes
+
+function Worker(sync.Semaphore places, long rounds) {
+    for i in 0..rounds {
+        places.Acquire()
+        long now = inside.Add(1, sync.Order.SeqCst) + 1
+        long seen = most.Load(sync.Order.SeqCst)
+        while (now > seen) {
+            long was = most.CompareExchange(seen, now, sync.Order.SeqCst)
+            if (was == seen) {
+                break
+            }
+            seen = was
+        }
+        long spin = 0
+        for k in 0..200 {
+            spin += k                          // a little work while inside, so the threads overlap
+        }
+        passes.Add(1, sync.Order.Relaxed)
+        inside.Sub(1, sync.Order.SeqCst)
+        places.Release(1)
+    }
+}
+
+function main() {
+    // the hammer: 12 threads, 3 places
+    sync.Semaphore places = sync.Semaphore(3)
+    thread.Scope((s) => {
+        for i in 0..12 {
+            s.Start(() => Worker(places, 200))
+        }
+    })
+    print(passes.Load(sync.Order.SeqCst))      // 12 * 200 = 2400
+    print(most.Load(sync.Order.SeqCst) <= 3)   // true
+    print(most.Load(sync.Order.SeqCst) >= 1)   // true
+    print(places.Available())                  // 3: every place given back
+
+    // TryAcquire and AcquireFor on a local Semaphore
+    sync.Semaphore two = sync.Semaphore(2)
+    print(two.TryAcquire())                    // true
+    print(two.AcquireFor(10))                  // true (a free place: at once)
+    print(two.Available())                     // 0
+    print(two.TryAcquire())                    // false
+    print(two.AcquireFor(20))                  // false: nobody gives one back
+    two.Release(0)                             // nothing
+    print(two.Available())                     // 0
+    // a task waits in AcquireFor for 30 ms and runs out; then one waits (60 s at most) and main's Release wakes it
+    sync.Atomic<long> results = sync.Atomic<long>(0)
+    sync.WaitGroup started = sync.WaitGroup()
+    started.Add(1)
+    thread.Scope((s) => {
+        s.Start(() => {
+            if (!two.AcquireFor(30)) {
+                results.Add(1, sync.Order.SeqCst)
+            }
+            started.Done()
+            if (two.AcquireFor(60000)) {
+                results.Add(10, sync.Order.SeqCst)
+            }
+            two.Acquire()                      // the second place of the Release(2)
+            results.Add(100, sync.Order.SeqCst)
+        })
+        started.Wait()                         // the first wait has run out
+        two.Release(2)
+    })
+    print(results.Load(sync.Order.SeqCst))     // 111
+    print(two.Available())                     // 0
+    two.Release(2)
+    print(two.Available())                     // 2
+
+    // a Semaphore of 0 places used as a signal: four waiters, one Release(4) lets them all go
+    sync.Semaphore gate = sync.Semaphore(0)
+    sync.Atomic<long> through = sync.Atomic<long>(0)
+    thread.Scope((s) => {
+        for k in 0..4 {
+            s.Start(() => {
+                gate.Acquire()
+                through.Add(1, sync.Order.SeqCst)
+            })
+        }
+        gate.Release(4)
+    })
+    print(through.Load(sync.Order.SeqCst))     // 4
+    print(gate.Available())                    // 0
+
+    // the Barrier: 5 threads, 50 rounds
+    sync.Barrier meet = sync.Barrier(5)
+    print(meet.Size())                         // 5
+    List<sync.Atomic<long>> slots = List<sync.Atomic<long>>()
+    for r in 0..50 {
+        slots.Push(sync.Atomic<long>(0))
+    }
+    sync.Atomic<long> early = sync.Atomic<long>(0)
+    sync.Atomic<long> lasts = sync.Atomic<long>(0)
+    sync.Atomic<long> lastSum = sync.Atomic<long>(0)
+    thread.Scope((s) => {
+        for k in 0..5 {
+            s.Start(() => {
+                for r in 0..50 {
+                    slots.Get(r as unsigned long).Add(1, sync.Order.SeqCst)
+                    bool last = meet.Wait()
+                    if (slots.Get(r as unsigned long).Load(sync.Order.SeqCst) != 5) {
+                        early.Add(1, sync.Order.SeqCst)
+                    }
+                    if (last) {
+                        lasts.Add(1, sync.Order.SeqCst)
+                        lastSum.Add(r as long, sync.Order.SeqCst)
+                    }
+                }
+            })
+        }
+    })
+    print(early.Load(sync.Order.SeqCst))       // 0: nobody passed a round before all five had arrived
+    print(lasts.Load(sync.Order.SeqCst))       // 50: one last thread per round
+    print(lastSum.Load(sync.Order.SeqCst))     // 0 + 1 + ... + 49 = 1225
+    print(meet.Rounds())                       // 50
+
+    // a Barrier of 1: every Wait is the last, at once
+    sync.Barrier alone = sync.Barrier(1)
+    print(alone.Wait())                        // true
+    print(alone.Wait())                        // true
+    print(alone.Rounds())                      // 2
+}

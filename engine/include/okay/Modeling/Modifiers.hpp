@@ -18,7 +18,8 @@ class GameObject;
 
 struct MeshModifier {
     // Append-only: the number is what scenes store.
-    enum class Type { Mirror, Array, Subdivision, Solidify, Bevel, Boolean, Decimate, Displace, CurveArray, Count };
+    enum class Type { Mirror, Array, Subdivision, Solidify, Bevel, Boolean, Decimate, Displace, CurveArray,
+                      Weld, Smooth, Shrinkwrap, Lattice, WeightedNormals, UVProject, Triangulate, EdgeSplit, Count };
     Type type = Type::Mirror;
     bool enabled = true;
     bool showInEditMode = true;   ///< off = hidden while the object is in mesh edit mode
@@ -57,6 +58,20 @@ struct MeshModifier {
     // object's local space. `align` turns each copy so the mesh's +X axis follows the path.
     std::vector<Vec3> path;
     bool  align = true;
+
+    // Weld: join corners closer than `distance`. Shrinkwrap: stand `distance` off the target's surface.
+    float distance = 0.0001f;
+    // Smooth: `iterations` passes moving each corner `factor` of the way to its neighbours' middle. Shrinkwrap: how far
+    // toward the target (1 = onto it). Lattice: how much of the cage's offsets. Weighted Normals: how much bigger faces
+    // count (the area to this power). UV Project: how many times the picture repeats.
+    int   iterations = 5;
+    float factor = 0.5f;
+    // UV Project: 0 box (six sides), 1 flat along the axis in `levels` (0 x, 1 y, 2 z), 2 tube, 3 ball.
+    int   mode = 0;
+    // Smooth, Shrinkwrap, Lattice: only the corners of faces in these named parts (Mesh::triPart; "seat,leg"); empty = all.
+    std::string parts;
+    // Lattice: `path` holds the eight corner offsets of a cage round the mesh's box, corner k at x = k & 1, y = k & 2,
+    // z = k & 4 (0 = the low side); every corner moves by the blend of the eight (trilinear).
 
     static const char* TypeName(Type t);
     static MeshModifier Make(Type t);   ///< sensible settings for a new modifier

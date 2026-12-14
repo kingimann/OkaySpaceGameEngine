@@ -1,0 +1,9 @@
+module main
+
+import lib
+
+// Design note 151: a function of another module is a value only when it is public. OS2030.
+function main() {
+    (int) => int f = lib.Hidden
+    print(f(1))
+}

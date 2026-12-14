@@ -2,7 +2,7 @@
 
 # Code index: engine-Scene
 
-Back to the [code index](../code_index.md). 30 headers, 155 names.
+Back to the [code index](../code_index.md). 33 headers, 220 names.
 
 ## `engine/include/okay/Scene/ClearSpawn.hpp`
 
@@ -18,6 +18,17 @@ Back to the [code index](../code_index.md). 30 headers, 155 names.
 
 - `ComponentCacheDisabled` function, line 25: Diagnostic switch (tests, the benchmark): true makes CachedComponents walk the scene on every call, as before.
 - `CachedComponents` function, line 28
+
+## `engine/include/okay/Scene/ComponentListLogic.hpp`
+
+- `InstanceTable` class, line 17: The run-wide id table: ids from 1 up, never reused; an id is looked up until it is removed.
+- `AddRequirementTo` function, line 38: RequireComponent's list for one owner type: false (nothing added) when it already names 'req.type'.
+- `ApplyRequirements` function, line 48: AddComponent's RequireComponent step for an 'owner' type being added: each required type that the object does not
+- `IndexOf` function, line 82: The position of 'p' in 'list', or -1.
+- `MoveTarget` function, line 90: MoveComponent's target for the item at 'index' moved by 'delta' in a list of 'count' whose slot 0 is pinned (the
+- `MoveItem` function, line 100: Take the item at 'index' out and put it back at 'target'.
+- `Reorder` function, line 110: ReorderComponents: the items of 'list' named in 'first' (not null, not 'pinned', once each, members only) come
+- `FirstToSearch` function, line 147: Where a component lookup starts: 0 when the type asked for could be the Transform itself (Transform or a type it
 
 ## `engine/include/okay/Scene/ComponentSerializer.hpp`
 
@@ -57,13 +68,13 @@ Back to the [code index](../code_index.md). 30 headers, 155 names.
 
 ## `engine/include/okay/Scene/GameObject.hpp`
 
-- `SceneFileLoadScope` class, line 22: While one of these is alive, AddComponent does not also add the components a
-- `ActiveFlag` class, line 42: The type of GameObject::active: a bool that notes every change of its value, so
-- `ComponentRules` class, line 63: Process-wide, data-driven rules for AddComponent: components a type needs next to
-- `GameObject` class, line 83: A named container of Components living in a Scene — the engine's primary
-- `FirstComponentToSearch` function, line 398: Component lookups run every frame all over the engine. Every object's first
-- `RequireComponent` function, line 431: Declare that every 'T' needs a 'Req' on its object: AddComponent<T> adds one first
-- `DisallowMultipleComponent` function, line 442: Declare that an object holds at most one 'T': a second AddComponent<T> returns the
+- `SceneFileLoadScope` class, line 23: While one of these is alive, AddComponent does not also add the components a
+- `ActiveFlag` class, line 43: The type of GameObject::active: a bool that notes every change of its value, so
+- `ComponentRules` class, line 64: Process-wide, data-driven rules for AddComponent: components a type needs next to
+- `GameObject` class, line 84: A named container of Components living in a Scene — the engine's primary
+- `FirstComponentToSearch` function, line 415: Component lookups run every frame all over the engine. Every object's first
+- `RequireComponent` function, line 448: Declare that every 'T' needs a 'Req' on its object: AddComponent<T> adds one first
+- `DisallowMultipleComponent` function, line 459: Declare that an object holds at most one 'T': a second AddComponent<T> returns the
 
 ## `engine/include/okay/Scene/Layers.hpp`
 
@@ -143,7 +154,7 @@ Back to the [code index](../code_index.md). 30 headers, 155 names.
 
 - `SceneGraphStats` struct, line 34: What a scene holds, counted in one pass (Scene::Stats): enough for a debug overlay or a log line.
 - `Scene` class, line 56: Owns a graph of GameObjects and drives their lifecycle and rendering.
-- `ScriptsRun` function, line 761: True when 'go''s scene lets scripts run (see Scene::runScripts).
+- `ScriptsRun` function, line 786: True when 'go''s scene lets scripts run (see Scene::runScripts).
 
 ## `engine/include/okay/Scene/SceneDeviceEvents.hpp`
 
@@ -248,3 +259,66 @@ Back to the [code index](../code_index.md). 30 headers, 155 names.
 - `Shapes` function, line 29
 - `FindShape` function, line 44
 - `Make` function, line 49: Make a vehicle of type 'type' (a preset name) at 'pos', facing +Z turned by 'yawDeg'. The car root is unscaled so
+
+## `engine/include/okay/Scene/WorldBuild.hpp`
+
+- `Kind` struct, line 45
+- `Kinds` function, line 55: Every kind, in menu order. Sizes are measured from the meshes the first time this is called.
+- `FindKind` function, line 57: The kind with this id (any case; "cube" and "mesh:Cube" are one), or null.
+- `ObjectBrief` struct, line 61
+- `ListFilter` struct, line 75
+- `ListResult` struct, line 85
+- `ListObjects` function, line 91: The scene's objects (not destroyed, not transient), in scene order.
+- `Describe` function, line 92
+- `ObjectBounds` function, line 98: The world box of an object and what is below it: what it draws (Scene::WorldBounds), else its colliders, else a
+- `GroundHit` struct, line 100
+- `GroundAt` function, line 111: The highest solid ground at (x, z): a ray straight down from 'fromY' through the colliders and terrains, skipping
+- `Distance` function, line 114: The gap between two objects' boxes in metres (0 when they touch or overlap; centre to centre when one has no size).
+- `OverlapDepth` function, line 116: How deep two boxes are inside each other on the axis where they overlap least (0 when they do not overlap).
+- `ObjectsInBox` function, line 118: The objects whose box touches [mn, mx] (roots of drawn things: a parent with children that draw is listed once).
+- `PlaceItem` struct, line 122
+- `PlaceResult` struct, line 134
+- `CheckItem` function, line 140: Checks one item without making anything: "" when it is fine, else what is wrong (unknown kind, a number that is
+- `Place` function, line 143: Make the objects. A bad item is skipped and reported; the others are made. Nothing is selected and no undo step is
+- `MakeShape` function, line 146: One shape the way the editor's create menu makes it: an object named 'name' with the mesh, the neutral grey and a
+- `SnapToGround` function, line 150: Move 'go' straight up or down so the lowest point of its box rests on the ground under its centre (plus 'lift'): the
+- `ScatterOptions` struct, line 154
+- `ScatterResult` struct, line 166
+- `Scatter` function, line 176: Plant copies of a nature shape over a terrain, into the terrain's Foliage layer for that shape (one layer per shape,
+- `ScatterLayer` function, line 178: The terrain's scatter layer for 'mesh', or null.
+- `TerrainShape` struct, line 184: Whole-map operations on a terrain, run in this order: generate (or keep the heights), erosion, thermal erosion,
+- `CheckTerrainShape` function, line 199: "" when every field is in range, else what is wrong.
+- `ShapeTerrain` function, line 201: Run the operations on the terrain of 'go' and rebuild its mesh. "" when done, else why nothing was changed.
+- `TerrainOptions` struct, line 203
+- `MakeTerrain` function, line 212: A new terrain object (a Terrain with its mesh), shaped. Null with 'error' set when an option is out of range.
+- `WaterOptions` struct, line 214
+- `MakeWater` function, line 223: A new water surface. Null with 'error' set when an option is out of range.
+- `LandHeight` function, line 227: The height of the land at (x, z) for building on: the highest terrain covering that point, else GroundAt (a floor,
+- `RoadOptions` struct, line 231
+- `RoadResult` struct, line 241
+- `MakeRoad` function, line 251: A road or path along 'points' that follows the ground: the line is sampled every few metres, a terrain under it is
+- `OnRoad` function, line 254: Whether (x, z) is on a road or path of the scene (within half its width plus 'margin'); 'road' gets which one and
+- `BuildingOptions` struct, line 258
+- `BuildingResult` struct, line 277
+- `CheckBuilding` function, line 286: "" when the options are in range, else what is wrong.
+- `MakeBuilding` function, line 290: A building made of shapes (walls with a doorway, a door, windows, a ceiling and a roof) under one parent object at
+- `StreetOptions` struct, line 292
+- `StreetResult` struct, line 302
+- `MakeStreet` function, line 309: Buildings along a road on a regular spacing, every door facing the road; a lot where something already stands, the
+- `Problem` enum, line 313
+- `ProblemName` function, line 315
+- `Issue` struct, line 317
+- `CheckOptions` struct, line 325
+- `CheckReport` struct, line 334
+- `Check` function, line 343: Look at every top-level drawn object (a model with children is one thing): is it resting on the ground, inside
+- `Fix` function, line 345: Settle every fixable issue (SnapToGround). Returns how many objects moved.
+- `LightingReport` struct, line 349
+- `Lighting` function, line 366: The scene's light: the sun, the other lights, the base light, fog and sky, with advice. When 'rgba' (width x height,
+- `View` struct, line 370
+- `ViewAngles` function, line 378: The named sides: "top", "front", "back", "left", "right", "corner" (from above at 45 degrees; the default), "low".
+- `FrameView` function, line 380: Where a camera with this vertical field of view stands so that 'box' fills the picture, from the given angles.
+- `ViewFromEye` function, line 382: The same from an eye and a target (for a host that keeps yaw, pitch and distance).
+
+## `engine/include/okay/Scene/WorldKinds.hpp`
+
+- `ShapeEntry` struct, line 10: 'label' is what a menu shows, 'mesh' the name Mesh::FromName takes.

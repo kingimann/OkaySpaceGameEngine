@@ -1,0 +1,327 @@
+module engine.debug.stats_overlay
+import okay.math
+import engine.debug.debug_util as du
+import engine.debug.frame_history as fh
+import engine.debug.memory_tracker as mt
+import engine.debug.render_stats as rs
+
+// The stats overlay's lines and graphs in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and
+// automation"; design note 107 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/src/Debug/DebugStatsOverlay.cpp (okay::DebugStatsOverlay) on the ported models (frame_history.okay,
+// memory_tracker.okay, render_stats.okay): FPS and frame time over the smoothing window, the detailed percentiles, CPU
+// and GPU time, spikes in the graph window, memory with the biggest categories and leak warnings, the render counters,
+// the lines added by providers (their texts are inputs here: a std::function stays C++), FormatCount, and the graphs
+// (frame time with a target line and a fitted top, memory in MB). tests/okayscript_compare/interop/
+// debug_render_stats_compare.cpp checks both give the same answers. Written from our own C++ and the C standard's printf
+// ("%.1f", "%.2f" as numparse::FixedText); our own code.
+
+public struct Options : Copying {
+    public bool showFps
+    public bool showFrameTime
+    public bool showCpuGpu
+    public bool showMemory
+    public bool showLeakWarning
+    public bool showRender
+    public bool showSpikes
+    public int smoothFrames
+    public int topCategories
+    public double spikeFactor
+    public unsigned long graphPoints
+    public double graphMaxMs
+    public double targetMs
+}
+public function DefaultOptions() -> Options {
+    Options o = Options()
+    o.showFps = true
+    o.showFrameTime = true
+    o.showCpuGpu = true
+    o.showMemory = true
+    o.showLeakWarning = true
+    o.showRender = true
+    o.smoothFrames = 30
+    o.topCategories = 3
+    o.spikeFactor = 2.0
+    o.graphPoints = 120
+    o.targetMs = 1000.0 / 60.0
+    return o
+}
+
+// The sources the overlay reads; each `has*` false is the C++'s null source.
+public struct Sources : Copying {
+    public bool hasFrames
+    public fh.History frames
+    public bool hasMemory
+    public mt.Tracker memory
+    public bool hasRender
+    public rs.FrameStats renderLast
+}
+
+// "1234", "45.6k", "1.2M".
+public function FormatCount(unsigned long n) -> string {
+    string s = string()
+    if (n >= 1000000) {
+        s.AppendFixed((n as double) / 1000000.0, 1)
+        s.PushByte(77)
+    } else if (n >= 10000) {
+        s.AppendFixed((n as double) / 1000.0, 1)
+        s.PushByte(107)
+    } else {
+        s.AppendU64(n)
+    }
+    return s
+}
+
+function F(ref string out, double v, unsigned long decimals) { du.AppendFixedText(ref out, v, decimals) }
+
+// The memory categories with bytes, the most first (equal ones in id order).
+function BiggestFirst(List<mt.CategoryInfo> cats, unsigned long a, unsigned long b) -> bool {
+    if (cats[a].bytes != cats[b].bytes) { return cats[a].bytes > cats[b].bytes }
+    return a < b   // stable
+}
+
+// BuildLines: the lines to draw, top to bottom; `extra` the providers' texts (empty ones left out).
+public function BuildLines(Sources src, Options o, bool detailed, List<string> extra) -> List<string> {
+    List<string> lines = List<string>()
+    if (src.hasFrames && src.frames.size > 0) {
+        unsigned long size = src.frames.size
+        unsigned long want = if (o.smoothFrames < 1) 1 else o.smoothFrames as unsigned long
+        unsigned long first = if (size > want) size - want else 0
+        fh.Distribution d = fh.SeriesStats(src.frames, fh.TOTAL, first, fh.END)
+        double fps = if (d.avg > 0.0) 1000.0 / d.avg else 0.0
+        if (o.showFps && o.showFrameTime) {
+            string l = string("FPS: ")
+            F(ref l, fps, 1)
+            l.Append(" (")
+            F(ref l, d.avg, 1)
+            l.Append(" ms)")
+            lines.Push(l)
+        } else if (o.showFps) {
+            string l = string("FPS: ")
+            F(ref l, fps, 1)
+            lines.Push(l)
+        } else if (o.showFrameTime) {
+            string l = string("Frame: ")
+            F(ref l, d.avg, 1)
+            l.Append(" ms")
+            lines.Push(l)
+        }
+        if (detailed && o.showFrameTime) {
+            string l = string("Frame ms: avg ")
+            F(ref l, d.avg, 2)
+            l.Append("  p95 ")
+            F(ref l, d.p95, 2)
+            l.Append("  p99 ")
+            F(ref l, d.p99, 2)
+            l.Append("  max ")
+            F(ref l, d.max, 2)
+            if (l.Length() > 159) { l = string(l.AsStr().ByteRange(0, 159)) }
+            lines.Push(l)
+        }
+        if (o.showCpuGpu) {
+            fh.Record last = fh.At(src.frames, size - 1)
+            double gpu = last.gpuMs
+            if (gpu <= 0.0 && src.hasRender) { gpu = src.renderLast.gpuMs }
+            if (gpu > 0.0) {
+                string l = string("CPU: ")
+                F(ref l, last.cpuMs, 1)
+                l.Append(" ms  GPU: ")
+                F(ref l, gpu, 1)
+                l.Append(" ms")
+                lines.Push(l)
+            } else if (detailed && last.cpuMs > 0.0) {
+                string l = string("CPU: ")
+                F(ref l, last.cpuMs, 1)
+                l.Append(" ms")
+                lines.Push(l)
+            }
+        }
+        if (o.showSpikes) {
+            unsigned long gfirst = if (size > o.graphPoints) size - o.graphPoints else 0
+            unsigned long n = fh.FindSpikes(src.frames, o.spikeFactor, gfirst, fh.END, 0.0).Length()
+            string l = string("Spikes: ")
+            l.AppendU64(n)
+            l.Append(" in last ")
+            l.AppendU64(size - gfirst)
+            l.Append(" frames")
+            lines.Push(l)
+        }
+    }
+
+    if (src.hasMemory && o.showMemory && (src.memory.total > 0 || src.memory.totalPeak > 0)) {
+        string l = string("Memory: ")
+        l.Append(du.FormatBytes(src.memory.total))
+        l.Append(" (peak ")
+        l.Append(du.FormatBytes(src.memory.totalPeak))
+        l.PushByte(41)
+        lines.Push(l)
+        mt.Snapshot snap = mt.TakeSnapshot(src.memory, "")
+        List<unsigned long> cats = List<unsigned long>()
+        for (unsigned long i = 0; i < snap.categories.Length(); i++) {
+            if (snap.categories[i].bytes > 0) { cats.Push(i) }
+        }
+        cats.SortBy((unsigned long a, unsigned long b) => BiggestFirst(snap.categories, a, b))
+        unsigned long limit = if (detailed) cats.Length() else if (o.topCategories < 0) 0 else o.topCategories as unsigned long
+        if (limit > cats.Length()) { limit = cats.Length() }
+        if (detailed) {
+            for (unsigned long i = 0; i < limit; i++) {
+                ref var c = snap.categories.Get(cats[i])
+                string t = string("  ")
+                t.Append(c.name)
+                t.Append(": ")
+                t.Append(du.FormatBytes(c.bytes))
+                t.Append(" x")
+                t.AppendI64(c.count)
+                lines.Push(t)
+            }
+        } else if (limit > 0) {
+            string t = string("  ")
+            for (unsigned long i = 0; i < limit; i++) {
+                ref var c = snap.categories.Get(cats[i])
+                if (i > 0) { t.Append(", ") }
+                t.Append(c.name)
+                t.PushByte(32)
+                t.Append(du.FormatBytes(c.bytes))
+            }
+            lines.Push(t)
+        }
+        if (o.showLeakWarning) {
+            List<mt.LeakSuspect> leaks = mt.LeakSuspects(src.memory, mt.DefaultLeakOptions())
+            for (unsigned long i = 0; i < leaks.Length(); i++) {
+                string t = string("Possible leak: ")
+                t.Append(leaks[i].name)
+                t.Append(" +")
+                t.Append(du.FormatBytes(leaks[i].growthBytes))
+                t.Append(" over ")
+                t.AppendI64(leaks[i].windowFrames as long)
+                t.Append(" frames")
+                lines.Push(t)
+            }
+        }
+    }
+
+    if (src.hasRender && o.showRender) {
+        rs.FrameStats s = src.renderLast.Copy()
+        if (s.frame > 0 || s.drawCalls > 0) {
+            string l = string("Draw calls: ")
+            l.AppendU64(s.drawCalls as unsigned long)
+            l.Append("  Tris: ")
+            l.Append(FormatCount(s.triangles))
+            l.Append("  Mat switches: ")
+            l.AppendU64(s.materialSwitches as unsigned long)
+            lines.Push(l)
+            if (s.textureBytes > 0) {
+                string t = string("Textures: ~")
+                t.Append(du.FormatBytes(s.textureBytes as long))
+                lines.Push(t)
+            }
+            if (detailed) {
+                string v = string("Verts: ")
+                v.Append(FormatCount(s.vertices))
+                v.Append("  Instances: ")
+                v.Append(FormatCount(s.instances))
+                v.Append("  Dispatches: ")
+                v.AppendU64(s.dispatches as unsigned long)
+                lines.Push(v)
+                string w = string("Switches: shader ")
+                w.AppendU64(s.shaderSwitches as unsigned long)
+                w.Append(", texture ")
+                w.AppendU64(s.textureSwitches as unsigned long)
+                w.Append(", target ")
+                w.AppendU64(s.renderTargetSwitches as unsigned long)
+                lines.Push(w)
+                if (s.meshBytes > 0) {
+                    string m = string("Meshes: ~")
+                    m.Append(du.FormatBytes(s.meshBytes as long))
+                    lines.Push(m)
+                }
+            }
+        }
+    }
+
+    for (unsigned long i = 0; i < extra.Length(); i++) {
+        if (extra[i].Length() > 0) { lines.Push(extra[i].Copy()) }
+    }
+    return lines
+}
+
+// ---- graphs
+
+public struct Point : Copying {
+    public float x
+    public float y
+    public double value
+    public bool overTarget
+}
+public struct Graph : Copying {
+    public List<Point> points
+    public double minValue
+    public double avgValue
+    public double maxValue
+    public double target
+    public float targetY
+    public string unit
+}
+
+// A graph of a series (oldest first); `target` <= 0: no reference line; `fixedMax` > 0: the top, else the worst value
+// (or the target) rounded up to a multiple of half the target.
+public function BuildGraph(List<double> values, double target, double fixedMax, string_view unit) -> Graph {
+    Graph g = Graph()
+    g.unit = string(unit)
+    g.target = if (target > 0.0) target else 0.0
+    if (values.Length() == 0) {
+        g.maxValue = if (fixedMax > 0.0) fixedMax else if (g.target > 0.0) g.target else 1.0
+        return g
+    }
+    double mn = values[0]
+    double mx = values[0]
+    double sum = 0.0
+    for (unsigned long i = 0; i < values.Length(); i++) {
+        double v = values[i]
+        if (v < mn) { mn = v }
+        if (v > mx) { mx = v }
+        sum = sum + v
+    }
+    g.minValue = mn
+    g.avgValue = sum / (values.Length() as double)
+    double top = fixedMax
+    if (!(top > 0.0)) {
+        top = if (mx > g.target) mx else g.target
+        if (g.target > 0.0) {
+            double step = g.target / 2.0
+            top = math.Ceil(top / step) * step
+        }
+        if (!(top > 0.0)) { top = 1.0 }
+    }
+    g.maxValue = top
+    g.targetY = if (g.target > 0.0) (g.target / top) as float else 0.0
+    unsigned long n = values.Length()
+    for (unsigned long i = 0; i < n; i++) {
+        Point p = Point()
+        p.x = if (n == 1) 1.0 else (i as float) / ((n - 1) as float)
+        double y = values[i] / top
+        p.y = (if (y < 0.0) 0.0 else if (y > 1.0) 1.0 else y) as float
+        p.value = values[i]
+        p.overTarget = g.target > 0.0 && values[i] > g.target
+        g.points.Push(p)
+    }
+    return g
+}
+
+public function BuildFrameGraph(Sources src, Options o) -> Graph {
+    List<double> v = List<double>()
+    if (src.hasFrames && src.frames.size > 0) {
+        unsigned long size = src.frames.size
+        unsigned long first = if (size > o.graphPoints) size - o.graphPoints else 0
+        v = fh.SeriesValues(src.frames, fh.TOTAL, first, fh.END)
+    }
+    return BuildGraph(v, o.targetMs, o.graphMaxMs, "ms")
+}
+
+public function BuildMemoryGraph(Sources src, Options o) -> Graph {
+    List<double> v = List<double>()
+    if (src.hasMemory) {
+        List<long> h = mt.TotalHistory(src.memory, o.graphPoints)
+        for (unsigned long i = 0; i < h.Length(); i++) { v.Push((h[i] as double) / (1024.0 * 1024.0)) }
+    }
+    return BuildGraph(v, 0.0, 0.0, "MB")
+}

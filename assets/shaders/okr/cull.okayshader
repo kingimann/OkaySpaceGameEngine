@@ -1,0 +1,52 @@
+// OkayRenderer: the sun's shadow casters culled on the GPU (docs/rendering/okay_renderer.md, stage 5, piece 4). The
+// renderer gathers the frame's instanceable casters once (their model matrix, bounding sphere and mesh group); this
+// program decides, per cascade, which of them are drawn (the same tests as the CPU path: the cascade's frustum against
+// the bounding sphere, Culling.hpp CulledByFrustum's r * 1.01 + 0.001, and the small-caster rule), and writes the draw
+// commands and the drawn copies' matrices itself. The CPU then makes one indirect draw per mesh group and cascade.
+// Defines: RESET (1: the first pass, one invocation per command: each cascade's command for each group is written with
+// no instances yet; 0: the second pass, one invocation per caster).
+shader "Okay/ShadowCull";
+program;
+define RESET = 0;
+
+uniform vec4 u_cullPlanes[24];   // cascade c: planes 6c .. 6c + 5 (xyz the normal, w the distance), inside when >= -radius
+uniform vec4 u_cullMin[4];       // per cascade, x: the narrowest caster diameter it keeps (0: all)
+uniform vec4 u_cullCount;        // x casters, y groups, z cascades, w copies per cascade (the instance region's size)
+buffer casters read;             // per caster 6 vec4: model columns 0..3, (centre xyz, radius), (group, 0, 0, 0)
+buffer groups read;              // per group: (index count, first index, first copy in a cascade's region, 0)
+buffer copies write;             // per drawn copy 4 vec4 (its model columns): cascade c's at c * u_cullCount.w + ...
+indirect draws;                  // command c * groups + group
+
+compute(64) {
+    float i = globalId.x;
+    if (RESET > 0.5) {
+        if (i < u_cullCount.y * u_cullCount.z) {
+            float c = floor(i / u_cullCount.y);
+            float g = i - c * u_cullCount.y;
+            vec4 grp = groups[g];
+            drawIndexedIndirect(draws, i, grp.x, 0.0, grp.y, 0.0, c * u_cullCount.w + grp.z);
+        }
+    } else {
+        if (i < u_cullCount.x) {
+            vec4 sph = casters[i * 6.0 + 4.0];
+            float g = casters[i * 6.0 + 5.0].x;
+            for c in 0..4 {
+                if (c < u_cullCount.z) {
+                    bool keep = sph.w * 2.0 >= u_cullMin[c].x;
+                    float rr = sph.w * 1.01 + 0.001;
+                    for k in 0..6 {
+                        vec4 pl = u_cullPlanes[c * 6.0 + k];
+                        if (dot(pl.xyz, sph.xyz) + pl.w < -rr) keep = false;
+                    }
+                    if (keep) {
+                        float slot = addInstance(draws, c * u_cullCount.y + g);
+                        float at = (c * u_cullCount.w + groups[g].z + slot) * 4.0;
+                        for k in 0..4 {
+                            copies[at + k] = casters[i * 6.0 + k];
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

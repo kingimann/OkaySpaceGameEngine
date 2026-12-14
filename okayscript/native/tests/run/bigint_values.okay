@@ -1,0 +1,202 @@
+module bigint_values
+import okay.bigint
+
+// okay.bigint: known values, the sign rules of division, the rare steps of Knuth's Algorithm D, parsing and its
+// mistakes, zero, gcd, powers, the two's complement bit operations, and ToLong / ToULong at their limits.
+// Expected output: 2^64, 2^127 - 1, 2^128 and the factorials 20!, 25!, 30!, 100! are the well-known values (100! has
+// 158 digits, ends in 24 zeros by Legendre's formula: 100/5 + 100/25 = 24, and starts 93326215443944); 3^100 ends in 001
+// (3^20 = 401, 3^40 = 801, 3^80 = 601 mod 1000, and 601 * 401 = 241001) and has 48 digits (100 log10 3 = 47.7). The
+// division sign table is worked by hand from the definitions (truncation: r has the dividend's sign; floor: r has the
+// divisor's sign).
+//
+// The Algorithm D cases (b = 2^32), worked by hand:
+// - u = 2^96 + 1, v = 2^95 + 1 (limbs, top first: u = 1 0 0 1, v = 2^31 0 1; already normalised, s = 0). At the last
+//   step the top limbs give q-hat = (1 * b + 0) / 2^31 = 2 with r-hat 0, and the D3 test 2 * 0 > b * 0 + 0 fails, so
+//   q-hat stays 2. But 2v = 2^96 + 2 > u, so D4 goes below zero and D6 adds v back: q = 1, r = 2^95. (u = 2v - 1 with
+//   v's middle limb zero and low limb small: the top limbs cannot see the difference.)
+// - The same with s = 1: u = 2^95 + 1, v = 2^94 + 1 (normalising doubles both): q = 1, r = 2^94, D6 again.
+// - u = 2^95, v = 2^63 + 2^32 - 1 (v = 2^31, b - 1): at the last step the remainder's top limb equals v's top limb, so
+//   q-hat = b, which D3 lowers to b - 1 and, by the test (b - 1)^2 > b * 2^31, to b - 2. q = 2^32 - 2 and
+//   r = 2^95 - (2^32 - 2)(2^63 + 2^32 - 1) = 3 * 2^32 - 2 = 12884901886.
+// While writing the module, a print placed in D6 and in the D3 loop showed the first two cases take D6 and the third
+// lowers q-hat three times (once at the step before).
+
+function P(string_view s) -> bigint.BigInt {
+    try {
+        return try bigint.Parse(s)
+    } catch (bigint.ParseError e) {
+        print($"unexpected: {bigint.Describe(e)}")
+        return bigint.Zero()
+    }
+}
+
+function TryParse(string_view label, string_view s, bool hex) {
+    try {
+        bigint.BigInt v = if (hex) try bigint.ParseHex(s) else try bigint.Parse(s)
+        print($"{label} \"{s}\": {v}")
+    } catch (bigint.ParseError e) {
+        print($"{label} \"{s}\": {bigint.Describe(e)}")
+    }
+}
+
+function L(long v) -> bigint.BigInt {
+    return bigint.FromLong(v)
+}
+
+function Factorial(long n) -> bigint.BigInt {
+    bigint.BigInt f = L(1)
+    for (long i = 2; i <= n; i++) {
+        f = f * L(i)
+    }
+    return f
+}
+
+function main() {
+    print("-- known values")
+    bigint.BigInt two = L(2)
+    print(two.Pow(64))
+    print(two.Pow(127) - L(1))
+    bigint.BigInt p128 = two.Pow(128)
+    print(p128)
+    print(p128 == P("340282366920938463463374607431768211456"))
+    print(p128.ToHex())
+    print(p128.BitLength())
+    print(L(3).Pow(100))
+    print(Factorial(20))
+    print(Factorial(20).ToLong())
+    print(Factorial(25))
+    print(Factorial(30))
+    bigint.BigInt f100 = Factorial(100)
+    string tt = f100.ToText()
+    string_view t = tt
+    print(t)
+    print(t.length)
+    unsigned long zeros = 0
+    while (zeros < t.length && t[t.length - 1 - zeros] == '0') {
+        zeros++
+    }
+    print(zeros)
+    bigint.BigInt back = f100.Copy()
+    for (long i = 100; i >= 1; i--) {
+        back = back / L(i)
+    }
+    print(back)
+    print(f100 / Factorial(99))
+    print(f100 % Factorial(99))
+
+    print("-- division signs (truncated, then floor)")
+    long[4] xs = [7, -7, 7, -7]
+    long[4] bs = [2, 2, -2, -2]
+    for i in 0..4 {
+        var (q, r) = L(xs[i]).DivMod(L(bs[i]))
+        var (fq, fr) = L(xs[i]).FloorDivMod(L(bs[i]))
+        print($"{xs[i]} / {bs[i]}: trunc q={q} r={r}; floor q={fq} r={fr}; / {L(xs[i]) / L(bs[i])} % {L(xs[i]) % L(bs[i])}")
+    }
+    var (eq, er) = L(-6).FloorDivMod(L(3))
+    print($"-6 floor/ 3: q={eq} r={er}")
+    var (zq, zr) = L(-1).FloorDivMod(L(5))
+    print($"-1 floor/ 5: q={zq} r={zr}")
+    var (bq, br) = P("-100000000000000000000000000000").FloorDivMod(P("30000000000000000000000000001"))
+    print($"-10^29 floor/ (3*10^28 + 1): q={bq} r={br}")
+
+    print("-- Algorithm D, rare steps")
+    bigint.BigInt u1 = two.Pow(96) + L(1)
+    bigint.BigInt v1 = two.Pow(95) + L(1)
+    var (q1, r1) = u1.DivMod(v1)
+    print($"{u1} / {v1}: q={q1} r={r1} ok={q1 * v1 + r1 == u1}")
+    bigint.BigInt u2 = two.Pow(95) + L(1)
+    bigint.BigInt v2 = two.Pow(94) + L(1)
+    var (q2, r2) = u2.DivMod(v2)
+    print($"{u2} / {v2}: q={q2} r={r2} ok={q2 * v2 + r2 == u2}")
+    bigint.BigInt u3 = two.Pow(95)
+    bigint.BigInt v3 = two.Pow(63) + L(4294967295)
+    var (q3, r3) = u3.DivMod(v3)
+    print($"{u3} / {v3}: q={q3} r={r3} ok={q3 * v3 + r3 == u3}")
+
+    print("-- parsing")
+    TryParse("dec", "0", false)
+    TryParse("dec", "-0", false)
+    TryParse("dec", "+00042", false)
+    TryParse("dec", "-123456789012345678901234567890", false)
+    TryParse("dec", "", false)
+    TryParse("dec", "-", false)
+    TryParse("dec", "+", false)
+    TryParse("dec", "12a3", false)
+    TryParse("dec", " 1", false)
+    TryParse("dec", "1 ", false)
+    TryParse("dec", "--1", false)
+    TryParse("dec", "1_000", false)
+    TryParse("hex", "ff", true)
+    TryParse("hex", "-0x1F", true)
+    TryParse("hex", "0X123456789abcdefABCDEF", true)
+    TryParse("hex", "0x", true)
+    TryParse("hex", "0xg", true)
+    TryParse("hex", "12 ", true)
+    TryParse("hex", "", true)
+    print(P("-123456789012345678901234567890").ToHex())
+
+    print("-- zero")
+    bigint.BigInt z = P("-0")
+    print($"{z} sign={z.Sign()} negative={z.IsNegative()} even={z.IsEven()} bits={z.BitLength()} hex={z.ToHex()}")
+    print(z == bigint.Zero())
+    print(L(5) - L(5) == bigint.Zero())
+    print((L(5) - L(5)).IsNegative())
+    print(-bigint.Zero() == bigint.Zero())
+    print(bigint.Zero() / L(-5))
+    print(bigint.Zero() % L(-5))
+    print(bigint.Zero().Pow(0))
+    print(bigint.Zero().Pow(5))
+    print(L(-3) * bigint.Zero() == bigint.Zero())
+    print(bigint.Gcd(bigint.Zero(), bigint.Zero()))
+    print(bigint.Gcd(L(-12), bigint.Zero()))
+
+    print("-- gcd, pow, compare")
+    print(bigint.Gcd(two.Pow(64), L(6).Pow(20)))
+    print(bigint.Gcd(L(-12), L(18)))
+    print(bigint.Gcd(Factorial(30), two.Pow(127) - L(1)))
+    print(L(-2).Pow(63))
+    print(L(-2).Pow(63).ToLong())
+    print(L(-2).Pow(64))
+    print(L(-1).Pow(1000001))
+    print(L(-5) < L(3))
+    print(L(-5) < L(-3))
+    print(p128 > two.Pow(127))
+    print(-p128 < -two.Pow(127))
+    print(L(-5).Compare(L(-5)))
+    print(L(7).Abs() == L(-7).Abs())
+    print(L(10).IsEven())
+    print(L(-7).IsOdd())
+
+    print("-- bits (two's complement meaning)")
+    print(L(-12).And(L(10)))
+    print(L(-12).Or(L(10)))
+    print(L(-12).Xor(L(10)))
+    print(L(-12).And(L(-10)))
+    print(L(-12).Or(L(-10)))
+    print(L(-12).Xor(L(-10)))
+    print(L(-1).Not())
+    print(L(5).Not())
+    print(L(-6).Not())
+    print(L(-12).ShiftRight(3))
+    print(L(-1).ShiftRight(100))
+    print(L(-16).ShiftRight(2))
+    print(L(-3).ShiftLeft(70))
+    print(p128.ShiftRight(127))
+    print(p128.ShiftRight(129))
+    print(L(-1).Bit(500))
+    print(L(-2).Bit(0))
+    print(L(4).Bit(2))
+    print(p128.Bit(128))
+    print(p128.Or(L(1)) - p128)
+
+    print("-- to long and unsigned long")
+    print((two.Pow(63) - L(1)).ToLong())
+    print(two.Pow(63).ToLong())
+    print((-two.Pow(63)).ToLong())
+    print((-two.Pow(63) - L(1)).ToLong())
+    print((two.Pow(64) - L(1)).ToULong())
+    print(two.Pow(64).ToULong())
+    print(L(-1).ToULong())
+    print(bigint.FromULong(18446744073709551615))
+    print(L(-9223372036854775807 - 1))
+}

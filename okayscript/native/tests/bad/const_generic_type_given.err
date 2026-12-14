@@ -1,0 +1,1 @@
+bad/const_generic_type_given.okay:8:16: error OS2056: `N` of `Fixed` is a `const unsigned long`: give a whole number known while compiling, not the type `long`

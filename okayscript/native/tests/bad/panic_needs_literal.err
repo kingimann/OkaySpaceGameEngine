@@ -1,1 +1,0 @@
-bad/panic_needs_literal.okay:7:11: error OS2002: `panic` takes a literal "...": the message

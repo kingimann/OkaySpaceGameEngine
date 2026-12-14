@@ -1,0 +1,103 @@
+module tcp
+import okay.net
+import okay.os
+
+// TCP sockets on the wasm32 target (docs/design/okayscript_wasm.md 7a), run by run_net.js: the loader answers the
+// socket calls through a provider shaped like Deno's API. main is a client of the test's echo server (ECHO_PORT: it
+// sends back each line in capitals), looks names up (echo.test is the echo server, nobody.test is no name), tries a
+// port nobody listens on (CLOSED_PORT), then serves one connection on SERVE_PORT. Ask is an exported function that
+// waits on a socket (the loader's `waiting` exports).
+
+function Port(string_view name) -> unsigned short {
+    string text = string("")
+    if (!os.Env(name, ref text)) {
+        return 0
+    }
+    unsigned short port = 0
+    foreach (c in text.AsStr()) {
+        port = (port as unsigned int * 10 + (c as unsigned int - 48)) as unsigned short
+    }
+    return port
+}
+
+// One line from `s` (up to and without its "\n"), appended to `line`.
+function ReadLine(ref net.TcpStream s, ref string line) throws net.NetError {
+    string got = string("")
+    while (true) {
+        unsigned long n = try s.Read(ref got, 64)
+        if (n == 0) {
+            break
+        }
+        if (got.AsStr().EndsWith("\n")) {
+            break
+        }
+    }
+    line.Append(got.AsStr().TrimEnd())
+}
+
+// The echo server's answer to `text`: its length.
+export "C" function Ask(int port) -> int {
+    try {
+        net.TcpStream s = try net.ConnectTimeout(try net.ParseHost("127.0.0.1", port as unsigned short), 2000)
+        try s.Write("from an export\n")
+        string line = string("")
+        try ReadLine(ref s, ref line)
+        try s.Close()
+        return line.Length() as int
+    } catch (net.NetError e) {
+        return -1
+    }
+}
+
+function main() {
+    try {
+        net.TcpStream s = try net.ConnectTimeout(try net.ParseHost("127.0.0.1", Port("ECHO_PORT")), 2000)
+        try s.Write("hello over tcp\n")
+        string line = string("")
+        try ReadLine(ref s, ref line)
+        print($"echo: {line.AsStr()}")
+        try s.Write("second line\n")
+        line = string("")
+        try ReadLine(ref s, ref line)
+        print($"echo: {line.AsStr()}")
+        try s.Close()
+    } catch (net.NetError e) {
+        print($"client failed: {net.ErrorText(e)}")
+    }
+    try {
+        List<net.Address> found = try net.Lookup("echo.test")
+        print($"echo.test: {found.Get(0).HostText().AsStr()} and {found.Length() - 1} more")
+        net.TcpStream s = try net.ConnectHost("echo.test", Port("ECHO_PORT"), 2000)
+        try s.Write("by name\n")
+        string line = string("")
+        try ReadLine(ref s, ref line)
+        print($"echo: {line.AsStr()}")
+        try s.Close()
+    } catch (net.NetError e) {
+        print($"by name failed: {net.ErrorText(e)}")
+    }
+    try {
+        List<net.Address> none = try net.Lookup("nobody.test")
+        print("nobody.test was found?")
+    } catch (net.NetError e) {
+        print($"nobody.test: {net.ErrorText(e)}")
+    }
+    try {
+        net.TcpStream s = try net.Connect(try net.ParseHost("127.0.0.1", Port("CLOSED_PORT")))
+        print("connected to a closed port?")
+    } catch (net.NetError e) {
+        print($"closed port: {net.ErrorText(e)}")
+    }
+    try {
+        net.TcpListener l = try net.Listen(try net.ParseHost("127.0.0.1", Port("SERVE_PORT")))
+        print("listening")
+        net.TcpStream c = try l.Accept()
+        string line = string("")
+        try ReadLine(ref c, ref line)
+        print($"served: {line.AsStr()}")
+        try c.Write($"you said {line.AsStr()}\n")
+        try c.Close()
+    } catch (net.NetError e) {
+        print($"server failed: {net.ErrorText(e)}")
+    }
+}

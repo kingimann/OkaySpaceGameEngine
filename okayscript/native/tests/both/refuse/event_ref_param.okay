@@ -1,0 +1,4 @@
+struct Door {
+    event Opened(ref int count)
+}
+print(1)

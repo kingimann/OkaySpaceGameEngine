@@ -1,0 +1,9 @@
+import okay.text
+
+// `F(x) catch return v` (round E1): the VM refuses it with its place rather than run it differently
+function First(string_view s) -> long {
+    long v = text.ParseLong(s) catch return -1
+    return v + 1
+}
+print(First("41"))
+print(First("x"))

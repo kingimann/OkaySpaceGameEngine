@@ -1,0 +1,1 @@
+bad/c_layout_empty.okay:3:1: error OS2130: the @c_layout struct Nothing has no fields, and C has no empty struct

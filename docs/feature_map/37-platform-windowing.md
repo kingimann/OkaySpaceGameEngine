@@ -140,7 +140,7 @@ online clients, which area 17 also describes. Nothing here is in an open PR.
   - 37.7.5 Scene component - `Components/SteamManager` - a component wrapper for games
 - **Code:** `Platform/Steam/Steam`, `Platform/Steam/SteamService`, `engine/src/Platform/Steam/NullSteamService.cpp`, `engine/src/Platform/Steam/SteamworksService.cpp`, `engine/src/Platform/Steam/Steam.cpp`, `Components/SteamManager`
 - **API:** `ISteamService`, `Steam::Get`, `SteamConfig`, `UnlockAchievement`, `SetStat`, `UploadLeaderboardScore`, `CloudWrite`, `WorkshopPublish`, `CreateLobby`, script `steam_*` builtins
-- **Editor:** the Services window, Steam section (`DrawServices` in editor/main.cpp)
+- **Editor:** the Services window, Steam section (`DrawServices` in editor/ProjectWindows.cpp)
 - **Docs:** `docs/release/steam_release.md`
 - **Tests:** `steam`, `steam_script`
 - **Status:** Works for the simulation backend (headers and Steam.cpp read; covered by `steam` and `steam_script`); the real Steamworks backend is compiled only with the SDK and is untested in CI

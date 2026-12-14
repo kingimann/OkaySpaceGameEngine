@@ -1,0 +1,14 @@
+module b
+
+enum Shape {
+    Circle(double r),
+    Square(double side)
+}
+
+@c_layout
+struct Holder {
+    Shape shape
+}
+
+function main() {
+}

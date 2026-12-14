@@ -1,0 +1,68 @@
+module bit_not
+import okay.math
+
+// design note 82: `~x` turns every bit of a whole number around; the result has x's type. Constants are folded while
+// compiling (the same bits as at run time), and a generic over math.Integer may use it.
+
+const unsigned int ALL = ~0
+const int MINUS_EIGHT = ~7
+const unsigned char LOW_OFF = ~15
+
+function Invert<T: math.Integer>(T x) -> T { return ~x }
+
+function main() {
+    // run time, every width, signed and unsigned (the values come from variables, so nothing is folded)
+    signed char sc = 5
+    short sh = -32768
+    int i = 0
+    long l = 9223372036854775807
+    unsigned char uc = 240
+    unsigned short us = 1
+    unsigned int ui = 2863311530
+    unsigned long ul = 0
+    print(~sc)
+    print(~sh)
+    print(~i)
+    print(~l)
+    print(~uc)
+    print(~us)
+    print(~ui)
+    print(~ul)
+    // folded constants
+    print(ALL)
+    print(MINUS_EIGHT)
+    print(LOW_OFF)
+    print(~(-1))
+    print(~0x7FFFFFFF)
+    // ~ binds as tightly as unary minus: ~a & b is (~a) & b
+    unsigned int flags = 13
+    print(~flags & 15)
+    print(~~flags)
+    print(-~i)
+    // the rule: ~x == -x - 1 for signed, MAX - x for unsigned
+    int bad = 0
+    long x = -1000
+    while (x <= 1000) {
+        if (~x != -x - 1) {
+            bad++
+        }
+        unsigned int u = (x + 1000) as unsigned int *% 2654435761
+        if (~u != 4294967295 - u) {
+            bad++
+        }
+        x++
+    }
+    print(bad)
+    // generics
+    print(Invert(6 as unsigned short))
+    print(Invert(-6))
+    // CRC-32 step written with ~ (was `x ^ 0xFFFFFFFF`)
+    unsigned int crc = ~0
+    unsigned int c = crc ^ 97
+    int k = 0
+    while (k < 8) {
+        c = if ((c & 1) != 0) 3988292384 ^ (c >> 1) else c >> 1
+        k++
+    }
+    print(~c)
+}

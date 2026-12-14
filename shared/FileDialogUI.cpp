@@ -7,6 +7,7 @@
 #include "imgui_internal.h"   // the popup stack: the browser opens on top of a modal that asked for it and gives it back afterwards
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -22,7 +23,14 @@ static std::string FormatSize(std::uint64_t b) {
     return buf;
 }
 
-void DrawBuiltin() {
+// A size written for 100%, at UI scale `s`, in whole pixels; a bad scale counts as 1, so at 1 every size is the one written.
+static float ScaledPx(float px, float s) {
+    if (!(s > 0.0f) || !std::isfinite(s)) s = 1.0f;
+    return std::max(1.0f, std::round(px * s));
+}
+
+void DrawBuiltin(float uiScale) {
+    auto px = [uiScale](float v) { return ScaledPx(v, uiScale); };
     static bool s_shown = false;
     static bool s_confirmReplace = false;
     static std::string s_lastDir;
@@ -63,7 +71,7 @@ void DrawBuiltin() {
         s_nameBuf[0] = 0;
     }
     ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImVec2 size(std::min(820.0f, vp->Size.x - 40.0f), std::min(520.0f, vp->Size.y - 40.0f));
+    ImVec2 size(std::min(px(820.0f), vp->Size.x - 40.0f), std::min(px(520.0f), vp->Size.y - 40.0f));
     ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(size, ImGuiCond_Appearing);
 
@@ -76,7 +84,7 @@ void DrawBuiltin() {
     }
 
     bool accept = false, cancel = false;
-    const float footer = ImGui::GetFrameHeightWithSpacing() * (rq.kind == Kind::Folder ? 2.0f : 3.0f) + 8.0f;
+    const float footer = ImGui::GetFrameHeightWithSpacing() * (rq.kind == Kind::Folder ? 2.0f : 3.0f) + px(8.0f);
 
     // Address row.
     if (ImGui::Button("Up")) m->Up();
@@ -88,7 +96,7 @@ void DrawBuiltin() {
         std::snprintf(s_pathBuf, sizeof s_pathBuf, "%s", s_lastDir.c_str());
     }
     bool hidden = m->ShowHidden();
-    const float hiddenW = ImGui::CalcTextSize("Hidden").x + ImGui::GetFrameHeight() + 16.0f;
+    const float hiddenW = ImGui::CalcTextSize("Hidden").x + ImGui::GetFrameHeight() + px(16.0f);
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - hiddenW);
     if (ImGui::InputText("##fdpath", s_pathBuf, sizeof s_pathBuf, ImGuiInputTextFlags_EnterReturnsTrue)) {
         if (!m->GoTo(s_pathBuf)) std::snprintf(s_pathBuf, sizeof s_pathBuf, "%s", m->Dir().c_str());
@@ -99,7 +107,7 @@ void DrawBuiltin() {
 
     // Places + list.
     const float bodyH = ImGui::GetContentRegionAvail().y - footer;
-    ImGui::BeginChild("##fdplaces", ImVec2(150.0f, bodyH), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("##fdplaces", ImVec2(px(150.0f), bodyH), ImGuiChildFlags_Borders);
     for (const auto& pl : m->Places()) {
         ImGui::PushID(pl.second.c_str());
         if (ImGui::Selectable(pl.first.c_str(), m->Dir() == pl.second)) { m->GoTo(pl.second); }
@@ -110,7 +118,7 @@ void DrawBuiltin() {
     ImGui::BeginChild("##fdlist", ImVec2(0, bodyH), ImGuiChildFlags_Borders);
     if (ImGui::BeginTable("##fdtable", 2, ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable)) {
         ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed, 90.0f);
+        ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed, px(90.0f));
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableHeadersRow();
         std::string enterDir;
@@ -151,11 +159,11 @@ void DrawBuiltin() {
             for (size_t i = 0; i < m->Selected().size() && i < 3; ++i) sel += (i ? ", " : "") + m->Selected()[i];
             if (m->Selected().size() > 3) sel += " ... (" + std::to_string(m->Selected().size()) + " files)";
             std::snprintf(s_nameBuf, sizeof s_nameBuf, "%s", sel.c_str());
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 260.0f);
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - px(260.0f));
             ImGui::InputText("##fdname_ro", s_nameBuf, sizeof s_nameBuf, ImGuiInputTextFlags_ReadOnly);
         } else {
             std::snprintf(s_nameBuf, sizeof s_nameBuf, "%s", m->typed.c_str());
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 260.0f);
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - px(260.0f));
             if (ImGui::InputText("##fdname", s_nameBuf, sizeof s_nameBuf, ImGuiInputTextFlags_EnterReturnsTrue)) { m->typed = s_nameBuf; accept = true; }
             else m->typed = s_nameBuf;
         }
@@ -163,7 +171,7 @@ void DrawBuiltin() {
         ImGui::TextDisabled("%s", label);
         if (!rq.filters.empty()) {
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(160.0f);
+            ImGui::SetNextItemWidth(px(160.0f));
             const int cur = m->FilterIndex();
             const std::string cname = cur >= 0 && cur < (int)rq.filters.size() ? (rq.filters[(size_t)cur].name.empty() ? "Files" : rq.filters[(size_t)cur].name) : "All files";
             if (ImGui::BeginCombo("##fdfilter", cname.c_str())) {
@@ -191,11 +199,11 @@ void DrawBuiltin() {
         if (accept && s_confirmReplace) accept = false;
     } else {
         if (!ok) ImGui::TextDisabled("%s", m->Why().c_str()); else ImGui::TextDisabled(" ");
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 170.0f + ImGui::GetCursorPosX());
-        if (ImGui::Button("Cancel", ImVec2(80, 0))) cancel = true;
+        ImGui::SameLine(ImGui::GetContentRegionAvail().x - px(170.0f) + ImGui::GetCursorPosX());
+        if (ImGui::Button("Cancel", ImVec2(px(80.0f), 0))) cancel = true;
         ImGui::SameLine();
         ImGui::BeginDisabled(!ok);
-        if (ImGui::Button(rq.kind == Kind::SaveFile ? "Save" : rq.kind == Kind::Folder ? "Choose" : "Open", ImVec2(80, 0))) accept = true;
+        if (ImGui::Button(rq.kind == Kind::SaveFile ? "Save" : rq.kind == Kind::Folder ? "Choose" : "Open", ImVec2(px(80.0f), 0))) accept = true;
         ImGui::EndDisabled();
         if (accept && ok && rq.kind == Kind::SaveFile && m->ResultExists()) { accept = false; s_confirmReplace = true; }
         if (accept && !ok) accept = false;

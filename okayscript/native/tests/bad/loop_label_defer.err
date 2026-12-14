@@ -1,0 +1,1 @@
+bad/loop_label_defer.okay:7:29: error OS2184: `break rows` would leave the `defer`: a `defer` runs while its block is being left, so it cannot leave it itself (it may return, throw or break only inside its own code)

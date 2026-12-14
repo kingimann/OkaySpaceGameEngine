@@ -22,7 +22,7 @@ namespace okay {
 /// skeleton (rigid skinning) so the character can be posed and plays procedural
 /// animations (idle / walk / run / wave / jump). Lives next to a MeshRenderer and
 /// rebuilds its mesh when changed (like Terrain).
-class Character : public Component {
+class Character final : public Component {
 public:
     // ---- Proportions ----
     float height = 1.0f;     // overall height multiplier

@@ -670,6 +670,17 @@ struct PostValues {
     float ssaoRadius = 0.5f, ssaoIntensity = 1.0f, ssaoPower = 1.0f;
     bool dof = false;
     float dofFocus = 10.0f, dofRange = 5.0f;
+    // Camera effects (OkayRenderer; Scene::RenderSettings::PostSettings)
+    bool autoExposure = false;
+    float exposureCompensation = 0.0f, adaptationSpeed = 1.5f;
+    std::string gradingLut;
+    float lutStrength = 1.0f;
+    float dofFStop = 0.0f, dofFocalLength = 50.0f, dofSensorHeight = 24.0f;
+    bool motionBlur = false;
+    float motionBlurShutter = 0.5f;
+    float filmGrain = 0.0f, grainSize = 1.0f;
+    bool lensFlare = true;
+    float lensFlareStrength = 1.0f;
 };
 
 struct PostProcessModel {
@@ -677,6 +688,7 @@ struct PostProcessModel {
     std::vector<std::string> presets;    // the look presets ("Sunset", "Night", ...)
     bool chainActive = false;            // the GPU post chain runs (okay::PostActive)
     std::string vignetteNote, ssaoNote, dofNote;   // what the current renderer does not draw ("" = nothing to say)
+    bool rendererNote = true;            // the closing note about the old renderers (kPostRendererNote); the host turns it off while the renderer in use draws all of this
 };
 
 struct PostProcessIntent {

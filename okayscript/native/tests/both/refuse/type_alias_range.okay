@@ -1,0 +1,4 @@
+// Design note 150: refused on both sides, at the same line.
+type Small = unsigned char
+Small c = 256
+print(c)

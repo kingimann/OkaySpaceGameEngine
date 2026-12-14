@@ -1,0 +1,15 @@
+# The project file of OkayScript code for a device with no operating system (`okayscript new embedded
+# template_project`). `okayscript build` makes a freestanding linux-x64 ELF that starts at Start(); build.target =
+# "linux-arm64" makes one for an ARM64 board. `okayscript test` runs the logic's tests on this machine.
+[project]
+name = "template_project"
+version = "0.1.0"
+kind = "embedded"
+main = "src/main.okay"
+
+[build]
+freestanding = true
+entry = "Start"
+release = true
+
+[dependencies]

@@ -1,0 +1,13 @@
+// okay.text's ByteRange, Compare and IsValidUtf8 as text methods, on both sides (design note 215).
+import okay.text
+
+string_view s = "hello"
+print(s.ByteRange(1, 3))
+print(s.Compare("help"))
+print(s.Compare("hello"))
+print("b".Compare("a"))
+print(s.IsValidUtf8())
+print("caf\xC3\xA9".IsValidUtf8())
+print("bad \xC3".IsValidUtf8())
+print("\xED\xA0\x80".IsValidUtf8())
+print(text.Repeat("-", 3))

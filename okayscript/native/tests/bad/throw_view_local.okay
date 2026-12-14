@@ -1,0 +1,21 @@
+// OS2157 (design note 194): a thrown error's string_view would look into this function's own string
+enum ReadError {
+    Invalid(long offset, string_view reason)
+}
+function Read(long n) -> long throws ReadError {
+    string why = $"the value {n} is above 3"
+    if (n > 3) {
+        throw ReadError.Invalid(n, why)
+    }
+    return n
+}
+function main() {
+    try {
+        long v = try Read(9)
+        print(v)
+    } catch (ReadError e) {
+        match (e) {
+            Invalid(at, reason) => print($"{at}: {reason}")
+        }
+    }
+}

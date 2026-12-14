@@ -82,6 +82,18 @@ int main() {
     Shot shot;
     CHECK(shot.Open());
     CHECK(shot.Draw(scene, "settings-display") > 500);
+    // The graphics rows' other groups: picking one in the list beside GRAPHICS shows its switches in the same places.
+    if (auto* group = scene.Find("GraphicsGroupDropdown") ? scene.Find("GraphicsGroupDropdown")->GetComponent<UIDropdown>() : nullptr) {
+        for (int g : {1, 2, 7}) {
+            group->value = g;
+            for (int f = 0; f < 20; ++f) scene.Update(0.05f);   // the switches slide to their values
+            CHECK(shot.Draw(scene, (std::string("settings-graphics-") + std::to_string(g)).c_str()) > 500);
+        }
+        group->value = 0;
+        scene.Update(0.016f);
+    } else {
+        CHECK(false);   // the group list is missing
+    }
 
     mode->value = 2;
     res->value = (int)res->options.size() - 1;

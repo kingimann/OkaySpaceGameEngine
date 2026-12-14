@@ -1,0 +1,5 @@
+// A List<long> variable cannot be given a List<int> (design note 135; natively OS2002).
+List<long> xs = [1]
+List<int> ys = [2]
+xs = ys
+print(xs[0])

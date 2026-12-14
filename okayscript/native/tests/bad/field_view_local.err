@@ -1,0 +1,1 @@
+bad/field_view_local.okay:23:16: error OS2155: this view looks into `r`, which the same call may change (its bytes may move): copy the text first (string(..))

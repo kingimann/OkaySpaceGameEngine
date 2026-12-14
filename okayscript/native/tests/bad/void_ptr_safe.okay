@@ -1,0 +1,8 @@
+module bad
+
+function Take(ptr<void> v) -> ptr<int> {
+    return v as ptr<int>
+}
+
+function main() {
+}

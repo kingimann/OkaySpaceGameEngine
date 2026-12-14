@@ -6,6 +6,7 @@
 #include "okay/Render/Color.hpp"
 #include "okay/Render/Lighting.hpp"
 #include "okay/Components/MeshRenderer.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -47,6 +48,11 @@ public:
     float shadowSoftness = 0.5f;    // soft edges: 0 = even edge, 1 = shadows soften fast with distance from the object
     // Area light panel: size in metres. 0 x 0 = the classic soft glow. A size makes it a real rectangle that faces +Z.
     float areaWidth = 0.0f, areaHeight = 0.0f;
+    // The lamp's own size, for Point and Spot lights (OkayRenderer, round 10). `sourceRadius`: the bulb's radius in metres;
+    // 0 = a pinpoint, as before. A larger bulb gives a larger, rounder highlight on shiny things and softer shadow edges.
+    // `sourceLength`: above 0 the lamp is a tube this many metres long along the light's red (right) arrow, like a
+    // fluorescent tube: its highlight is a streak and its light spreads along the tube. Range is measured from the middle.
+    float sourceRadius = 0.0f, sourceLength = 0.0f;
     // Light mask (cookie): "" = none, "builtin:window" ... or an image path. Spot: fits the cone. Directional: repeats
     // every `cookieScale` metres across the world.
     std::string cookie;
@@ -143,6 +149,7 @@ inline void ApplySceneLight(const Scene& scene) {
         }
         if (anyReal && scene.renderSettings.autoBrightness) referenceLux = AutoReferenceLux(brightest);
     }
+    SceneLights::ReferenceLux() = referenceLux;   // glowing surfaces in nits use the same scale (MeshRenderer::emissiveNits)
     for (const auto& go : scene.Objects()) {
         if (!go->ActiveInHierarchy()) continue;   // #888 finding 153: not only the lamp's own flag
         auto* l = go->GetComponent<Light>();
@@ -175,6 +182,11 @@ inline void ApplySceneLight(const Scene& scene) {
         if (l->type == Light::Type::Area && l->areaWidth > 0.0f && l->areaHeight > 0.0f) {
             s.halfW = 0.5f * l->areaWidth; s.halfH = 0.5f * l->areaHeight;
         }
+        if (l->type == Light::Type::Point || l->type == Light::Type::Spot) {   // the lamp's own size (hostile values held)
+            auto held = [](float v, float hi) { return !(v > 0.0f) ? 0.0f : (v > hi ? hi : v); };   // a NaN gives 0
+            s.sourceRadius = held(l->sourceRadius, 100.0f);
+            s.sourceHalfLength = 0.5f * held(l->sourceLength, 1000.0f);
+        }
         s.cookie = LightCookies::Find(l->cookie);
         s.cookieScale = l->cookieScale;
         if (l->type == Light::Type::Directional) {
@@ -203,6 +215,31 @@ inline void ApplySceneLight(const Scene& scene) {
         g.color = Vec3{e.r, e.g, e.b} * 0.6f;
         g.range = mr->glowLightRange; g.castShadows = false;
         g.cosOuter = g.cosInner = 1.0f;
+        // Round 16 (docs/rendering/okay_renderer.md "Round 16" (e)): the lamp has the object's own size and shines from its
+        // middle: a tube along its longest side when that is over twice the others (a neon tube, a strip light), else a ball
+        // as big as it on average (OkayRenderer's lamps with a size: a highlight and soft light of the object's size, not a
+        // pinpoint at its pivot). From the shown mesh's box, the object's scale and turn.
+        const Mesh& gm = mr->DisplayMesh();
+        if (!gm.vertices.empty()) {
+            Vec3 lo, hi;
+            gm.Bounds(lo, hi);
+            const Vec3 sc = go->transform->LossyScale();
+            const float h[3] = {0.5f * (hi.x - lo.x) * std::fabs(sc.x), 0.5f * (hi.y - lo.y) * std::fabs(sc.y), 0.5f * (hi.z - lo.z) * std::fabs(sc.z)};
+            const Vec3 axis[3] = {go->transform->Right(), go->transform->Up(), go->transform->Forward()};
+            g.pos = go->transform->TransformPoint((lo + hi) * 0.5f);
+            int a = 0;
+            for (int k = 1; k < 3; ++k) if (h[k] > h[a]) a = k;
+            const float rest = std::max(h[(a + 1) % 3], h[(a + 2) % 3]);
+            auto held = [](float v, float top) { return !(v > 0.0f) ? 0.0f : (v > top ? top : v); };   // a NaN gives 0
+            if (h[a] > 2.0f * rest) {   // a tube along its longest side
+                g.right = axis[a];
+                g.up = axis[(a + 1) % 3];
+                g.sourceHalfLength = held(h[a], 500.0f);
+                g.sourceRadius = held(rest, 100.0f);
+            } else {
+                g.sourceRadius = held((h[0] + h[1] + h[2]) / 3.0f, 100.0f);
+            }
+        }
         any = true;
         SceneLights::Add(g);
     }

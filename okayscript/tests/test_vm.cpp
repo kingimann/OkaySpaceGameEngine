@@ -153,10 +153,11 @@ std::vector<Case> Programs() {
         {"new", "class V2 { public float x; public float y; public constructor(float a, float b) { x = a; y = b; }\n"
                 "  public function Len2() -> float { var s = x * x + y * y; return s; } }\nvar v = new V2(3, 4)\nprint(v.Len2(), v.x)\n"
                 "var w = new V2(1, 1)\nw.x += 2\nprint(w.x)\nprint(new V2(1, 2).Len2())\nvar bad = new Nope()"},
+        // `switch`: a case with statements ends it, under the engine's rules too (design note 136); `case 2:` alone shares
         {"switch", "function name(n) {\n  switch (n) {\n    case 1: return \"one\";\n    case 2:\n    case 3: return \"few\";\n"
                    "    default: return \"many\";\n  }\n}\nprint(name(1), name(3), name(9))\nvar t = \"b\"\n"
                    "switch (t) { case \"a\": print(\"A\"); case \"b\": print(\"B\"); case \"c\": print(\"C\"); break; case \"d\": print(\"D\"); }\n"
-                   "switch (5) { case 1: print(1); }\nvar k = 0\nswitch (k) { default: print(\"def\"); case 1: print(\"one-fall\"); }\n"
+                   "switch (5) { case 1: print(1); }\nvar k = 0\nswitch (k) { default: print(\"def\"); case 1: print(\"one-not-reached\"); }\n"
                    "for (var i = 0; i < 3; i++) { switch (i) { case 0: continue; case 1: print(\"i1\"); break; } print(\"loop\", i); }\n"
                    "switch (\"2\") { case 2: print(\"text two\"); break; }\nswitch (1) { case 1: break; print(\"no\"); }\nprint(\"end\")"},
         {"switch_stray_continue", "switch (1) { case 1: print(\"a\"); continue; }\nprint(\"never\")"},

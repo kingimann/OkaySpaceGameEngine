@@ -144,7 +144,7 @@ function Deep() {
         over.Append("{\"a\":")
     }
     try {
-        Wrap w = try json.Read<Wrap>(over.AsStr())
+        Wrap _w = try json.Read<Wrap>(over.AsStr())
         print("unexpected")
     } catch (json.ReadError e) {
         print(json.Describe(e).AsStr().length > 0)

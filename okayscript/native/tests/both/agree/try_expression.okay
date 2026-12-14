@@ -1,0 +1,10 @@
+enum DivError { ByZero }
+function Div(long a, long b) -> long throws DivError {
+    if (b == 0) { throw DivError.ByZero }
+    return a / b
+}
+function Half(long a) -> long throws DivError {
+    return try Div(a, 2)
+}
+long h = Half(10) catch 0
+print(h)

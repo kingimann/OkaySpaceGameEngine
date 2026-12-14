@@ -107,10 +107,21 @@ public:
 
     /// One batch of the frame: instances [first, first + count) of InstanceData(), one picture and blend; depth = the
     /// batch's mean distance along the view (draw the batches far to near).
-    struct Batch { std::uint32_t first = 0, count = 0; TextureHandle picture; ParticleBlend blend = ParticleBlend::Alpha; float depth = 0.0f; };
+    /// lighting / softness / shadows: the system's ParticleSystem::lighting, softness and receiveShadows (AddScene; an
+    /// AddBatch batch is unlit and hard). Only OkayRenderer's particle pass reads them; Record draws as before.
+    struct Batch { std::uint32_t first = 0, count = 0; TextureHandle picture; ParticleBlend blend = ParticleBlend::Alpha; float depth = 0.0f;
+                   float lighting = 0.0f, softness = 0.0f; bool shadows = false; bool castShadows = false;
+                   /// Round 15: a flipbook whose frames are mixed (SheetData holds the next frame's offset and its share).
+                   bool sheetBlend = false; };
     /// What Begin / AddBatch / AddScene gathered, sorted as Record draws it within each batch: for a renderer that draws
     /// the instances itself (OkayRenderer's particle pass gathers through here without a device: Init is not needed).
     const std::vector<ParticleInstance>& InstanceData() const { return m_instances; }
+    /// Round 12: per instance of InstanceData(), three floats: how far it moved in its system's last step (its velocity
+    /// times ParticleSystem::LastStep(); zero for AddBatch's). OkayRenderer's motion picture reads it.
+    const std::vector<float>& MoveData() const { return m_moves; }
+    /// Round 15: per instance of InstanceData(), three floats for a flipbook batch with sheetBlend: the next frame's cell
+    /// offset in u and v from this one's, and how much of it to mix in (0 elsewhere).
+    const std::vector<float>& SheetData() const { return m_sheet; }
     const std::vector<Batch>& BatchData() const { return m_batches; }
 
 private:
@@ -125,6 +136,8 @@ private:
     ParticleView m_view;
     bool m_instanced = true;
     std::vector<ParticleInstance> m_instances;   // the frame's instances, batch after batch (reused)
+    std::vector<float> m_moves;                  // 3 per instance (MoveData)
+    std::vector<float> m_sheet;                  // 3 per instance (SheetData)
     std::vector<Batch> m_batches;
     std::vector<std::uint64_t> m_order;          // sort scratch (reused): back-to-front key << 32 | index
     std::vector<std::size_t> m_batchOrder;

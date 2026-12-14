@@ -1,6 +1,7 @@
 #include "AntiCheatSetupUi.hpp"
 #include "AntiCheatSetup.hpp"
 #include "imgui.h"
+#include "EditorWidgets.hpp"   // oked::UiPx
 
 using okay::editor::EditorState;
 
@@ -12,7 +13,7 @@ as::Preset g_preset = as::Preset::CasualCoop;   // the picker's choice (not save
 
 void PresetCombo(const char* id) {
     const as::PresetInfo& cur = as::Info(g_preset);
-    ImGui::SetNextItemWidth(180);
+    ImGui::SetNextItemWidth(oked::UiPx(180));
     if (ImGui::BeginCombo(id, cur.name)) {
         for (int i = 0; i < as::kPresetCount; ++i) {
             const as::Preset p = static_cast<as::Preset>(i);

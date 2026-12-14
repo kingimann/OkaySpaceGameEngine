@@ -1,0 +1,21 @@
+module float_literal_mix
+
+// design note 112: a float literal beside a whole-number literal or variable in an operator is a double operation or
+// refused (bad/float_literal_*), never run on the float's bits; these mixes keep working.
+
+function main() {
+    double d = 2.5
+    float f = 1.5
+    long a = 3
+    print(7.5 + 2)
+    print(2 * 7.5)
+    print(d * 2)
+    print(2 * d)
+    print(f + 1)
+    print(1.5 + f)
+    print(d - 0.5)
+    print(10.0 / 4)
+    print(a % 2)
+    print(a * 2 + 1)
+    print(1.25 * 4.0)
+}

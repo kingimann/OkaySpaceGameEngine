@@ -6,6 +6,7 @@
 // the OkayUI and OkayUI::CodeEdit interfaces; no code, names, icons or look from any other editor (rule 19a).
 #include "okay/UI/OkayUIDesign.hpp"
 #include "ScriptIdeAppImpl.hpp"
+#include "ScriptIdeRows.hpp"   // the menu row, tabs and status line grow when their text would be cut (UI round 10)
 
 #include "okay/Components/ScriptComponent.hpp"   // TestRunScript: the script on a sandbox object
 #include "okay/Scene/Scene.hpp"
@@ -108,7 +109,7 @@ AppSettings AppSettings::Parse(const std::string& text) {
     if (const okay::json::Value* k = v.Get("runKinds"); k && k->IsObject())
         for (const auto& kv : k->object) {
             std::uint64_t u = 0;
-            if (!kv.first.empty() && kv.second.AsIndex(u) && u >= 1 && u <= 3 && s.runKinds.size() < 200) s.runKinds[kv.first] = (int)u;
+            if (!kv.first.empty() && kv.second.AsIndex(u) && u >= 1 && u <= (std::uint64_t)kRunKindLast && s.runKinds.size() < 200) s.runKinds[kv.first] = (int)u;
         }
     return s;
 }
@@ -291,7 +292,12 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
         Doc* d = activeDoc();
         if (UI::BeginMenuBar()) {
             if (UI::BeginMenu("File")) {
-                if (UI::MenuItem("New Script...", nullptr, false, !folder.empty())) openNewScript();
+                if (UI::MenuItem("New Game Script...", nullptr, false, !folder.empty())) openNewScript();
+                if (UI::IsItemHovered()) UI::SetTooltip("A script for an object: the engine runs it in the game (OkayScript, Lua, JavaScript or C#)");
+                if (UI::MenuItem("New OkayScript Program...", nullptr, false, !folder.empty())) { openNewScript(); newKind = (int)RunKind::Program; std::snprintf(newName, sizeof newName, "%s", "NewProgram"); }
+                if (UI::IsItemHovered()) UI::SetTooltip("%s", RunKindHelp(RunKind::Program));
+                if (UI::MenuItem("New OkayScript Module...", nullptr, false, !folder.empty())) { openNewScript(); newKind = (int)RunKind::Module; std::snprintf(newName, sizeof newName, "%s", "NewModule"); }
+                if (UI::IsItemHovered()) UI::SetTooltip("%s", RunKindHelp(RunKind::Module));
                 if (UI::MenuItem("Open Folder...", "Ctrl+O")) { folderOpen = true; folderFocus = true; std::snprintf(folderBuf, sizeof folderBuf, "%s", folder.c_str()); }
                 if (UI::MenuItem("Go to File...", "Ctrl+Shift+N", false, !folder.empty())) { goOpen = true; goBuf[0] = 0; goSel = 0; }
                 if (UI::BeginMenu("Open Recent Folder")) {
@@ -345,8 +351,11 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
                 if (UI::MenuItem("Back", "Alt+Left", false, !back.empty())) goBack(false);
                 if (UI::MenuItem("Forward", "Alt+Right", false, !forward.empty())) goBack(true);
                 if (UI::MenuItem("Switch Tab...", "Ctrl+E", false, !docs.empty())) openPicker(K_Switch);
-                if (UI::MenuItem("Toggle Bookmark", "F11", false, d != nullptr)) d->code.Edit().ToggleBreakpoint(d->code.Edit().Caret().line);
-                if (UI::MenuItem("Bookmarks...", "Shift+F11")) openPicker(K_Bookmarks);
+                {   // the keys that work right now (bookmarkKeys): F11 and Shift+F11, or F9 and none while a script is paused
+                    const BookmarkKeys bk = bookmarkKeys();
+                    if (UI::MenuItem("Toggle Bookmark", bk.toggle, false, d != nullptr)) d->code.Edit().ToggleBreakpoint(d->code.Edit().Caret().line);
+                    if (UI::MenuItem("Bookmarks...", bk.list)) openPicker(K_Bookmarks);
+                }
                 UI::EndMenu();
             }
             if (UI::BeginMenu("View")) {
@@ -374,6 +383,14 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
             if (UI::BeginMenu("Run")) {
                 if (UI::MenuItem("Check", "F7", false, d != nullptr)) { if (d) { check(*d); notice = std::to_string(d->problems.size()) + " problems"; } }
                 if (UI::MenuItem(cfg.runLabel.c_str(), "F5", false, d != nullptr && !proc)) run();
+                {   // a program or a module: made into a file by the compiler
+                    const bool canBuild = d && !proc && d->language == "okayscript" && kindFor(*d) != RunKind::GameScript;
+                    if (UI::MenuItem("Build", nullptr, false, canBuild)) buildActive();
+                    if (UI::IsItemHovered())
+                        UI::SetTooltip("%s", d && kindFor(*d) == RunKind::Module
+                                                 ? "Make this module's object file with the OkayScript compiler (okayscript build --emit obj)"
+                                                 : "Make this program into a program file with the OkayScript compiler (okayscript build)");
+                }
                 if (UI::MenuItem("Stop", "Shift+F5", false, proc != nullptr)) stopRun();
                 if (UI::MenuItem("Output Panel", nullptr, panel == P_Output)) openPanel(P_Output);
                 if (UI::MenuItem("Run Settings (sidebar)")) { settings.sideTab = ScriptIdeApp::Side_Run; settings.showTree = true; saveSettings(); }
@@ -396,7 +413,14 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
             drawHelpMenu();
             UI::EndMenuBar();
         }
-        if (W > 680) drawRunToolbar(X + W - runToolbarWidth(), Y, runToolbarWidth(), h, modalOpen());   // Run as, Run and Stop at the right
+        // Run as, Run and Stop at the right. A narrow row gives the toolbar what the menu's words leave: the Run as list loses its
+        // "Run as: " and gets narrower before it is left out, and Run and Stop stay (okayscriptide::FitRunToolbar; UI round 19: at
+        // 100% the whole toolbar used to vanish at 680 px and under, and the list cut its own text at every width).
+        const float words = UI::CalcTextWidth("FileEditGoViewRunInsertHelp") + 8.0f * px(16.0f);
+        const float boxExtra = UI::GetFrameHeight() + px(20.0f);   // the list's arrow and the padding on both sides of its text
+        runFit = okayscriptide::FitRunToolbar(sz, uiScale, W, words, d ? UI::CalcTextWidth(runAsPreview(*d).c_str()) : 0.0f,
+                                              UI::CalcTextWidth("Run as: "), boxExtra);
+        if (runFit.show) drawRunToolbar(X + W - runFit.width, Y, runFit.width, h, modalOpen());
     }
     UI::End();
 }
@@ -410,7 +434,7 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
         dl->AddLine(UI::Vec2(X + W - 2, Y), UI::Vec2(X + W - 2, Y + H), kLine);   // the window's last pixel is outside its clip (OkayUI keeps a 1-px border out of a window's clip), so the line goes one in
         UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
         const std::string head = folder.empty() ? std::string("No folder open") : fs::u8path(folder).filename().u8string();
-        UI::TextUnformatted(Fit(head, W - (folder.empty() ? 16 : 72)).c_str());
+        UI::TextUnformatted(Fit(head, W - (folder.empty() ? 16 : px(72))).c_str());
         UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
         if (folder.empty()) {
             UI::TextDisabled("File > Open Folder");
@@ -421,11 +445,11 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
             // right-click menu has the same)
             {
                 const UI::Vec2 back = UI::GetCursorScreenPos();
-                const float bw = 22.0f, by = Y + 4;
-                UI::SetCursorScreenPos(UI::Vec2(X + W - 8 - bw * 2 - 4, by));
+                const float bw = sz.headButtonW, by = Y + px(4);
+                UI::SetCursorScreenPos(UI::Vec2(X + W - px(8) - bw * 2 - px(4), by));
                 if (UI::SmallButton("+##treenew") && !modal) UI::OpenPopup("##treenewpop");
                 if (UI::IsItemHovered()) UI::SetTooltip("New File or New Folder");
-                UI::SetCursorScreenPos(UI::Vec2(X + W - 8 - bw, by));
+                UI::SetCursorScreenPos(UI::Vec2(X + W - px(8) - bw, by));
                 UI::BeginDisabled(treeSel.empty() || !insideProject(treeSel));
                 if (UI::SmallButton("...##treemore") && !modal) UI::OpenPopup("##treemorepop");
                 UI::EndDisabled();
@@ -458,14 +482,23 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
                 const std::vector<TreeRow> rows = BuildFileTree(listed, folder, treeFilter);
                 const std::string activePath = activeDoc() ? activeDoc()->path : std::string();
                 int hiddenBelow = -1;   // rows deeper than this are inside a closed folder
+                const float treeLeadW = UI::CalcTextWidth("      ");   // the room a row keeps for its chevron before the name
+                const float listRight = X + 4 + (W - 8);                   // the list's right edge (the child begun above)
                 for (const TreeRow& r : rows) {
                     if (hiddenBelow >= 0 && r.depth > hiddenBelow) continue;
                     hiddenBelow = -1;
                     const bool shut = r.folder && treeFilter[0] == 0 && collapsed.count(r.path) != 0;
-                    UI::Indent((float)r.depth * 12.0f);
+                    UI::Indent((float)r.depth * sz.treeIndent);
                     // Room for a chevron before the name; folders get the design's chevron (down when open) and every row
                     // faint indent guides under its parents' chevrons.
-                    const std::string label = "      " + r.name + "##" + r.path;
+                    // UI round 21: the name is fitted (a long name ran past the row's highlight and was cut at the page's edge
+                    // with no "..."), and the row's tooltip is the file's or folder's path in the project. While the list does
+                    // not scroll, the name may use the room the list keeps for its scroll bar, up to 2 px before the list's
+                    // edge, so a name that showed whole still does; while it scrolls, it ends with the row (and its 6 px inset).
+                    const float rowW = UI::GetContentRegionAvail().x, rowRight = UI::GetCursorScreenPos().x + rowW;
+                    const float afterRow = UI::GetScrollMaxY() > 0.0f ? 4.0f : listRight - 2.0f - rowRight;
+                    const std::string shownName = Fit(r.name, okayscriptide::TreeNameRoom(rowW, treeLeadW, 6.0f, afterRow));
+                    const std::string label = "      " + shownName + "##" + r.path;
                     const bool placeholder = !r.folder && r.name == "(empty)";
                     UI::BeginDisabled(placeholder);
                     if (UI::Selectable(label.c_str(), (!r.folder && r.path == activePath) || (r.folder && r.path == treeSel)) && !modal) {
@@ -474,18 +507,19 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
                         else openFile(r.path, 0);
                     }
                     UI::EndDisabled();
+                    if (!placeholder && UI::IsItemHovered()) UI::SetTooltip("%s", TipLines(relative(r.path)).c_str());
                     if (!placeholder && !modal) treeRowMenu(r);
                     {
                         const UI::Rect ir = UI::GetItemRect();
                         const auto& tdl = UI::GetWindowDrawList();
                         const float cy = ir.y + ir.h * 0.5f;
-                        if (r.folder) UI::DrawChevron(tdl, UI::Vec2(ir.x + 15.0f, cy), 8.0f, shut ? 0 : 1, kDim);
+                        if (r.folder) UI::DrawChevron(tdl, UI::Vec2(ir.x + px(15.0f), cy), px(8.0f), shut ? 0 : 1, kDim);
                         for (int d = 0; d < r.depth; ++d) {
-                            const float gx = ir.x + 15.0f - 12.0f * (float)(r.depth - d);
+                            const float gx = ir.x + px(15.0f) - sz.treeIndent * (float)(r.depth - d);
                             tdl->AddLine(UI::Vec2(gx, ir.y), UI::Vec2(gx, ir.y + ir.h), (kLine & 0x00ffffffu) | 0xc0000000u, 1.0f);
                         }
                     }
-                    UI::Unindent((float)r.depth * 12.0f);
+                    UI::Unindent((float)r.depth * sz.treeIndent);
                     if (shut) hiddenBelow = r.depth;
                 }
                 if (rows.empty()) UI::TextDisabled(treeFilter[0] ? "Nothing matches" : "No scripts in this folder");
@@ -502,7 +536,11 @@ void ScriptIdeApp::Impl::drawTabs(float X, float Y, float W, float h, bool modal
     if (UI::Begin((pre + "_tabs").c_str(), X, Y, W, h)) {
         std::vector<std::string> labels;
         for (const auto& d : docs) labels.push_back((dirty(*d) ? "* " : "") + d->label);
-        const okayuiapp::TabStripResult r = okayuiapp::DrawTabStrip(X, Y, W, h, labels, active, modal, Fit);
+        std::vector<std::string> tips;   // under the pointer: the file's place in the project (two files may share a name)
+        for (const auto& d : docs) tips.push_back(d->path.empty() ? std::string() : relative(d->path));
+        okayuiapp::TabStripMore more;
+        more.tips = &tips; more.firstShown = &tabFirst; more.scale = uiScale;
+        const okayuiapp::TabStripResult r = okayuiapp::DrawTabStrip(X, Y, W, h, labels, active, modal, Fit, px(4.0f), more);
         if (r.clicked >= 0) active = r.clicked;
         if (r.close >= 0) requestClose(r.close);
     }
@@ -517,10 +555,17 @@ void ScriptIdeApp::Impl::drawCode(float X, float Y, float W, float H, bool modal
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + H), kBack);
         Doc* d = activeDoc();
         if (!d) {
+            // UI round 21: a line of two or three shortcuts that does not fit the code area is drawn one shortcut per line
+            // (okayscriptide::SplitHintLine; the longest line is about 420 px at 100% and 630 at 150%, and was cut at the right in
+            // a narrow panel), and a single one that still does not fit is cut with "...".
             float y = Y + std::max(30.0f, H * 0.3f);
+            const float room = std::max(0.0f, W - px(32.0f));
             auto line = [&](const char* t, UI::Color32 c) {
-                dl->AddText(UI::Vec2(X + std::max(16.0f, (W - UI::CalcTextWidth(t)) * 0.5f), y), c, t);
-                y += UI::GetTextLineHeight() + 8;
+                for (const std::string& part : okayscriptide::SplitHintLine(t, room, [](const std::string& x) { return UI::CalcTextWidth(x.c_str()); })) {
+                    const std::string shown = Fit(part, room);
+                    dl->AddText(UI::Vec2(X + std::max(px(16.0f), std::floor((W - UI::CalcTextWidth(shown.c_str())) * 0.5f)), y), c, shown.c_str());
+                    y += UI::GetTextLineHeight() + 8;
+                }
             };
             line(folder.empty() ? "Open a folder: File > Open Folder (Ctrl+O)" : "Pick a script in the tree", kText);
             line("Go to File: Ctrl+Shift+N    Find in Files: Ctrl+Shift+F", kDim);
@@ -546,6 +591,7 @@ void ScriptIdeApp::Impl::drawCode(float X, float Y, float W, float H, bool modal
             e.SetReadOnly(false);
             e.SetHandleKeyboardInput(true);
             drawOverlays(*d);
+            hoverCompiled(*d, modal);   // a program or module: the word under the pointer explained by the compiler
             if (mmW > 0) drawMinimap(*d, X + W - mmW, Y, mmW, H, modal);
             {   // Ctrl+wheel over the code: bigger or smaller code text
                 const UI::Input& zi = UI::GetFrameInput();
@@ -595,7 +641,9 @@ void ScriptIdeApp::Impl::drawCode(float X, float Y, float W, float H, bool modal
                     if (std::isalnum((unsigned char)c) || c == '_') startCompletion(*d, false);
                 }
             } else if (!e.Focused()) acOpen = false;
+            caretList.on = false;   // set again by the list drawn at the caret this frame; signature help keeps clear of it
             if (acOpen) drawCompletion(*d);
+            else acSide = 0;
             if (!modal) {
                 drawLightBulb(*d);
                 if (fixesOpen) drawQuickFixes();
@@ -612,16 +660,27 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
     if (okayuiapp::BeginFilled(pre + "_panel", X, Y, W, H, kPanel, true)) {
         UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
         if (panel == P_Find) {
+            // UI round 20 (okayscriptide::FitFindFilesRow): Search comes right after the field (it was last, and cut off in a
+            // 900 px window); the field takes the room left; the options wrap to the next line when they do not fit. In a panel
+            // too narrow for a field between the label and Search, the field and Search go under the label (ff.fieldLine).
+            const float left = X + px(8.0f), top = Y + px(6.0f), gap = px(8.0f), lineStep = UI::GetFrameHeight() + px(4.0f);
+            float longW[3], shortW[3];
+            findOptionWidths(longW, shortW);
+            const okayscriptide::FindFilesFit ff = okayscriptide::FitFindFilesRow(W - px(16.0f), gap, UI::CalcTextWidth("Find in Files"), px(160.0f),
+                                                                                  px(360.0f), buttonW("Search"), longW, shortW);
+            UI::SetCursorScreenPos(UI::Vec2(left, top));
             UI::TextUnformatted("Find in Files");
-            UI::SameLine();
-            UI::SetNextItemWidth(std::min(360.0f, W * 0.4f));
+            const float fieldTop = top + lineStep * (float)ff.fieldLine;
+            UI::SetCursorScreenPos(UI::Vec2(left + ff.fieldX, fieldTop));
+            UI::SetNextItemWidth(ff.fieldW);
             if (findFocus) { UI::SetKeyboardFocusHere(); findFocus = false; }
             const bool enter = UI::InputText("##fif", findBuf, (int)sizeof findBuf, UI::InputText_EnterReturnsTrue);
-            UI::SameLine(); UI::Checkbox("Match case", &findOpt.matchCase);
-            UI::SameLine(); UI::Checkbox("Whole word", &findOpt.wholeWord);
-            UI::SameLine(); UI::Checkbox("Regex", &findOpt.regex);
-            UI::SameLine();
-            if ((UI::Button("Search") || enter) && !modal) findInFiles(findBuf, findOpt);
+            UI::SetCursorScreenPos(UI::Vec2(left + ff.searchX, fieldTop));
+            const bool search = UI::Button("Search");
+            if (UI::IsItemHovered()) UI::SetTooltip("Find this text in every script of the project (Enter)");
+            for (int i = 0; i < 3; ++i)   // the last one drawn is on the last line, so the row after starts under it
+                drawFindOption(i, "fif", findOpt, ff.opts.shortWords, left + ff.opts.flow.x[(std::size_t)i], fieldTop + lineStep * (float)ff.opts.flow.line[(std::size_t)i]);
+            if ((search || enter) && !modal) findInFiles(findBuf, findOpt);
             UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
             UI::TextDisabled("Replace with");
             UI::SameLine();
@@ -631,18 +690,19 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
             if (UI::Button("Replace in All Files") && !modal) replaceInFiles(findBuf, fifWith, findOpt);
             drawFindResults(pre + "_fiflist", X, W, Y + H, modal);
         } else if (panel == P_Refs) {
-            UI::TextUnformatted(("Uses of " + refsWord + " (" + std::to_string(refs.size()) + ")").c_str());
+            fittedLine("Uses of " + refsWord + " (" + std::to_string(refs.size()) + ")", W - px(16.0f));
             UI::SetCursorScreenPos(UI::Vec2(X + 4, UI::GetCursorScreenPos().y + 2));
             if (UI::BeginChild((pre + "_refslist").c_str(), W - 8, std::max(20.0f, Y + H - UI::GetCursorScreenPos().y - 4), false)) {
                 int pick = -1;
+                const bool byFile = okayscriptide::ListGroupsByFile(UI::GetContentRegionAvail().x, uiScale);   // a narrow panel
+                std::string lastFile;
                 for (std::size_t i = 0; i < refs.size(); ++i) {
                     const FileMatch& r = refs[i];
                     const Doc* t = byKey(r.file);
-                    std::string lineText = r.lineText;
-                    const std::size_t a = lineText.find_first_not_of(" \t");
-                    lineText = a == std::string::npos ? std::string() : lineText.substr(a);
                     const std::string where = t && t->path.empty() ? t->label : relative(r.file);
-                    if (UI::Selectable((where + ":" + std::to_string(r.match.line) + "   " + lineText + "##rf" + std::to_string(i)).c_str(), false) && !modal) pick = (int)i;
+                    okayscriptide::ListRowWords words = okayscriptide::MakePlaceRow(where, r.match.line, r.lineText);
+                    if (byFile) { drawListFile(where, lastFile); words.right = words.rightShort; }
+                    if (drawListRow("##rf" + std::to_string(i), words) && !modal) pick = (int)i;
                 }
                 if (pick >= 0) { const FileMatch r = refs[(std::size_t)pick]; jumpTo(r.file, r.match.line); }
             }
@@ -653,20 +713,27 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
             drawOutputPanel(X, Y, W, H, modal);
         } else if (panel == P_Problems) {
             const Doc* d = activeDoc();
-            UI::TextUnformatted(d ? ("Problems in " + d->label).c_str() : "Problems");
+            fittedLine(d ? "Problems in " + d->label : std::string("Problems"), W - px(16.0f));
             drawProblemsList(pre + "_problist", X, W, Y + H, modal);
         } else if (panel == P_History) {
             const Doc* d = activeDoc();
-            UI::TextUnformatted(d ? ("Local History of " + d->label + " (a copy on every save and every 5 minutes of edits)").c_str() : "Local History");
+            // UI round 21: a short heading that is fitted (the explanation that stood in it is its tooltip), the list's width at
+            // the UI scale, and the hint under "Restore this copy" on a line of its own, fitted too.
+            fittedLine(d ? "Local History of " + d->label : std::string("Local History"), W - px(16.0f),
+                       "A copy is kept on every save and every 5 minutes of edits. Pick one to compare it or put it back.");
             const float top = UI::GetCursorScreenPos().y + 2;
-            const float listW = std::min(260.0f, W * 0.35f);
+            const float listW = std::min(px(260.0f), W * 0.35f);
             UI::SetCursorScreenPos(UI::Vec2(X + 4, top));
             if (UI::BeginChild((pre + "_histlist").c_str(), listW, std::max(20.0f, Y + H - top - 4), false)) {
                 if (versions.empty()) UI::TextDisabled(folder.empty() ? "Open a folder to keep copies" : "No copies yet: save the file");
                 int pick = -1;
                 for (std::size_t i = 0; i < versions.size(); ++i) {
-                    const std::string label = TimeText(versions[i].time) + "  " + versions[i].label + "##hv" + std::to_string(i);
-                    if (UI::Selectable(label.c_str(), (int)i == versionSel) && !modal) pick = (int)i;
+                    // the hour stays in a narrow list: without the year and the seconds, then without the label (HistoryRowText)
+                    const std::string time = TimeText(versions[i].time), whole = time + "  " + versions[i].label;
+                    const float rowRoom = UI::GetContentRegionAvail().x - px(16.0f);
+                    const std::string shown = Fit(okayscriptide::HistoryRowText(time, versions[i].label, rowRoom, [](const std::string& t) { return UI::CalcTextWidth(t.c_str()); }), rowRoom);
+                    if (UI::Selectable((shown + "##hv" + std::to_string(i)).c_str(), (int)i == versionSel) && !modal) pick = (int)i;
+                    if (shown != whole && UI::IsItemHovered()) UI::SetTooltip("%s", TipLines(whole).c_str());
                 }
                 if (pick >= 0) showVersion(pick);
             }
@@ -675,8 +742,8 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
             if (UI::BeginChild((pre + "_histdiff").c_str(), W - listW - 20, std::max(20.0f, Y + H - top - 4), false)) {
                 if (versionSel >= 0 && versionSel < (int)versions.size()) {
                     if (UI::Button("Restore this copy") && !modal) restore(versions[(std::size_t)versionSel]);
-                    UI::SameLine();
-                    UI::TextDisabled("lines with - are only in the copy, + only in the tab");
+                    if (UI::IsItemHovered()) UI::SetTooltip("Put this copy's text into the tab.\nCtrl+Z takes it back; the file changes only when you save.");
+                    fittedLine("Lines with - are only in the copy, lines with + only in the tab", UI::GetContentRegionAvail().x, std::string(), true);
                     for (const DiffLine& l : diff) {
                         const std::string t = std::string(1, l.op) + " " + l.text;
                         if (l.op == '-') UI::TextColored(232, 102, 92, t.c_str());
@@ -701,26 +768,46 @@ void ScriptIdeApp::Impl::drawStatus(float X, float Y, float W, float h) {
         const float ty = Y + (h - UI::GetTextLineHeight()) * 0.5f;
         const Doc* d = activeDoc();
         float rx = X + W - 10;
+        // The left text keeps 40 px, as it always did (results are reported only there). It kept them by drawing over the right
+        // side's words; now a word on the right that would take them is left out, and the ones after it
+        // (okayscriptide::StatusRightWordFits).
+        const float leftLeast = px(40.0f);
+        bool rightFull = false;
         auto right = [&](const std::string& t, UI::Color32 c) {
-            rx -= UI::CalcTextWidth(t.c_str());
+            const float w = UI::CalcTextWidth(t.c_str());
+            if (rightFull || !okayscriptide::StatusRightWordFits(rx - X, w, leftLeast)) { rightFull = true; return; }
+            rx -= w;
             dl->AddText(UI::Vec2(rx, ty), c, t.c_str());
             rx -= 18;
         };
         if (d) {
             const UI::CodePos c = d->code.Edit().Caret();
             right("Ln " + std::to_string(c.line + 1) + ", Col " + std::to_string(d->code.Edit().ByteToColumn(c.line, c.col) + 1), kDim);
-            right(d->language.empty() ? std::string("text") : d->language, kDim);
+            // the language by the name the Language menu shows ("OkayScript (.okay)"), not the internal id ("okayscript"); without
+            // the file ending, which the tab shows already: the notice at the left needs the room
+            std::string language = d->language.empty() ? std::string("Plain text") : LanguageTitle(d->language);
+            if (const std::size_t ending = language.find(" (."); ending != std::string::npos) language.erase(ending);
+            right(language, kDim);
             int errors = 0, warnings = 0;
             for (const Diagnostic& p : d->problems) (p.severity == 0 ? errors : warnings)++;
             if (warnings) right(std::to_string(warnings) + (warnings == 1 ? " warning" : " warnings"), kWarn);
             if (errors) right(std::to_string(errors) + (errors == 1 ? " error" : " errors"), kError);
             if (!errors && !warnings) right("no problems", kAdd);
         }
-        std::string left = notice.empty() ? (d ? (d->path.empty() ? d->label : relative(d->path)) : folder) : notice;
-        if (notice.empty() && d) {   // the breadcrumb: the block the caret is in
-            if (const Symbol* s = enclosing(*const_cast<Doc*>(d), d->code.Edit().Caret().line)) left += "  >  " + s->display;
+        // The left text has the room the right side's words leave (okayscriptide::StatusLeftRoom), and never under its 40 px while
+        // the line is that wide. A notice that is cut shows whole in a tooltip: results are reported only here. Without a notice
+        // the block the caret is in is left out before the file's name is cut.
+        const float room = std::max(okayscriptide::StatusLeftRoom(rx + 18 - X), std::min(leftLeast, W - 20.0f));
+        if (!notice.empty()) fittedText(X + 10, ty, room, kText, notice);
+        else {
+            const std::string file = d ? (d->path.empty() ? d->label : relative(d->path)) : folder;
+            std::string both = file;
+            if (d) {   // the breadcrumb: the block the caret is in
+                if (const Symbol* s = enclosing(*const_cast<Doc*>(d), d->code.Edit().Caret().line)) both += "  >  " + s->display;
+            }
+            const int parts = okayscriptide::StatusLeftParts(room, both.size() == file.size() ? 0.0f : UI::CalcTextWidth(both.c_str()));
+            if (parts) fittedText(X + 10, ty, room, kDim, parts == 2 ? both : file);
         }
-        dl->AddText(UI::Vec2(X + 10, ty), notice.empty() ? kDim : kText, Fit(left, std::max(40.0f, rx - X - 20)).c_str());
     }
     UI::End();
 }
@@ -731,7 +818,7 @@ void ScriptIdeApp::Impl::drawGoToFile(float X, float Y, float W, float H) {
     if (UI::Begin((pre + "_goto").c_str(), X, Y, W, H)) {
         const auto& dl = UI::GetWindowDrawList();
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + H), Rgb(0, 0, 0, 90));
-        const float bw = std::min(560.0f, W - 40), bh = std::min(360.0f, H - 60);
+        const float bw = std::min(px(560.0f), W - 40), bh = std::min(px(360.0f), H - 60);
         const float bx = X + (W - bw) * 0.5f, by = Y + 40;
         dl->AddRectFilled(UI::Vec2(bx, by), UI::Vec2(bx + bw, by + bh), kPanel, 6.0f);
         dl->AddRect(UI::Vec2(bx, by), UI::Vec2(bx + bw, by + bh), kLine, 6.0f, 1.0f);
@@ -767,7 +854,7 @@ void ScriptIdeApp::Impl::drawOpenFolder(float X, float Y, float W, float H) {
     if (UI::Begin((pre + "_openfolder").c_str(), X, Y, W, H)) {
         const auto& dl = UI::GetWindowDrawList();
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + H), Rgb(0, 0, 0, 90));
-        const float bw = std::min(620.0f, W - 40), bh = 120.0f;
+        const float bw = std::min(px(620.0f), W - 40), bh = px(120.0f);
         const float bx = X + (W - bw) * 0.5f, by = Y + 60;
         dl->AddRectFilled(UI::Vec2(bx, by), UI::Vec2(bx + bw, by + bh), kPanel, 6.0f);
         dl->AddRect(UI::Vec2(bx, by), UI::Vec2(bx + bw, by + bh), kLine, 6.0f, 1.0f);
@@ -806,6 +893,7 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
     if (ctrl && !alt) UI::GetIO().InputQueueCharacters.resize(0);   // Ctrl+<key> is a shortcut, never typing
     const bool modal = modalOpen();
     keysTaken = false;
+    appX = X; appY = Y; appW = W; appH = H;   // the boxes beside the caret stay inside this rectangle
     auto key = [](UI::KeyId k) { return UI::IsKeyPressed(k, false); };
     Doc* d = activeDoc();
     if (!modal) {
@@ -830,6 +918,11 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
         else if (!ctrl && !shift && key(UI::KeyId_F12) && d) goToDefinition(std::string());
         else if (alt && key(UI::KeyId_Left)) { goBack(false); keysTaken = true; }
         else if (alt && key(UI::KeyId_Right)) { goBack(true); keysTaken = true; }
+        // F11 and Shift+F11 are the debugger's Step Into and Step Out while a script is paused (the Run menu and the Debugger panel
+        // say so); at any other time they are the bookmark keys. The bookmark keys used to come first, so the step keys never worked.
+        // F9 (further down) toggles the same mark on the caret's line at all times, paused or not.
+        else if (shift && key(UI::KeyId_F11) && stepKeysNow()) cfg.debug("out");
+        else if (key(UI::KeyId_F11) && stepKeysNow()) cfg.debug("into");
         else if (shift && key(UI::KeyId_F11)) openPicker(K_Bookmarks);
         else if (key(UI::KeyId_F11) && d) d->code.Edit().ToggleBreakpoint(d->code.Edit().Caret().line);
         else if (ctrl && !shift && key(UI::KeyId_O)) { folderOpen = true; folderFocus = true; std::snprintf(folderBuf, sizeof folderBuf, "%s", folder.c_str()); }
@@ -842,8 +935,6 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
         else if (ctrl && key(UI::KeyId_F8) && cfg.debug) cfg.debug("pause");
         else if (key(UI::KeyId_F8) && cfg.debug && d && d->execLine > 0) cfg.debug("continue");
         else if (key(UI::KeyId_F10) && cfg.debug && d && d->execLine > 0) cfg.debug("step");
-        else if (shift && key(UI::KeyId_F11) && cfg.debug && d && d->execLine > 0) cfg.debug("out");
-        else if (key(UI::KeyId_F11) && cfg.debug && d && d->execLine > 0) cfg.debug("into");
         else if (ctrl && key(UI::KeyId_F7) && !folder.empty()) startCheckAll();
         else if (key(UI::KeyId_F7) && d) { check(*d); notice = std::to_string(d->problems.size()) + " problems"; }
         else if (shift && key(UI::KeyId_F5)) stopRun();
@@ -872,22 +963,30 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
 
     pumpWork(cfg.workBudgetMs);   // the loading bars' work: a slice of it every frame
     pumpRun();                    // a running program's new output
-    const float menuH = 26.0f, tabH = 30.0f, statusH = 24.0f + workHeight();
-    const float panelH = panel == P_None ? 0.0f : std::min(240.0f, std::max(120.0f, H * 0.3f));
+    pumpLanguageServer();         // compiled OkayScript: the texts to the compiler's language server, its answers back
+    // The menu row, the tab strip and the status line grow when their text would be cut (UI round 10, audit item 40, ScriptIdeRows.hpp):
+    // in the editor at 150% the text line is 27 px and the menu bar 48, so the 26 px menu row cut the menu's words in half.
+    const okayscriptide::FixedRows rows = okayscriptide::FitFixedRows(UI::GetTextLineHeight(), UI::GetFrameHeight());
+    // The other fixed sizes follow the host's UI scale (UI round 11, audit item 42, ScriptIdeRows.hpp): the same numbers at 1.
+    sz = okayscriptide::FitIdeSizes(uiScale, settings.codeFontPx);
+    fbRows = okayscriptide::FitFindBar(UI::GetFrameHeight(), uiScale);
+    const float menuH = rows.menu, tabH = rows.tabs, stH = rows.status, statusH = stH + workHeight();
+    const float panelH = panel == P_None ? 0.0f : std::min(sz.panelMax, std::max(sz.panelMin, H * 0.3f));
     const float treeW = sideWidthFor(W);   // the sidebar (ScriptIdeAppSide.cpp): a thin rail when it is collapsed
     const float bodyY = Y + menuH, bodyH = std::max(40.0f, H - menuH - statusH);
     drawMenu(X, Y, W, menuH);
     if (treeW > 0) drawSide(X, bodyY, treeW, bodyH, modal);
     const float cx = X + treeW, cw = std::max(40.0f, W - treeW);
     drawTabs(cx, bodyY, cw, tabH, modal);
-    const float fbH = activeDoc() ? findBarHeight() : 0.0f, cfH = conflictHeight();
+    if (barOpen) fbFit = fitFindBar(cw);   // the find bar's rows at this width (UI round 20): its height follows them
+    const float fbH = activeDoc() ? findBarHeight() : 0.0f, cfH = conflictHeight(cw);
     drawCode(cx, bodyY + tabH + fbH + cfH, cw, std::max(20.0f, bodyH - tabH - panelH - fbH - cfH), modal);
     if (fbH > 0) drawFindBar(cx, bodyY + tabH, cw, fbH, modal);   // after the code, so its field can take the keyboard from it
     if (cfH > 0) drawConflict(cx, bodyY + tabH + fbH, cw, cfH, modal);
     if (panelH > 0) drawPanel(cx, bodyY + bodyH - panelH, cw, panelH, modal);
     if (settings.showTree && treeW > 0) drawSideSplitter(X + treeW, bodyY, bodyH, treeW, modal);   // over the code's edge, so it gets the pointer
-    if (statusH > 24.0f) drawWork(X, Y + H - statusH, W, statusH - 24.0f);
-    drawStatus(X, Y + H - 24.0f, W, 24.0f);
+    if (statusH > stH) drawWork(X, Y + H - statusH, W, statusH - stH);
+    drawStatus(X, Y + H - stH, W, stH);
     if (goOpen) drawGoToFile(X, Y, W, H);
     if (folderOpen) drawOpenFolder(X, Y, W, H);
     if (newOpen) drawNewScript(X, Y, W, H);
@@ -901,7 +1000,12 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
 // ---- ScriptIdeApp -----------------------------------------------------------------------------------------------------------
 
 ScriptIdeApp::ScriptIdeApp(Config config) : m(new Impl(std::move(config))) {}
-ScriptIdeApp::~ScriptIdeApp() { m->stopRun(); m->saveSettings(); }
+ScriptIdeApp::~ScriptIdeApp() {
+    m->stopRun();
+    m->lsp.reset();          // asks the language server to shut down (a second at most) and waits for its worker
+    m->lspRetired.clear();
+    m->saveSettings();
+}
 
 bool ScriptIdeApp::OpenFolder(const std::string& folder) { return m->openFolder(folder); }
 bool ScriptIdeApp::OpenFile(const std::string& path, int line) { return m->openFile(path, line); }
@@ -1001,5 +1105,12 @@ void ScriptIdeApp::CheckActiveNow() { if (Impl::Doc* d = m->activeDoc()) m->chec
 const std::string& ScriptIdeApp::Notice() const { return m->notice; }
 AppSettings& ScriptIdeApp::Settings() { return m->settings; }
 void ScriptIdeApp::ApplySettings() { for (auto& doc : m->docs) m->applyView(*doc); }
+void ScriptIdeApp::SetUiScale(float scale) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    scale = std::min(scale, 8.0f);
+    if (scale == m->uiScale) return;
+    m->uiScale = scale;
+    for (auto& doc : m->docs) m->applyView(*doc);   // the code text at the new scale
+}
 
 } // namespace scriptide

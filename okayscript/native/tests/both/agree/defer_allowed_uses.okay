@@ -1,0 +1,22 @@
+// What a `defer` may use on both sides (design note 192): a pattern's name taken out of a `long?` (a copy), and a
+// list that is moved only after the `defer`'s block has ended.
+function Take(own List<long> xs) -> unsigned long { return xs.Count() }
+long? a = 4
+if (a is Has(n)) {
+    defer print(n)
+    print("first")
+}
+List<long?> items = [6]
+if (items[0] is Has(m)) {
+    defer print(m)
+    print("second")
+}
+function F() {
+    List<long> xs = [1, 2]
+    {
+        defer print(xs.Count())
+        print("third")
+    }
+    print(Take(xs))
+}
+F()

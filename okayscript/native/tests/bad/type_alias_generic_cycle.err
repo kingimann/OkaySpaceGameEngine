@@ -1,0 +1,1 @@
+bad/type_alias_generic_cycle.okay:3:16: error OS2261: the type alias `Wrap` names itself (Wrap -> Wrap -> Wrap -> Wrap -> ... -> Wrap): an alias is another name for a type that exists without it

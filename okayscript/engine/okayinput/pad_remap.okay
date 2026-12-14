@@ -1,0 +1,1183 @@
+module engine.okayinput.pad_remap
+import okay.math
+import okay.text
+import engine.okayinput.keys as k
+import engine.okayinput.text_bytes as tb
+
+// OkayInput's controller remapping, the part that runs every frame, in OkayScript (docs/status/okayscript_migration.md,
+// row "OkayInput"; design note 97 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++:
+//   - Input's stick and trigger model (okayinput/src/Input.cpp: Input::ProcessStick, Input::ProcessTrigger and their
+//     Clamp01, Curve and Ramp): dead zone, outer zone and response curve, radial or axial;
+//   - a remapping block applied to one controller frame (okayinput/src/PadRemap.cpp: RemapControls, ProcessRemapped,
+//     ProcessWithOutputs and their RemapWith, StickWith, Sensitive, TriggerWith, ShapeAndFeed; PadRemapEntry::HasOutputs):
+//     button moves, swapped and inverted sticks, the block's own zones, curves and sensitivity, layers held by a
+//     button, and buttons and sticks sent to the game's keys and mouse;
+//   - PadPointer::Apply (the same file): the pad's push on a free pointer, kept inside the window.
+//   - the profile file (the same file: ParsePadRemap, WritePadRemap and their helpers; design note 97.2), at the end.
+// The C++ keeps which block matches which device and the active profiles; it hands this file a block as plain numbers
+// (Entry and Layer below).
+// tests/okayscript_compare/interop/okayinput_pad_remap_compare.cpp and okayinput_pad_remap_file_compare.cpp check both
+// give the same results, bit for bit.
+// Written from our own C++ (the functions named above); no outside source. Our own code.
+
+// Input::PadButton numbers.
+public const int BUTTONS = 17
+public const int PAD_LT = 14
+public const int PAD_RT = 15
+
+public const int SHAPE_RADIAL = 0
+public const int SHAPE_AXIAL = 1
+
+public const unsigned char OUT_NONE = 0
+public const unsigned char OUT_KEY = 1
+public const unsigned char OUT_MOUSE = 2
+
+public const unsigned char STICK_PAD = 0
+public const unsigned char STICK_KEYS = 1
+public const unsigned char STICK_MOUSE = 2
+
+// Input::StickSettings (shape, deadZone, outerZone, curve), TriggerSettings and PadSettings: the C++ layouts.
+public struct StickSettings {
+    public int shape
+    public float deadZone = 0.18
+    public float outerZone = 1.0
+    public float curve = 1.0
+}
+public struct TriggerSettings {
+    public float deadZone
+    public float threshold = 0.5
+    public float curve = 1.0
+}
+public struct PadSettings {
+    public StickSettings left
+    public StickSettings right
+    public TriggerSettings triggers
+}
+
+// RemapAxisShape.
+public struct AxisShape {
+    public bool hasInner
+    public bool hasOuter
+    public bool hasCurve
+    public bool hasShape
+    public float inner
+    public float outer = 1.0
+    public float curve = 1.0
+    public float sensitivity = 1.0
+    public int shape
+}
+
+// PadOutput: kind, the key (an Input key char), the mouse button. The C++ layout (8 bytes).
+public struct PadOut {
+    public unsigned char kind
+    public unsigned char key
+    public int mouse
+}
+
+// StickOutput: kind, the keys up, left, down, right, the mouse speed. The C++ layout (12 bytes).
+public struct StickOut {
+    public unsigned char kind
+    public unsigned char[4] keys
+    public float speed
+}
+
+// What a block does with a frame (PadRemapEntry without the device line and the layers).
+public struct Entry {
+    public int[17] target
+    public bool swapSticks
+    public bool[4] invert
+    public AxisShape[2] stick
+    public AxisShape[2] trigger
+    public PadOut[17] out
+    public StickOut[2] stickOut
+}
+
+// RemapLayer without its name.
+public struct Layer {
+    public int hold
+    public bool[17] set
+    public int[17] target
+    public PadOut[17] out
+    public bool[2] stickSet
+    public StickOut[2] stick
+}
+
+public struct V2 {
+    public float x
+    public float y
+}
+
+// PadRawFrame and PadFedFrame (the same fields).
+public struct Frame {
+    public V2 left
+    public V2 right
+    public float lt
+    public float rt
+    public unsigned int mask
+}
+
+// PadEmitFrame with its keys in a fixed array (at most 17 buttons and two sticks of four keys).
+public struct Emit {
+    public Frame fed
+    public unsigned int mouse
+    public V2 mouseMove
+    public int layer
+    public int keyCount
+    public unsigned char[32] keys
+}
+
+// ---- Input's stick and trigger model ------------------------------------------------------------------------------
+
+function Clamp01(float v) -> float {
+    if (v < 0.0) { return 0.0 }
+    if (v > 1.0) { return 1.0 }
+    return v
+}
+
+function Curve(float t, float curve) -> float {
+    if (curve > 0.0 && curve != 1.0) { return math.Pow(t, curve) }
+    return t
+}
+
+// The dead zone and outer zone as a 0..1 ramp for a magnitude.
+function Ramp(float mag, float dead0, float outer0) -> float {
+    float dead = dead0
+    float outer = outer0
+    if (dead < 0.0) { dead = 0.0 }
+    if (dead > 0.95) { dead = 0.95 }
+    if (outer > 1.0) { outer = 1.0 }
+    if (outer < dead + 0.01) { outer = dead + 0.01 }
+    if (mag <= dead) { return 0.0 }
+    return Clamp01((mag - dead) / (outer - dead))
+}
+
+function Axis(float v, StickSettings s) -> float {
+    float t = Curve(Ramp(math.Abs(v), s.deadZone, s.outerZone), s.curve)
+    if (v < 0.0) { return -t }
+    return t
+}
+
+// Input::ProcessStick.
+public function ProcessStick(V2 raw, StickSettings s) -> V2 {
+    if (!math.IsFinite(raw.x) || !math.IsFinite(raw.y)) { return V2 { x = 0.0, y = 0.0 } }
+    if (s.shape == SHAPE_AXIAL) {
+        float ax = Axis(raw.x, s)
+        float ay = Axis(raw.y, s)
+        return V2 { x = ax, y = ay }
+    }
+    float len = math.Sqrt(raw.x * raw.x + raw.y * raw.y)
+    float t = Curve(Ramp(len, s.deadZone, s.outerZone), s.curve)
+    if (t <= 0.0 || len <= 0.0) { return V2 { x = 0.0, y = 0.0 } }
+    return V2 { x = raw.x / len * t, y = raw.y / len * t }
+}
+
+// Input::ProcessTrigger.
+public function ProcessTrigger(float raw, TriggerSettings s) -> float {
+    return Curve(Ramp(Clamp01(raw), s.deadZone, 1.0), s.curve)
+}
+
+// ---- A block applied to a frame -----------------------------------------------------------------------------------
+
+// PadRemapEntry::HasOutputs (with the layer count, which the C++ keeps in the entry).
+public function HasOutputs(Entry e, unsigned long layers) -> bool {
+    if (layers > 0) { return true }
+    for (int b = 0; b < BUTTONS; b++) {
+        if (e.out[b].kind != OUT_NONE) { return true }
+    }
+    return e.stickOut[0].kind != STICK_PAD || e.stickOut[1].kind != STICK_PAD
+}
+
+// The physical state of every button (a trigger counts as pressed past half).
+function DownButtons(Frame raw) -> bool[17] {
+    bool[17] down
+    for (int b = 0; b < BUTTONS; b++) {
+        down[b] = ((raw.mask >> (b as unsigned int)) & 1) != 0
+    }
+    down[PAD_LT] = raw.lt > 0.5
+    down[PAD_RT] = raw.rt > 0.5
+    return down
+}
+
+// RemapWith: the buttons go where `target` sends them, then the sticks are swapped and inverted.
+function RemapWith(Entry e, int[17] target, Frame raw) -> Frame {
+    Frame o = Frame()
+    bool[17] down = DownButtons(raw)
+    if (target[PAD_LT] == PAD_LT) { o.lt = raw.lt }   // a trigger moved elsewhere no longer pulls
+    if (target[PAD_RT] == PAD_RT) { o.rt = raw.rt }
+    for (int b = 0; b < BUTTONS; b++) {
+        int t = target[b]
+        if (!down[b] || t < 0 || t >= BUTTONS) { continue }
+        if (t == PAD_LT) {
+            if (b != PAD_LT) { o.lt = 1.0 }
+        } else if (t == PAD_RT) {
+            if (b != PAD_RT) { o.rt = 1.0 }
+        } else {
+            o.mask = o.mask | ((1 as unsigned int) << (t as unsigned int))
+        }
+    }
+    if (e.swapSticks) {
+        o.left = raw.right
+        o.right = raw.left
+    } else {
+        o.left = raw.left
+        o.right = raw.right
+    }
+    if (e.invert[0]) { o.left.x = -o.left.x }
+    if (e.invert[1]) { o.left.y = -o.left.y }
+    if (e.invert[2]) { o.right.x = -o.right.x }
+    if (e.invert[3]) { o.right.y = -o.right.y }
+    return o
+}
+
+// RemapControls: the block's button moves, stick swap and inversions (no shaping).
+public function RemapControls(Entry e, Frame raw) -> Frame {
+    return RemapWith(e, e.target, raw)
+}
+
+function StickWith(StickSettings s0, AxisShape r) -> StickSettings {
+    StickSettings s = s0
+    if (r.hasInner) { s.deadZone = r.inner }
+    if (r.hasOuter) { s.outerZone = r.outer }
+    if (r.hasCurve) { s.curve = r.curve }
+    if (r.hasShape) { s.shape = r.shape }
+    return s
+}
+
+function Sensitive(V2 v0, float k, int shape) -> V2 {
+    if (k == 1.0) { return v0 }
+    V2 v = V2 { x = v0.x * k, y = v0.y * k }
+    if (shape == SHAPE_AXIAL) {
+        if (v.x > 1.0) { v.x = 1.0 } else if (v.x < -1.0) { v.x = -1.0 }
+        if (v.y > 1.0) { v.y = 1.0 } else if (v.y < -1.0) { v.y = -1.0 }
+    } else {
+        float len = math.Sqrt(v.x * v.x + v.y * v.y)
+        if (len > 1.0) {
+            v.x = v.x / len
+            v.y = v.y / len
+        }
+    }
+    return v
+}
+
+function TriggerWith(float raw0, TriggerSettings s0, AxisShape r) -> float {
+    float raw = raw0
+    TriggerSettings s = s0
+    if (r.hasOuter && r.outer > 0.0) { raw = raw / r.outer }
+    if (raw < 0.0) { raw = 0.0 } else if (raw > 1.0) { raw = 1.0 }
+    if (r.hasInner) { s.deadZone = r.inner }
+    if (r.hasCurve) { s.curve = r.curve }
+    float v = ProcessTrigger(raw, s) * r.sensitivity
+    if (v > 1.0) { return 1.0 }
+    return v
+}
+
+function ShapeAndFeed(Entry e, int[17] target, PadSettings player, Frame raw) -> Frame {
+    Frame m = RemapWith(e, target, raw)
+    Frame f = Frame()
+    StickSettings ls = StickWith(player.left, e.stick[0])
+    StickSettings rs = StickWith(player.right, e.stick[1])
+    f.left = Sensitive(ProcessStick(m.left, ls), e.stick[0].sensitivity, ls.shape)
+    f.right = Sensitive(ProcessStick(m.right, rs), e.stick[1].sensitivity, rs.shape)
+    f.lt = TriggerWith(m.lt, player.triggers, e.trigger[0])
+    f.rt = TriggerWith(m.rt, player.triggers, e.trigger[1])
+    unsigned int one = 1
+    f.mask = m.mask & ~((one << 14) | (one << 15))
+    if (f.lt >= player.triggers.threshold && f.lt > 0.0) { f.mask = f.mask | (one << 14) }   // Input::FeedGamepadRaw's rule
+    if (f.rt >= player.triggers.threshold && f.rt > 0.0) { f.mask = f.mask | (one << 15) }
+    return f
+}
+
+function PushKey(ref Emit out, unsigned char k) {
+    if (out.keyCount < 32) {
+        out.keys[out.keyCount] = k
+        out.keyCount = out.keyCount + 1
+    }
+}
+
+// ProcessWithOutputs: ProcessRemapped plus the layer in use and what goes to the game's keys and mouse. `dt` scales
+// the stick-to-mouse movement (at most 0.25 s of it).
+public function ProcessWithOutputs(Entry e, Layer[] layers, PadSettings player, Frame raw, float dt) -> Emit {
+    Emit out = Emit()
+    if (!HasOutputs(e, layers.length)) {   // the usual case
+        out.fed = ShapeAndFeed(e, e.target, player, raw)
+        return out
+    }
+    bool[17] down = DownButtons(raw)
+    // The layer in use: the first one whose hold button is held.
+    long li = -1
+    for (unsigned long i = 0; i < layers.length; i++) {
+        int h = layers[i].hold
+        if (h >= 0 && h < BUTTONS && down[h]) {
+            li = i as long
+            out.layer = (i as int) + 1
+            break
+        }
+    }
+    // The rule in force for each button. A layer's hold button does nothing else; a button that sends a key or a mouse
+    // button is no pad button.
+    int[17] target
+    PadOut[17] rule
+    for (int b = 0; b < BUTTONS; b++) {
+        bool fromLayer = li >= 0 && layers[li as unsigned long].set[b]
+        if (fromLayer) {
+            target[b] = layers[li as unsigned long].target[b]
+            rule[b] = layers[li as unsigned long].out[b]
+        } else {
+            target[b] = e.target[b]
+            rule[b] = e.out[b]
+        }
+        if (rule[b].kind != OUT_NONE) { target[b] = -1 }
+    }
+    for (unsigned long i = 0; i < layers.length; i++) {
+        int h = layers[i].hold
+        if (h >= 0 && h < BUTTONS) {
+            target[h] = -1
+            rule[h] = PadOut()
+        }
+    }
+    out.fed = ShapeAndFeed(e, target, player, raw)
+    for (int b = 0; b < BUTTONS; b++) {
+        if (!down[b] || rule[b].kind == OUT_NONE) { continue }
+        if (rule[b].kind == OUT_KEY) {
+            PushKey(ref out, rule[b].key)
+        } else if (rule[b].mouse >= 0 && rule[b].mouse < 5) {
+            out.mouse = out.mouse | ((1 as unsigned int) << (rule[b].mouse as unsigned int))
+        }
+    }
+    // Sticks, as the game would get them (after swap, inversion, dead zone, curve and sensitivity).
+    for (int st = 0; st < 2; st++) {
+        StickOut so = e.stickOut[st]
+        if (li >= 0 && layers[li as unsigned long].stickSet[st]) { so = layers[li as unsigned long].stick[st] }
+        if (so.kind == STICK_PAD) { continue }
+        V2 v = out.fed.left
+        if (st == 1) { v = out.fed.right }
+        if (so.kind == STICK_KEYS) {
+            if (v.y > 0.5 && so.keys[0] != 0) { PushKey(ref out, so.keys[0]) }
+            if (v.x < -0.5 && so.keys[1] != 0) { PushKey(ref out, so.keys[1]) }
+            if (v.y < -0.5 && so.keys[2] != 0) { PushKey(ref out, so.keys[2]) }
+            if (v.x > 0.5 && so.keys[3] != 0) { PushKey(ref out, so.keys[3]) }
+        } else if (dt > 0.0) {
+            float step = so.speed * dt
+            if (dt > 0.25) { step = so.speed * 0.25 }   // a long stall does not throw the pointer across the screen
+            out.mouseMove.x = out.mouseMove.x + v.x * step
+            out.mouseMove.y = out.mouseMove.y - v.y * step   // stick up (+y) moves the pointer up the screen
+        }
+        if (st == 0) {
+            out.fed.left = V2 { x = 0.0, y = 0.0 }
+        } else {
+            out.fed.right = V2 { x = 0.0, y = 0.0 }
+        }
+    }
+    return out
+}
+
+// ProcessRemapped: what Input is fed.
+public function ProcessRemapped(Entry e, Layer[] layers, PadSettings player, Frame raw) -> Frame {
+    return ProcessWithOutputs(e, layers, player, raw, 0.0).fed
+}
+
+// ---- PadPointer -----------------------------------------------------------------------------------------------------
+
+// PadPointer's state: the C++ layout (offset, lastSystem, seen).
+public struct Pointer {
+    public V2 offset
+    public V2 lastSystem
+    public bool seen
+}
+
+// PadPointer::Apply: the position to feed Input. `w`, `h`: the area (0: no limit).
+public function PointerApply(ref Pointer p, V2 system, V2 move, float w, float h) -> V2 {
+    if (p.seen && (system.x != p.lastSystem.x || system.y != p.lastSystem.y)) {
+        p.offset = V2 { x = 0.0, y = 0.0 }   // the real mouse moved: it wins
+    }
+    p.seen = true
+    p.lastSystem = system
+    if (move.x == 0.0 && move.y == 0.0 && p.offset.x == 0.0 && p.offset.y == 0.0) { return system }
+    p.offset.x = p.offset.x + move.x
+    p.offset.y = p.offset.y + move.y
+    V2 q = V2 { x = system.x + p.offset.x, y = system.y + p.offset.y }
+    if (w > 0.0) {
+        if (q.x < 0.0) { q.x = 0.0 } else if (q.x > w - 1.0) { q.x = w - 1.0 }
+    }
+    if (h > 0.0) {
+        if (q.y < 0.0) { q.y = 0.0 } else if (q.y > h - 1.0) { q.y = h - 1.0 }
+    }
+    p.offset = V2 { x = q.x - system.x, y = q.y - system.y }   // no push builds up past the edge
+    return q
+}
+
+// ---- The profile file (ParsePadRemap, WritePadRemap) -----------------------------------------------------------------
+// The text form of a remapping profile, read and written as okayinput/src/PadRemap.cpp does it (ParsePadRemap,
+// WritePadRemap and their ParseDecimal, Decimal, Words, AxisOf, InvertIndex, StyleKey, StyleFromKey,
+// MouseButtonFromName, MouseButtonName, KeyToken, PadRemapEntry::DeviceLine): the same profile, the same error text
+// with its line number, the same warnings and the same written text.
+
+// RemapMatch.
+public const int MATCH_ANY = 0
+public const int MATCH_TYPE = 1
+public const int MATCH_USB = 2
+public const int MATCH_NAME = 3
+public const int MATCH_ID = 4
+
+// GlyphStyle.
+public const int STYLE_XBOX = 0
+public const int STYLE_PLAYSTATION = 1
+public const int STYLE_NINTENDO = 2
+public const int STYLE_GENERIC = 3
+
+public const int VERSION = 1
+public const unsigned long MAX_ENTRIES = 256
+public const unsigned long MAX_LAYERS = 8
+public const unsigned long MAX_KEYBOARD_RULES = 64
+
+// KeyboardRule: `to` 0 only swallows `from`.
+public struct KeyRule : Copying {
+    public unsigned char from
+    public unsigned char to
+}
+
+// RemapLayer with its name.
+public struct NamedLayer : Copying {
+    public string name
+    public Layer layer
+}
+
+// PadRemapEntry: the device line, the block (Entry) and its layers.
+public struct Block : Copying {
+    public int line
+    public int match
+    public int style = 3
+    public unsigned short vendor
+    public unsigned short product
+    public string name
+    public unsigned int id
+    public Entry entry
+    public List<NamedLayer> layers
+}
+
+// PadRemapProfile.
+public struct Profile : Copying {
+    public string name
+    public string game
+    public List<Block> entries
+    public List<KeyRule> keyboard
+}
+
+// A block as PadRemapEntry() starts: every button acts as itself.
+public function NewEntry() -> Entry {
+    Entry e = Entry()
+    for (int b = 0; b < BUTTONS; b++) { e.target[b] = b }
+    return e
+}
+// A layer as RemapLayer() starts.
+public function NewLayer() -> Layer {
+    Layer l = Layer()
+    l.hold = -1
+    for (int b = 0; b < BUTTONS; b++) { l.target[b] = b }
+    return l
+}
+
+function StyleKey(int s) -> string_view {
+    if (s == STYLE_XBOX) { return "xbox" }
+    if (s == STYLE_PLAYSTATION) { return "playstation" }
+    if (s == STYLE_NINTENDO) { return "nintendo" }
+    return "generic"
+}
+function StyleFromKey(string_view key, ref int out) -> bool {
+    string l = text.ToLower(key)
+    if (l.AsStr() == "xbox") {
+        out = STYLE_XBOX
+        return true
+    }
+    if (l.AsStr() == "playstation" || l.AsStr() == "ps") {
+        out = STYLE_PLAYSTATION
+        return true
+    }
+    if (l.AsStr() == "nintendo" || l.AsStr() == "switch") {
+        out = STYLE_NINTENDO
+        return true
+    }
+    if (l.AsStr() == "generic") {
+        out = STYLE_GENERIC
+        return true
+    }
+    return false
+}
+
+function MouseName(int b) -> string_view {
+    switch (b) {
+        case 0: return "left"
+        case 1: return "right"
+        case 2: return "middle"
+        case 3: return "back"
+        case 4: return "forward"
+        default: return ""
+    }
+}
+// MouseButtonFromName: left, right, middle, back, forward (any case), or -1.
+public function MouseButtonFromName(string_view name) -> int {
+    string l = text.ToLower(name)
+    for (int i = 0; i < 5; i++) {
+        if (l.AsStr() == MouseName(i)) { return i }
+    }
+    return -1
+}
+// MouseButtonName: "left" for a number that is no button.
+public function MouseButtonName(int b) -> string_view {
+    if (b >= 0 && b < 5) { return MouseName(b) }
+    return "left"
+}
+
+// KeyToken: a key as one word for the file ("space", "pageup", "f5", "a"), added to `out`.
+public function KeyToken(unsigned char key, ref string out) {
+    if (key == 0) { return }
+    string n = string()
+    k.KeyName(key, ref n)
+    if (n.Length() == 1) {
+        out.PushByte(k.LowerKey(key))
+        return
+    }
+    for (unsigned long i = 0; i < n.Length(); i++) {
+        unsigned char c = n.AsStr()[i]
+        if (c != 32) { out.PushByte(k.LowerKey(c)) }
+    }
+}
+
+// ParseDecimal: a plain decimal number ("0.15", "-2", "1."), no exponent; false for anything else or a whole part over
+// a million.
+function ParseDecimal(string_view s, ref float out) -> bool {
+    unsigned long i = 0
+    bool neg = false
+    if (i < s.length && (s[i] == 45 || s[i] == 43)) {
+        neg = s[i] == 45
+        i++
+    }
+    double v = 0.0
+    double scale = 1.0
+    bool digits = false
+    bool dot = false
+    while (i < s.length) {
+        unsigned char c = s[i]
+        if (c >= 48 && c <= 57) {
+            digits = true
+            double dv = ((c - 48) as int) as double
+            if (dot) {
+                scale = scale / 10.0
+                v = v + dv * scale
+            } else {
+                v = v * 10.0 + dv
+                if (v > 1e6) { return false }
+            }
+        } else if (c == 46 && !dot) {
+            dot = true
+        } else {
+            return false
+        }
+        i++
+    }
+    if (!digits) { return false }
+    out = (if (neg) -v else v) as float
+    return true
+}
+
+// Decimal: up to three decimals, no zeros at the end ("0.15", "2", "-0.5").
+function Decimal(float v, ref string out) {
+    long m = math.Round((v as double) * 1000.0) as long
+    long a = if (m < 0) -m else m
+    if (m < 0) { out.PushByte(45) }
+    out.AppendI64(a / 1000)
+    long frac = a % 1000
+    if (frac != 0) {
+        unsigned char[3] d
+        d[0] = (48 + frac / 100) as unsigned char
+        d[1] = (48 + (frac / 10) % 10) as unsigned char
+        d[2] = (48 + frac % 10) as unsigned char
+        int n = 3
+        while (n > 0 && d[n - 1] == 48) { n-- }
+        out.PushByte(46)
+        for (int i = 0; i < n; i++) { out.PushByte(d[i]) }
+    }
+}
+
+// Words: the words of a line, split at spaces and tabs (str::SplitTrimmed: each trimmed, empty ones left out).
+function Words(string_view line) -> List<string> {
+    string t = string()
+    for (unsigned long i = 0; i < line.length; i++) { t.PushByte(if (line[i] == 9) 32 else line[i]) }
+    List<string> parts = tb.SplitTrim(t, 32)
+    List<string> out = List<string>()
+    for (unsigned long i = 0; i < parts.Length(); i++) {
+        if (parts[i].Length() > 0) { out.Push(parts[i].Copy()) }
+    }
+    return out
+}
+
+function InvertIndex(string_view w) -> int {
+    string l = text.ToLower(w)
+    if (l.AsStr() == "lx") { return 0 }
+    if (l.AsStr() == "ly") { return 1 }
+    if (l.AsStr() == "rx") { return 2 }
+    if (l.AsStr() == "ry") { return 3 }
+    return -1
+}
+function StickIndex(string_view w) -> int {
+    string l = text.ToLower(w)
+    if (l.AsStr() == "left") { return 0 }
+    if (l.AsStr() == "right") { return 1 }
+    return -1
+}
+// AxisOf: 0 left stick, 1 right stick, 2 left trigger, 3 right trigger, -1 none.
+function AxisIndex(string_view w) -> int {
+    string l = text.ToLower(w)
+    if (l.AsStr() == "left") { return 0 }
+    if (l.AsStr() == "right") { return 1 }
+    if (l.AsStr() == "lt") { return 2 }
+    if (l.AsStr() == "rt") { return 3 }
+    return -1
+}
+function KeyOf(string_view name, ref unsigned char key) -> bool {
+    if (name.length == 0 || !k.IsKnownKeyName(name)) { return false }
+    key = k.KeyFromName(name)
+    return key != 0
+}
+function HexDigit(unsigned char c) -> int {
+    if (c >= 48 && c <= 57) { return (c - 48) as int }
+    if (c >= 97 && c <= 102) { return (c - 97) as int + 10 }
+    if (c >= 65 && c <= 70) { return (c - 65) as int + 10 }
+    return -1
+}
+
+// The parser's state: the profile so far and where the lines go.
+struct Reader {
+    public Profile p
+    public int ln
+    public long cur = -1        // the block being read
+    public long layer = -1      // its layer the lines go to, or -1 for the block itself
+    public string error
+    public List<string> warnings
+}
+
+function Fail(ref Reader r, string_view why) -> bool {
+    r.error = string("line ")
+    r.error.AppendI64(r.ln as long)
+    r.error.Append(": ")
+    r.error.Append(why)
+    return false
+}
+function Quoted(string_view before, string_view word, string_view after) -> string {
+    string s = string(before)
+    s.PushByte(34)
+    s.Append(word)
+    s.PushByte(34)
+    s.Append(after)
+    return s
+}
+
+// What a button does, in the layer being read or in the block itself.
+function SetButton(ref Reader r, int b, int target, PadOut o) {
+    ref var blk = r.p.entries.At(r.cur as unsigned long)
+    int t = if (o.kind != OUT_NONE) b else target
+    if (r.layer >= 0) {
+        ref var L = blk.layers.At(r.layer as unsigned long)
+        L.layer.set[b] = true
+        L.layer.target[b] = t
+        L.layer.out[b] = o
+    } else {
+        blk.entry.target[b] = t
+        blk.entry.out[b] = o
+    }
+}
+function SetStick(ref Reader r, int st, StickOut o) {
+    ref var blk = r.p.entries.At(r.cur as unsigned long)
+    if (r.layer >= 0) {
+        ref var L = blk.layers.At(r.layer as unsigned long)
+        L.layer.stickSet[st] = true
+        L.layer.stick[st] = o
+    } else {
+        blk.entry.stickOut[st] = o
+    }
+}
+
+// One "device ..." line; false (with the error) when it is wrong.
+function DeviceLine(ref Reader r, string_view t, List<string> w) -> bool {
+    if (r.p.entries.Length() >= MAX_ENTRIES) { return Fail(ref r, "too many device blocks") }
+    Block e = Block()
+    e.entry = NewEntry()
+    e.line = r.ln
+    if (w.Length() < 2) { return Fail(ref r, "device needs: any, type, usb, name or id") }
+    string how = text.ToLower(w[1])
+    if (how.AsStr() == "any" && w.Length() == 2) {
+        e.match = MATCH_ANY
+    } else if (how.AsStr() == "type" && w.Length() == 3) {
+        e.match = MATCH_TYPE
+        if (!StyleFromKey(w[2], ref e.style)) {
+            return Fail(ref r, Quoted("unknown type ", w[2], " (xbox, playstation, nintendo, generic)"))
+        }
+    } else if (how.AsStr() == "usb" && w.Length() == 3) {
+        e.match = MATCH_USB
+        string_view id = w[2].AsStr()
+        if (tb.FindByte(id, 58, 0) != 4 || id.length != 9) { return Fail(ref r, "usb id must look like 054c:0ce6") }
+        unsigned int v = 0
+        unsigned int pd = 0
+        for (unsigned long i = 0; i < 9; i++) {
+            if (i == 4) { continue }
+            int d = HexDigit(id[i])
+            if (d < 0) { return Fail(ref r, "usb id must look like 054c:0ce6") }
+            if (i < 4) { v = v * 16 + (d as unsigned int) } else { pd = pd * 16 + (d as unsigned int) }
+        }
+        e.vendor = v as unsigned short
+        e.product = pd as unsigned short
+    } else if (how.AsStr() == "name" && w.Length() >= 3) {
+        e.match = MATCH_NAME
+        long at = text.Find(t, w[1].AsStr())
+        e.name = string(text.Trim(tb.From(t, (at as unsigned long) + w[1].Length())))
+    } else if (how.AsStr() == "id" && w.Length() == 3) {
+        e.match = MATCH_ID
+        if (w[2].Length() == 0 || w[2].Length() > 8) { return Fail(ref r, "id must be up to 8 hex digits") }
+        unsigned int v = 0
+        for (unsigned long i = 0; i < w[2].Length(); i++) {
+            int d = HexDigit(w[2].AsStr()[i])
+            if (d < 0) { return Fail(ref r, "id must be hex") }
+            v = v *% 16 +% (d as unsigned int)
+        }
+        if (v == 0) { return Fail(ref r, "id 0 matches nothing") }
+        e.id = v
+    } else {
+        return Fail(ref r, "device needs: any, type <t>, usb <vvvv:pppp>, name <text> or id <hex>")
+    }
+    r.p.entries.Push(e)
+    r.cur = (r.p.entries.Length() - 1) as long
+    r.layer = -1
+    return true
+}
+
+// One statement inside a block; false (with the error) when it is wrong.
+function Statement(ref Reader r, string_view t, List<string> w, string_view kw) -> bool {
+    if (kw == "layer") {
+        if (w.Length() != 4 || text.ToLower(w[2]).AsStr() != "hold") { return Fail(ref r, "layer needs: layer <name> hold <button>") }
+        int h = k.GamepadButtonFromName(w[3])
+        if (h < 0) { return Fail(ref r, Quoted("unknown button ", w[3], "")) }
+        ref var blk = r.p.entries.At(r.cur as unsigned long)
+        if (blk.layers.Length() >= MAX_LAYERS) { return Fail(ref r, "too many layers (at most 8 in a block)") }
+        NamedLayer L = NamedLayer { name = w[1].Copy(), layer = NewLayer() }
+        L.layer.hold = h
+        blk.layers.Push(L)
+        r.layer = (blk.layers.Length() - 1) as long
+        return true
+    }
+    bool blockOnly = kw == "swap-sticks" || kw == "invert" || kw == "deadzone" || kw == "curve" || kw == "sensitivity" || kw == "shape"
+    if (r.layer >= 0 && blockOnly) {
+        string why = string(kw)
+        why.Append(" belongs to the block, not to a layer (put it above the first layer line)")
+        return Fail(ref r, why)
+    }
+    if (kw == "map" || kw == "swap") {
+        if (w.Length() != 3) {
+            string why = string(kw)
+            why.Append(" needs two buttons")
+            return Fail(ref r, why)
+        }
+        int a = k.GamepadButtonFromName(w[1])
+        int b = k.GamepadButtonFromName(w[2])
+        if (a < 0) { return Fail(ref r, Quoted("unknown button ", w[1], "")) }
+        if (b < 0) { return Fail(ref r, Quoted("unknown button ", w[2], "")) }
+        SetButton(ref r, a, b, PadOut())
+        if (kw == "swap") { SetButton(ref r, b, a, PadOut()) }
+    } else if (kw == "off") {
+        if (w.Length() != 2) { return Fail(ref r, "off needs one button") }
+        int a = k.GamepadButtonFromName(w[1])
+        if (a < 0) { return Fail(ref r, Quoted("unknown button ", w[1], "")) }
+        SetButton(ref r, a, -1, PadOut())
+    } else if (kw == "key") {
+        if (w.Length() < 3) { return Fail(ref r, "key needs a button and a key name") }
+        int a = k.GamepadButtonFromName(w[1])
+        if (a < 0) { return Fail(ref r, Quoted("unknown button ", w[1], "")) }
+        string r1 = string(text.Trim(tb.From(t, w[0].Length())))
+        string rest = string(text.Trim(tb.From(r1, w[1].Length())))
+        unsigned char key = 0
+        if (!KeyOf(rest, ref key)) { return Fail(ref r, Quoted("unknown key ", rest, "")) }
+        SetButton(ref r, a, a, PadOut { kind = OUT_KEY, key = key, mouse = 0 })
+    } else if (kw == "mouse") {
+        if (w.Length() != 3) { return Fail(ref r, "mouse needs a button and left, right, middle, back or forward") }
+        int a = k.GamepadButtonFromName(w[1])
+        if (a < 0) { return Fail(ref r, Quoted("unknown button ", w[1], "")) }
+        int m = MouseButtonFromName(w[2])
+        if (m < 0) { return Fail(ref r, "mouse button is left, right, middle, back or forward") }
+        SetButton(ref r, a, a, PadOut { kind = OUT_MOUSE, key = 0, mouse = m })
+    } else if (kw == "stick-keys") {
+        if (w.Length() != 6 || StickIndex(w[1]) < 0) { return Fail(ref r, "stick-keys needs left or right, then four keys (up left down right)") }
+        StickOut o = StickOut()
+        o.kind = STICK_KEYS
+        for (unsigned long i = 0; i < 4; i++) {
+            unsigned char key = 0
+            if (!KeyOf(w[i + 2], ref key)) { return Fail(ref r, Quoted("unknown key ", w[i + 2], "")) }
+            o.keys[i] = key
+        }
+        SetStick(ref r, StickIndex(w[1]), o)
+    } else if (kw == "stick-mouse") {
+        float v = 0.0
+        if (w.Length() != 3 || StickIndex(w[1]) < 0) { return Fail(ref r, "stick-mouse needs left or right, then pixels per second") }
+        if (!ParseDecimal(w[2], ref v) || v < 50.0 || v > 10000.0) { return Fail(ref r, "stick-mouse speed must be 50 to 10000") }
+        StickOut o = StickOut()
+        o.kind = STICK_MOUSE
+        o.speed = v
+        SetStick(ref r, StickIndex(w[1]), o)
+    } else if (kw == "stick-pad") {
+        if (w.Length() != 2 || StickIndex(w[1]) < 0) { return Fail(ref r, "stick-pad needs left or right") }
+        SetStick(ref r, StickIndex(w[1]), StickOut())
+    } else if (kw == "swap-sticks") {
+        if (w.Length() != 1) { return Fail(ref r, "swap-sticks takes nothing") }
+        r.p.entries.At(r.cur as unsigned long).entry.swapSticks = true
+    } else if (kw == "invert") {
+        if (w.Length() != 2 || InvertIndex(w[1]) < 0) { return Fail(ref r, "invert needs lx, ly, rx or ry") }
+        r.p.entries.At(r.cur as unsigned long).entry.invert[InvertIndex(w[1])] = true
+    } else {
+        int ax = if (w.Length() >= 2) AxisIndex(w[1]) else -1
+        if (ax < 0) {
+            string why = string(kw)
+            why.Append(" needs left, right, lt or rt")
+            return Fail(ref r, why)
+        }
+        bool isStick = ax < 2
+        AxisShape s = AxisShape()
+        {
+            ref var blk = r.p.entries.At(r.cur as unsigned long)
+            s = if (isStick) blk.entry.stick[ax] else blk.entry.trigger[ax - 2]
+        }
+        if (kw == "shape") {
+            if (!isStick || w.Length() != 3) { return Fail(ref r, "shape needs left or right, then radial or axial") }
+            string v = text.ToLower(w[2])
+            if (v.AsStr() == "radial") {
+                s.shape = SHAPE_RADIAL
+            } else if (v.AsStr() == "axial") {
+                s.shape = SHAPE_AXIAL
+            } else {
+                return Fail(ref r, "shape is radial or axial")
+            }
+            s.hasShape = true
+        } else {
+            float a = 0.0
+            float b = 0.0
+            if (kw == "deadzone") {
+                if (w.Length() != 3 && w.Length() != 4) { return Fail(ref r, "deadzone needs an inner value and maybe an outer one") }
+                if (!ParseDecimal(w[2], ref a) || a < 0.0 || a > 0.95) { return Fail(ref r, "deadzone inner must be 0 to 0.95") }
+                s.inner = a
+                s.hasInner = true
+                if (w.Length() == 4) {
+                    if (!ParseDecimal(w[3], ref b) || b <= a || b > 1.0) { return Fail(ref r, "deadzone outer must be above inner and at most 1") }
+                    s.outer = b
+                    s.hasOuter = true
+                }
+            } else if (kw == "curve") {
+                if (w.Length() != 3 || !ParseDecimal(w[2], ref a) || a < 0.2 || a > 5.0) { return Fail(ref r, "curve must be 0.2 to 5") }
+                s.curve = a
+                s.hasCurve = true
+            } else {   // sensitivity
+                if (w.Length() != 3 || !ParseDecimal(w[2], ref a) || a < 0.1 || a > 5.0) { return Fail(ref r, "sensitivity must be 0.1 to 5") }
+                s.sensitivity = a
+            }
+        }
+        StoreAxis(ref r, ax, s)
+    }
+    return true
+}
+function StoreAxis(ref Reader r, int ax, AxisShape s) {
+    ref var blk = r.p.entries.At(r.cur as unsigned long)
+    if (ax < 2) { blk.entry.stick[ax] = s } else { blk.entry.trigger[ax - 2] = s }
+}
+
+function IsStatement(string_view kw) -> bool {
+    return kw == "map" || kw == "swap" || kw == "off" || kw == "swap-sticks" || kw == "invert" || kw == "deadzone" ||
+           kw == "curve" || kw == "sensitivity" || kw == "shape" || kw == "key" || kw == "mouse" || kw == "stick-keys" ||
+           kw == "stick-mouse" || kw == "stick-pad" || kw == "layer"
+}
+
+// One keyboard-map / keyboard-block line.
+function KeyboardLine(ref Reader r, List<string> w, bool isMap) -> bool {
+    if (w.Length() != (if (isMap) 3 else 2)) {
+        return Fail(ref r, if (isMap) "keyboard-map needs two keys: <from> <to>" else "keyboard-block needs one key")
+    }
+    KeyRule rule = KeyRule()
+    for (unsigned long i = 1; i < w.Length(); i++) {
+        if (!k.IsKnownKeyName(w[i])) { return Fail(ref r, Quoted("unknown key ", w[i], "")) }
+        unsigned char key = k.KeyFromName(w[i])
+        if (key == 0) { return Fail(ref r, Quoted("unknown key ", w[i], "")) }
+        if (i == 1) { rule.from = key } else { rule.to = key }
+    }
+    if (rule.from == 173) { return Fail(ref r, "Pause is part of the panic hotkey Ctrl+Alt+Pause and cannot be remapped or blocked") }
+    if (isMap && rule.from == rule.to) { return Fail(ref r, "keyboard-map to the same key does nothing") }
+    for (unsigned long i = 0; i < r.p.keyboard.Length(); i++) {
+        if (r.p.keyboard[i].from == rule.from) { return Fail(ref r, Quoted("the key ", w[1], " already has a keyboard line")) }
+    }
+    if (r.p.keyboard.Length() >= MAX_KEYBOARD_RULES) { return Fail(ref r, "too many keyboard lines (at most 64)") }
+    r.p.keyboard.Push(rule)
+    return true
+}
+
+// ParsePadRemap: true and the profile in `out`, or false and the error ("line N: why") in `error` (`out` unchanged).
+// Unknown statements are skipped with a warning each.
+public function ParsePadRemap(string_view textIn, ref Profile out, ref string error, ref List<string> warnings) -> bool {
+    Reader r = Reader()
+    bool header = false
+    unsigned long i = 0
+    while (i < textIn.length) {   // std::getline: a last piece after the last '\n' is a line when it is not empty
+        long nl = tb.FindByte(textIn, 10, i)
+        unsigned long e = if (nl < 0) textIn.length else nl as unsigned long
+        string_view line = text.ByteRange(textIn, i, e)
+        i = e + 1
+        r.ln = r.ln + 1
+        if (line.length > 0 && line[line.length - 1] == 13) { line = text.ByteRange(line, 0, line.length - 1) }
+        string_view t = text.Trim(line)
+        if (t.length == 0 || t[0] == 35) { continue }
+        List<string> w = Words(t)
+        string kw = text.ToLower(w[0])
+        if (!header) {
+            float ver = 0.0
+            if (w.Length() != 2 || kw.AsStr() != "okayremap" || !ParseDecimal(w[1], ref ver) || ver < 1.0 || ver != math.Floor(ver)) {
+                Fail(ref r, "not a remapping profile (first line must be \"okayremap 1\")")
+                error = r.error.Copy()
+                return false
+            }
+            if (ver > (VERSION as float)) {
+                string why = string("made by a newer version (")
+                why.Append(w[1])
+                why.Append(") than this build reads")
+                Fail(ref r, why)
+                error = r.error.Copy()
+                return false
+            }
+            header = true
+            continue
+        }
+        bool ok = true
+        if (kw.AsStr() == "keyboard-map" || kw.AsStr() == "keyboard-block") {
+            ok = KeyboardLine(ref r, w, kw.AsStr() == "keyboard-map")
+        } else if (kw.AsStr() == "name") {
+            r.p.name = string(text.Trim(tb.From(t, w[0].Length())))
+        } else if (kw.AsStr() == "game") {
+            r.p.game = string(text.Trim(tb.From(t, w[0].Length())))
+        } else if (kw.AsStr() == "device") {
+            ok = DeviceLine(ref r, t, w)
+        } else if (!IsStatement(kw)) {
+            string why = Quoted("skipped unknown statement ", w[0], "")
+            string wl = string("line ")
+            wl.AppendI64(r.ln as long)
+            wl.Append(": ")
+            wl.Append(why)
+            r.warnings.Push(wl)
+        } else if (r.cur < 0) {
+            ok = Fail(ref r, Quoted("", w[0], " before any device line"))
+        } else {
+            ok = Statement(ref r, t, w, kw)
+        }
+        if (!ok) {
+            error = r.error.Copy()
+            warnings = r.warnings.Copy()
+            return false
+        }
+    }
+    warnings = r.warnings.Copy()
+    if (!header) {
+        Fail(ref r, "empty file")
+        error = r.error.Copy()
+        return false
+    }
+    out = r.p.Copy()
+    return true
+}
+
+// oneLine: a name on one line (line ends as spaces), trimmed.
+function OneLine(string_view s) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < s.length; i++) { o.PushByte(if (s[i] == 10 || s[i] == 13) 32 else s[i]) }
+    return string(text.Trim(o))
+}
+
+function Hex(ref string o, unsigned long v, unsigned long digits) { o.AppendHex(v, digits) }
+
+// PadRemapEntry::DeviceLine, added to `o` (a name as it is given).
+function DeviceText(Block e, string_view name, ref string o) {
+    if (e.match == MATCH_TYPE) {
+        o.Append("device type ")
+        o.Append(StyleKey(e.style))
+    } else if (e.match == MATCH_USB) {
+        o.Append("device usb ")
+        Hex(ref o, e.vendor as unsigned long, 4)
+        o.PushByte(58)
+        Hex(ref o, e.product as unsigned long, 4)
+    } else if (e.match == MATCH_NAME) {
+        o.Append("device name ")
+        o.Append(name)
+    } else if (e.match == MATCH_ID) {
+        o.Append("device id ")
+        Hex(ref o, e.id as unsigned long, 8)
+    } else {
+        o.Append("device any")
+    }
+}
+
+function OutputLine(int b, PadOut out, ref string o) {
+    if (out.kind == OUT_KEY) {
+        o.Append("key ")
+        o.Append(k.GamepadButtonKey(b))
+        o.PushByte(32)
+        KeyToken(out.key, ref o)
+    } else {
+        o.Append("mouse ")
+        o.Append(k.GamepadButtonKey(b))
+        o.PushByte(32)
+        o.Append(MouseButtonName(out.mouse))
+    }
+    o.PushByte(10)
+}
+function ButtonLine(int b, int target, ref string o) {
+    if (target < 0 || target >= BUTTONS) {
+        o.Append("off ")
+        o.Append(k.GamepadButtonKey(b))
+    } else {
+        o.Append("map ")
+        o.Append(k.GamepadButtonKey(b))
+        o.PushByte(32)
+        o.Append(k.GamepadButtonKey(target))
+    }
+    o.PushByte(10)
+}
+function StickName(int st) -> string_view { return if (st == 0) "left" else "right" }
+function StickLine(int st, StickOut so, ref string o) {
+    if (so.kind == STICK_KEYS) {
+        o.Append("stick-keys ")
+        o.Append(StickName(st))
+        for (int i = 0; i < 4; i++) {
+            o.PushByte(32)
+            KeyToken(so.keys[i], ref o)
+        }
+    } else if (so.kind == STICK_MOUSE) {
+        o.Append("stick-mouse ")
+        o.Append(StickName(st))
+        o.PushByte(32)
+        Decimal(so.speed, ref o)
+    } else {
+        o.Append("stick-pad ")
+        o.Append(StickName(st))
+    }
+    o.PushByte(10)
+}
+function ShapeLines(AxisShape s, string_view nm, bool stick, ref string o) {
+    if (s.hasInner) {
+        o.Append("deadzone ")
+        o.Append(nm)
+        o.PushByte(32)
+        Decimal(s.inner, ref o)
+        if (s.hasOuter) {
+            o.PushByte(32)
+            Decimal(s.outer, ref o)
+        }
+        o.PushByte(10)
+    } else if (s.hasOuter) {
+        o.Append("deadzone ")
+        o.Append(nm)
+        o.Append(" 0 ")
+        Decimal(s.outer, ref o)
+        o.PushByte(10)
+    }
+    if (s.hasCurve) {
+        o.Append("curve ")
+        o.Append(nm)
+        o.PushByte(32)
+        Decimal(s.curve, ref o)
+        o.PushByte(10)
+    }
+    if (s.sensitivity != 1.0) {
+        o.Append("sensitivity ")
+        o.Append(nm)
+        o.PushByte(32)
+        Decimal(s.sensitivity, ref o)
+        o.PushByte(10)
+    }
+    if (stick && s.hasShape) {
+        o.Append("shape ")
+        o.Append(nm)
+        o.Append(if (s.shape == SHAPE_AXIAL) " axial\n" else " radial\n")
+    }
+}
+
+// WritePadRemap: the profile as text.
+public function WritePadRemap(Profile p, ref string o) {
+    o.Append("okayremap 1\n")
+    if (p.name.Length() > 0) {
+        o.Append("name ")
+        o.Append(OneLine(p.name))
+        o.PushByte(10)
+    }
+    if (p.game.Length() > 0) {
+        o.Append("game ")
+        o.Append(OneLine(p.game))
+        o.PushByte(10)
+    }
+    for (unsigned long i = 0; i < p.keyboard.Length(); i++) {
+        KeyRule r = p.keyboard[i]
+        if (r.from == 0) { continue }
+        if (r.to != 0) {
+            o.Append("keyboard-map ")
+            KeyToken(r.from, ref o)
+            o.PushByte(32)
+            KeyToken(r.to, ref o)
+        } else {
+            o.Append("keyboard-block ")
+            KeyToken(r.from, ref o)
+        }
+        o.PushByte(10)
+    }
+    for (unsigned long ei = 0; ei < p.entries.Length(); ei++) {
+        Block e = p.entries[ei].Copy()
+        string nm = if (e.match == MATCH_NAME) OneLine(e.name) else e.name.Copy()
+        o.PushByte(10)
+        DeviceText(e, nm, ref o)
+        o.PushByte(10)
+        for (int b = 0; b < BUTTONS; b++) {
+            if (e.entry.out[b].kind != OUT_NONE) {
+                OutputLine(b, e.entry.out[b], ref o)
+                continue
+            }
+            if (e.entry.target[b] == b) { continue }
+            ButtonLine(b, e.entry.target[b], ref o)
+        }
+        if (e.entry.swapSticks) { o.Append("swap-sticks\n") }
+        for (int i = 0; i < 4; i++) {
+            if (e.entry.invert[i]) {
+                o.Append("invert ")
+                o.Append(if (i == 0) "lx" else if (i == 1) "ly" else if (i == 2) "rx" else "ry")
+                o.PushByte(10)
+            }
+        }
+        for (int i = 0; i < 2; i++) { ShapeLines(e.entry.stick[i], StickName(i), true, ref o) }
+        for (int i = 0; i < 2; i++) { ShapeLines(e.entry.trigger[i], if (i == 0) "lt" else "rt", false, ref o) }
+        for (int i = 0; i < 2; i++) {
+            if (e.entry.stickOut[i].kind != STICK_PAD) { StickLine(i, e.entry.stickOut[i], ref o) }
+        }
+        for (unsigned long li = 0; li < e.layers.Length() && li < MAX_LAYERS; li++) {
+            NamedLayer L = e.layers[li].Copy()
+            string ln = string()
+            for (unsigned long c = 0; c < L.name.Length(); c++) {
+                unsigned char ch = L.name.AsStr()[c]
+                ln.PushByte(if (ch == 32 || ch == 9 || ch == 10 || ch == 13) 45 else ch)
+            }
+            if (ln.Length() == 0) {
+                ln.Append("layer")
+                ln.AppendU64(li + 1)
+            }
+            int hold = if (L.layer.hold >= 0 && L.layer.hold < BUTTONS) L.layer.hold else 6
+            o.Append("layer ")
+            o.Append(ln)
+            o.Append(" hold ")
+            o.Append(k.GamepadButtonKey(hold))
+            o.PushByte(10)
+            for (int b = 0; b < BUTTONS; b++) {
+                if (!L.layer.set[b]) { continue }
+                if (L.layer.out[b].kind != OUT_NONE) { OutputLine(b, L.layer.out[b], ref o) } else { ButtonLine(b, L.layer.target[b], ref o) }
+            }
+            for (int i = 0; i < 2; i++) {
+                if (L.layer.stickSet[i]) { StickLine(i, L.layer.stick[i], ref o) }
+            }
+        }
+    }
+}

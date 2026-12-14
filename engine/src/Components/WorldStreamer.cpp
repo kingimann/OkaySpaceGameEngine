@@ -108,7 +108,9 @@ void WorldStreamer::Configure() {
             }
             // Link each cell root to its file, as the one-go prefab instantiation did (the editor's apply/revert).
             for (std::uint64_t id : k->scene->LoadedRoots(it->second))
-                if (GameObject* root = GameObject::FromInstanceId(id)) root->prefabSource = file;
+                if (GameObject* root = GameObject::FromInstanceId(id)) { root->prefabSource = file; LoadedCellRoots().push_back(id); }
+            auto& q = LoadedCellRoots();   // nobody taking them (no OkayRenderer): keep the newest few thousand
+            if (q.size() > 4096) q.erase(q.begin(), q.begin() + (std::ptrdiff_t)(q.size() - 2048));
             if (!k->grid.NotifyLoaded(c)) {   // not wanted any more (cannot happen with the hooks below, but be safe)
                 k->scene->UnloadAdditiveSpread(it->second);
                 k->handles.erase(it);

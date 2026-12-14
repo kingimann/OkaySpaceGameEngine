@@ -1,0 +1,6 @@
+// The module the hot reload test changes (run_hotreload.js writes "hello 2" here).
+module greeting
+
+public function Text() -> string_view {
+    return "hello 1"
+}

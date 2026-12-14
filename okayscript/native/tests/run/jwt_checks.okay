@@ -1,0 +1,208 @@
+// okay.jwt's refusals and checks. Malformed tokens of every kind Decode knows (part counts, base64url per RFC 4648
+// section 5 with no padding, JSON that is not an object, a missing or non-string "alg", "crit", registered claims of
+// the wrong type per RFC 7519 section 4.1), exp and nbf at their exact boundaries with and without leeway (RFC 7519
+// 4.1.4: valid while now < exp + leeway; 4.1.5: valid once now >= nbf - leeway), fractional NumericDates, iss and aud
+// (a string and an array), "alg":"none" refused unless asked for by name, and Encode then Decode with a stand-in
+// signer that returns fixed bytes (NOT a signature: it only shows the bytes travel; no cryptography is in this test).
+// Expected output worked out by hand from those rules; base64url texts below were written by hand from RFC 4648's
+// table and are checked by the round trips the test itself prints.
+import okay.base64
+import okay.jwt
+
+// A token made of these header and claims texts (base64url, no padding) and these signature bytes.
+function Tok(string_view header, string_view claims, string_view sig) -> string {
+    string s = base64.EncodeText(header, base64.URL, false)
+    s.Append(".")
+    s.Append(base64.EncodeText(claims, base64.URL, false).AsStr())
+    s.Append(".")
+    s.Append(base64.EncodeText(sig, base64.URL, false).AsStr())
+    return s
+}
+
+function TryDecode(string_view label, string_view text) {
+    try {
+        jwt.Token t = try jwt.Decode(text)
+        print($"{label}: decoded, alg {t.Algorithm()}")
+    } catch (jwt.JwtError e) {
+        print($"{label}: {jwt.Describe(e).AsStr()}")
+    }
+}
+
+function TryValidate(string_view label, string_view claims, jwt.Checks c) {
+    try {
+        jwt.Token t = try jwt.Decode(Tok("{\"alg\":\"HS256\"}", claims, "s").AsStr())
+        try jwt.Validate(t, c)
+        print($"{label}: valid")
+    } catch (jwt.JwtError e) {
+        print($"{label}: {jwt.Describe(e).AsStr()}")
+    }
+}
+
+function Checks(long now, long leeway, string_view issuer, string_view audience, bool needExpiry) -> jwt.Checks {
+    jwt.Checks c = jwt.Checks(now, leeway)
+    c.issuer = string(issuer)
+    c.audience = string(audience)
+    c.needExpiry = needExpiry
+    return c
+}
+
+function Malformed() {
+    print("-- malformed")
+    string h = string("{\"alg\":\"HS256\"}")
+    TryDecode("empty", "")
+    TryDecode("one part", "eyJhbGciOiJIUzI1NiJ9")
+    TryDecode("two parts", "eyJhbGciOiJIUzI1NiJ9.e30")
+    TryDecode("four parts", "eyJhbGciOiJIUzI1NiJ9.e30.AA.AA")
+    TryDecode("five parts (JWE)", "eyJhbGciOiJIUzI1NiJ9.e30.AA.AA.AA")
+    TryDecode("empty header", ".e30.AA")
+    TryDecode("padding in header", "eyJhbGciOiJIUzI1NiJ9=.e30.AA")
+    TryDecode("standard alphabet '+'", "eyJhbGciOiJIUzI1NiJ9.e30.A+")
+    TryDecode("space in payload", "eyJhbGciOiJIUzI1NiJ9.e3 0.AA")
+    TryDecode("one char left over", "eyJhbGciOiJIUzI1NiJ9.e30.A")
+    TryDecode("unused bits set", "eyJhbGciOiJIUzI1NiJ9.e31.AA")
+    TryDecode("header not JSON", Tok("{alg:1}", "{}", "s").AsStr())
+    TryDecode("header an array", Tok("[\"HS256\"]", "{}", "s").AsStr())
+    TryDecode("no alg", Tok("{\"typ\":\"JWT\"}", "{}", "s").AsStr())
+    TryDecode("alg a number", Tok("{\"alg\":256}", "{}", "s").AsStr())
+    TryDecode("crit", Tok("{\"alg\":\"HS256\",\"crit\":[\"exp\"]}", "{}", "s").AsStr())
+    TryDecode("duplicate key", Tok("{\"alg\":\"HS256\",\"alg\":\"none\"}", "{}", "s").AsStr())
+    TryDecode("claims a string", Tok(h.AsStr(), "\"hello\"", "s").AsStr())
+    TryDecode("claims cut off", Tok(h.AsStr(), "{\"a\":", "s").AsStr())
+    TryDecode("bad UTF-8", Tok(h.AsStr(), "{\"a\":\"\xff\"}", "s").AsStr())
+    TryDecode("iss a number", Tok(h.AsStr(), "{\"iss\":7}", "s").AsStr())
+    TryDecode("exp a string", Tok(h.AsStr(), "{\"exp\":\"tomorrow\"}", "s").AsStr())
+    TryDecode("aud an object", Tok(h.AsStr(), "{\"aud\":{}}", "s").AsStr())
+    TryDecode("aud with a number", Tok(h.AsStr(), "{\"aud\":[\"a\",2]}", "s").AsStr())
+    TryDecode("empty signature", Tok(h.AsStr(), "{}", "").AsStr())
+    TryDecode("unicode claim", Tok(h.AsStr(), "{\"name\":\"Zoë 😀\"}", "s").AsStr())
+}
+
+function Times() {
+    print("-- exp and nbf")
+    // exp 1000, nbf 900
+    string_view c = "{\"exp\":1000,\"nbf\":900}"
+    TryValidate("now 999", c, jwt.Checks(999))
+    TryValidate("now 1000", c, jwt.Checks(1000))
+    TryValidate("now 1009 leeway 10", c, jwt.Checks(1009, 10))
+    TryValidate("now 1010 leeway 10", c, jwt.Checks(1010, 10))
+    TryValidate("now 900", c, jwt.Checks(900))
+    TryValidate("now 899", c, jwt.Checks(899))
+    TryValidate("now 890 leeway 10", c, jwt.Checks(890, 10))
+    TryValidate("now 889 leeway 10", c, jwt.Checks(889, 10))
+    // a fraction: exp 1000.5 is still valid at 1000
+    TryValidate("exp 1000.5 now 1000", "{\"exp\":1000.5}", jwt.Checks(1000))
+    TryValidate("exp 1000.5 now 1001", "{\"exp\":1000.5}", jwt.Checks(1001))
+    TryValidate("no exp", "{\"sub\":\"x\"}", jwt.Checks(5))
+    TryValidate("no exp, not needed", "{\"sub\":\"x\"}", Checks(5, 0, "", "", false))
+    try {
+        jwt.Token t = try jwt.Decode(Tok("{\"alg\":\"HS256\"}", "{\"exp\":1000.5,\"iat\":-0.5,\"nbf\":12}", "s").AsStr())
+        print($"seconds: exp {t.Expires() ?? 0} iat {t.IssuedAt() ?? 0} nbf {t.NotBefore() ?? 0}")
+    } catch (jwt.JwtError e) {
+        print(jwt.Describe(e).AsStr())
+    }
+}
+
+function Names() {
+    print("-- iss and aud")
+    string_view one = "{\"exp\":100,\"iss\":\"https://a.example\",\"aud\":\"api\"}"
+    string_view many = "{\"exp\":100,\"aud\":[\"web\",\"api\"]}"
+    TryValidate("iss right", one, Checks(1, 0, "https://a.example", "", true))
+    TryValidate("iss wrong", one, Checks(1, 0, "https://b.example", "", true))
+    TryValidate("iss missing", many, Checks(1, 0, "https://a.example", "", true))
+    TryValidate("aud string", one, Checks(1, 0, "", "api", true))
+    TryValidate("aud string wrong", one, Checks(1, 0, "", "web", true))
+    TryValidate("aud array", many, Checks(1, 0, "", "web", true))
+    TryValidate("aud array wrong", many, Checks(1, 0, "", "admin", true))
+    TryValidate("aud missing", "{\"exp\":100}", Checks(1, 0, "", "api", true))
+    try {
+        jwt.Token t = try jwt.Decode(Tok("{\"alg\":\"HS256\"}", many, "s").AsStr())
+        List<string> a = t.Audience()
+        print($"audiences {a.Length()}: {a[0].AsStr()} {a[1].AsStr()}; has api {t.HasAudience("api")}, has ap {t.HasAudience("ap")}")
+    } catch (jwt.JwtError e) {
+        print(jwt.Describe(e).AsStr())
+    }
+}
+
+function Unsigned() {
+    print("-- alg none")
+    string text = Tok("{\"alg\":\"none\"}", "{\"sub\":\"me\"}", "")
+    try {
+        jwt.Token t = try jwt.Decode(text.AsStr())
+        try {
+            try jwt.Verify(t, "HS256", (string_view i, string_view s) => true)
+        } catch (jwt.JwtError e) {
+            print($"verify: {jwt.Describe(e).AsStr()}")
+        }
+        try {
+            try jwt.Verify(t, "none", (string_view i, string_view s) => true)
+        } catch (jwt.JwtError e) {
+            print($"verify asking for none: {jwt.Describe(e).AsStr()}")
+        }
+        try jwt.AcceptUnsigned(t)
+        print($"accepted on purpose: sub {t.Subject() ?? "none"}")
+        jwt.Token signed = try jwt.Decode(Tok("{\"alg\":\"HS256\"}", "{}", "s").AsStr())
+        try {
+            try jwt.AcceptUnsigned(signed)
+        } catch (jwt.JwtError e) {
+            print($"accept a signed one: {jwt.Describe(e).AsStr()}")
+        }
+        jwt.Token both = try jwt.Decode(Tok("{\"alg\":\"none\"}", "{}", "s").AsStr())
+        try {
+            try jwt.AcceptUnsigned(both)
+        } catch (jwt.JwtError e) {
+            print($"none with a signature: {jwt.Describe(e).AsStr()}")
+        }
+        dynamic claims = DynamicMap()
+        claims.Set("sub", FromText("me"))
+        try {
+            string _s = try jwt.Encode(jwt.Header("none"), claims, (string_view i) => string("x"))
+        } catch (jwt.JwtError e) {
+            print($"encode none: {jwt.Describe(e).AsStr()}")
+        }
+        string u = try jwt.EncodeUnsigned(claims)
+        print($"unsigned on purpose: {u.AsStr()}")
+    } catch (jwt.JwtError e) {
+        print($"unexpected: {jwt.Describe(e).AsStr()}")
+    }
+}
+
+function RoundTrip() {
+    print("-- encode then decode (stand-in signer, not secure)")
+    try {
+        dynamic claims = DynamicMap()
+        claims.Set("sub", FromText("user-1"))
+        claims.Set("aud", ParseJson("[\"a\",\"b\"]") catch DynamicList())
+        claims.Set("exp", FromLong(2000))
+        claims.Set("role", FromText("admin"))
+        claims.Set("n", FromDouble(1.5))
+        string token = try jwt.Encode(jwt.Header("HS256"), claims, (string_view input) => string("\x01\x02\xfe\xff"))
+        print(token.AsStr())
+        jwt.Token t = try jwt.Decode(token.AsStr())
+        try jwt.Verify(t, "HS256", (string_view input, string_view sig) => sig == "\x01\x02\xfe\xff" && input == token.AsStr()[0..t.signingInput.Length()])
+        try jwt.Validate(t, Checks(1999, 0, "", "b", true))
+        print($"back: typ {t.HeaderText("typ") ?? "none"} sub {t.Subject() ?? "none"} role {t.Text("role") ?? "none"} n {t.claims["n"].AsDouble()} exp {t.Expires() ?? 0}")
+        dynamic bad = DynamicList()
+        try {
+            string _b = try jwt.Encode(jwt.Header("HS256"), bad, (string_view i) => string(""))
+        } catch (jwt.JwtError e) {
+            print($"claims a list: {jwt.Describe(e).AsStr()}")
+        }
+        dynamic wrong = DynamicMap()
+        wrong.Set("exp", FromText("soon"))
+        try {
+            string _b = try jwt.Encode(jwt.Header("HS256"), wrong, (string_view i) => string(""))
+        } catch (jwt.JwtError e) {
+            print($"exp a string: {jwt.Describe(e).AsStr()}")
+        }
+    } catch (jwt.JwtError e) {
+        print($"unexpected: {jwt.Describe(e).AsStr()}")
+    }
+}
+
+function main() {
+    Malformed()
+    Times()
+    Names()
+    Unsigned()
+    RoundTrip()
+}

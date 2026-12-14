@@ -1,0 +1,7 @@
+module text_align_width_text
+import okay.text
+
+// design note 184: the width is a number of characters, not text
+function main() {
+    print(text.AlignLeft("a", "5"))
+}

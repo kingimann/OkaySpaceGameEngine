@@ -1,0 +1,7 @@
+// `ref x` lends a place that has a value (OS2007, design note 145).
+function G(ref long a) {
+    a = 1
+}
+long x
+G(ref x)
+print(x)

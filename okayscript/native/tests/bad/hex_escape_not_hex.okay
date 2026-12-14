@@ -1,0 +1,5 @@
+module bad
+
+function main() {
+    print("\xG1")
+}

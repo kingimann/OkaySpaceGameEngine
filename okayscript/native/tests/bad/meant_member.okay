@@ -1,0 +1,20 @@
+// "Did you mean" for a field, a method, an enum case and a named argument (design note 117).
+module meant_member
+
+struct Point {
+    public int x
+    public int height
+    public function Length() -> int { return x + height }
+}
+enum Color { Red, Green, Blue }
+
+function Area(int width, int height) -> int { return width * height }
+
+function main() {
+    Point p = Point { x = 1, height = 2 }
+    print(p.heigth)
+    print(p.Lenght())
+    Color c = Color.Gren
+    print(Area(width: 2, hieght: 3))
+    Point q = Point { x = 1, heihgt = 2 }
+}

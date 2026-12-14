@@ -1,0 +1,22 @@
+// `List<T?>` reads and runs the same on both sides (design note 192; the script VM refused `List<long?>`): items are
+// kept as `T?`, a plain value becomes `Has(it)`, and `is Has(n)` takes an item apart.
+struct P {
+    public long x
+}
+List<long?> xs = [3, None]
+xs.Add(5)
+xs.Add(None)
+print(xs)
+print(xs[0])
+long total = 0
+foreach (v in xs) {
+    if (v is Has(n)) {
+        total += n
+    }
+}
+print(total)
+List<P?> ps = List<P?>()
+ps.Add(P { x = 7 })
+if (ps[0] is Has(p)) {
+    print(p.x)
+}

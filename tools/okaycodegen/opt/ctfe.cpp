@@ -208,6 +208,10 @@ struct Interp {
                 put(static_cast<std::int64_t>(v));
                 break;
             }
+            case Inst::Op::Bit:
+                put(static_cast<std::int64_t>(foldBit(in, static_cast<std::uint64_t>(val(in.a)),
+                                                      bitUnary(bitOp(in)) ? 0 : static_cast<std::uint64_t>(val(in.b)))));
+                break;
             case Inst::Op::Neg: put(static_cast<std::int64_t>(0 - static_cast<std::uint64_t>(val(in.a)))); break;
             case Inst::Op::Not: put(static_cast<std::int64_t>(~static_cast<std::uint64_t>(val(in.a)))); break;
             case Inst::Op::Jmp: go(in.label); break;

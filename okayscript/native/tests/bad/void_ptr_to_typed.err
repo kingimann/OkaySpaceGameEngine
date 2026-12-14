@@ -1,0 +1,1 @@
+bad/void_ptr_to_typed.okay:10:25: error OS2002: expected ptr<int>, found ptr<void>

@@ -1,0 +1,30 @@
+// okay.base64's whole-text functions and okay.text's hex and percent encodings on both sides (L-93, design note 228)
+import okay.base64
+import okay.text
+foreach (t in ["", "f", "fo", "foo", "foob", "fooba", "foobar", "h\u{e9}llo\x00\xFF\xFB"]) {
+    string e = base64.EncodeText(t)
+    string u = base64.EncodeText(t, base64.URL, false)
+    print($"[{e}] [{u}] {base64.EncodedLength(t.Length(), true)} {base64.EncodedLength(t.Length(), false)} {text.HexEncode(t)} {text.PercentEncode(t)}")
+}
+foreach (t in ["Zm9vYmE=", "Zm9vYmE", "Zm9v YmE=", "Zm9vYmE==", "Zm9vYg==", "Zm9vYh==", "@@@@", "", "Zg==", "Zg=", "=Zg="]) {
+    string out = string("keep")
+    bool ok = base64.DecodeText(t, ref out)
+    string out2 = string("keep")
+    bool ok2 = base64.DecodeText(t, ref out2, base64.URL, false)
+    print($"{t}: {ok} [{out}] {ok2} [{out2}]")
+}
+foreach (t in ["Zm9vYh", "Zm9vYg", "-_-_", "+/+/", "Zm9vY"]) {
+    string out = string("")
+    print($"{t}: {base64.DecodeText(t, ref out, base64.URL, false)} {out.Length()}")
+}
+print(base64.Value(43 as unsigned char, base64.STANDARD), base64.Value(45 as unsigned char, base64.URL), base64.Value(45 as unsigned char, base64.STANDARD))
+print(base64.Chars(base64.URL), base64.DecodedLimit(8))
+foreach (t in ["68656c6c6f", "6G", "abc", "", "FFff"]) {
+    string out = string("")
+    print($"{t}: {text.HexDecode(t, ref out)} {out.Length()}")
+}
+foreach (t in ["a%20b", "a+b", "%zz", "%4", "%C3%A9"]) {
+    string out = string("")
+    string out2 = string("")
+    print($"{t}: {text.PercentDecode(t, ref out)} [{out}] {text.PercentDecode(t, ref out2, true)} [{out2}]")
+}

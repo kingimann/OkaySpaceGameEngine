@@ -2,29 +2,31 @@
 
 # Code index: engine-AI
 
-Back to the [code index](../code_index.md). 8 headers, 42 names.
+Back to the [code index](../code_index.md). 8 headers, 44 names.
 
 ## `engine/include/okay/AI/BehaviorTree.hpp`
 
 - `BtStatus` enum, line 19: What a node reported the last time it ran.
 - `BtStatusName` function, line 20
 - `BtValue` struct, line 23: A blackboard value: a number, a bool, a string, a vector or an object reference.
-- `Blackboard` class, line 66: Named, typed values an NPC's tree, its scripts and the editor read and write.
-- `BtNodeType` enum, line 100: The node catalogue. Composites run children; decorators wrap one child;
-- `BtNodeKind` enum, line 113
-- `BtParamDef` struct, line 116: One parameter a node type takes (the editor builds its inspector from these).
-- `BtNodeDef` struct, line 141
-- `BtNodeDefs` function, line 149
-- `BtDefOf` function, line 150
-- `BtTypeFromName` function, line 151
-- `BtKindOf` function, line 152
-- `BtIsService` function, line 153
-- `BtParamOf` function, line 155: The parameter a node of 'type' takes under 'key', or null.
-- `BtKeyLink` struct, line 160: One key shared between a tree and the sub-tree it runs.
-- `BtParseKeyMap` function, line 166: 'parent>child', 'parent<child' or 'parent=child', separated by commas.
-- `BtFormatKeyMap` function, line 167
-- `BtNode` struct, line 169
-- `BehaviorTree` class, line 199: A tree: its blackboard keys with defaults, the nodes and which one is the root.
+- `BtLiveObjectName` function, line 66: The live object an object value's id names (BehaviorTree.cpp: the scene's instance table): its name, and its
+- `BtLiveObjectPosition` function, line 67
+- `Blackboard` class, line 71: Named, typed values an NPC's tree, its scripts and the editor read and write.
+- `BtNodeType` enum, line 105: The node catalogue. Composites run children; decorators wrap one child;
+- `BtNodeKind` enum, line 118
+- `BtParamDef` struct, line 121: One parameter a node type takes (the editor builds its inspector from these).
+- `BtNodeDef` struct, line 146
+- `BtNodeDefs` function, line 154
+- `BtDefOf` function, line 155
+- `BtTypeFromName` function, line 156
+- `BtKindOf` function, line 157
+- `BtIsService` function, line 158
+- `BtParamOf` function, line 160: The parameter a node of 'type' takes under 'key', or null.
+- `BtKeyLink` struct, line 165: One key shared between a tree and the sub-tree it runs.
+- `BtParseKeyMap` function, line 171: 'parent>child', 'parent<child' or 'parent=child', separated by commas.
+- `BtFormatKeyMap` function, line 172
+- `BtNode` struct, line 174
+- `BehaviorTree` class, line 204: A tree: its blackboard keys with defaults, the nodes and which one is the root.
 
 ## `engine/include/okay/AI/GridAStar.hpp`
 

@@ -28,7 +28,10 @@
 #include <vector>
 
 namespace okay {
+struct Color;
+class Image;
 class Scene;
+namespace testing { struct SceneRenderOptions; }
 class GameObject;
 class PropertyValue;
 namespace vs { class VsValue; }
@@ -194,6 +197,21 @@ public:
         (void)eye; (void)target; (void)orthographic; (void)size;
         return false;
     }
+    /// Move the editor's Scene view camera to look from `eye` at `target` (view.set). False when the host has no such
+    /// view or cannot move it.
+    virtual bool SetEditorView(const float eye[3], const float target[3]) {
+        (void)eye; (void)target;
+        return false;
+    }
+    /// viewport.screenshot's picture drawn by the host's own renderer (the running editor: OkayRenderer, what the Scene
+    /// view shows: sky, water, post effects), `options.width` x `options.height`, the view in `options` (an eye and a
+    /// target, or a camera). `renderer` names what drew it. False when the host has none or it failed (`why`): the
+    /// command then draws with the software renderer. Runs between frames, never inside the frame's own drawing.
+    virtual bool CaptureView(const testing::SceneRenderOptions& options, Image& out, std::string& renderer, std::string& why) {
+        (void)options; (void)out; (void)renderer;
+        why = "this host has no renderer of its own";
+        return false;
+    }
     /// Whether script.run may run code here. The running editor answers its "Allow scripts from Automation" option
     /// (View > Automation Link); a host an agent started itself (okay mcp --headless) allows it.
     virtual bool ScriptsAllowed() const { return true; }
@@ -285,8 +303,19 @@ public:
     /// required one, wrong type, a value not among the options).
     static std::string Validate(const Command& c, const json::Value& params);
 
+    /// What a language model is told about the world these commands build in (units, axes, the shapes with their
+    /// sizes, the build - check - look - fix loop): the Agent's system prompt and the MCP server's instructions carry
+    /// it. The text is written by whoever knows the world (EngineRegistrySummary, handed over when the engine's
+    /// commands are added), read when asked for, so it lists the commands the table has then. "" for a table that was
+    /// given none (a hand-made table in a test): the Agent and the MCP server then say nothing about the world, and
+    /// their code does not need the engine registry, the scene or the meshes to link.
+    using WorldNotesFn = std::string (*)(const Registry&);
+    void SetWorldNotes(WorldNotesFn fn) { m_worldNotes = fn; }
+    std::string WorldNotes() const { return m_worldNotes ? m_worldNotes(*this) : std::string(); }
+
 private:
     std::vector<Command> m_commands;
+    WorldNotesFn m_worldNotes = nullptr;
 };
 
 /// A system hands over the function that adds its commands. Called once, the first time Commands() is used after it;
@@ -320,6 +349,12 @@ GameObject* FindObject(Scene& scene, const std::string& ref, Error& error);
 /// {id (GUID), name, path, active, components: [type names]}; with `deep` also transform and children ids.
 json::Value ObjectSummary(const GameObject& go, bool deep = false);
 json::Value Vec3Json(float x, float y, float z);
+/// A colour parameter: "#rrggbb" / "#rrggbbaa", [r, g, b(, a)] or {r, g, b(, a)} with parts from 0 to 1 (WorldCommands.cpp).
+bool ReadColor(const json::Value& v, Color& out);
+/// A colour as "#rrggbb".
+json::Value ColorJson(const Color& c);
+/// Read {x, y, z} or [x, y, z]: false unless all three are numbers that are finite as floats.
+bool JsonToVec3(const json::Value& v, float out[3]);
 
 /// Script values <-> JSON (EngineCommands.cpp): numbers, true/false, text, {x,y,z} (Vec3), {r,g,b,a} (Color),
 /// {"object": id|path|name} (a GameObject), arrays and other objects (maps).

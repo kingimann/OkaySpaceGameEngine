@@ -46,3 +46,9 @@ false
 0.0.0.0:5
 true
 true
+10.0.0.0/8 (8 bits): true false false false
+192.168.1.128/25 (25 bits): false true false false
+fd00::/8 (8 bits): false false true false
+::1/128 (128 bits): false false false true
+10.0.0.0/33: not a block
+nonsense/8: not a block

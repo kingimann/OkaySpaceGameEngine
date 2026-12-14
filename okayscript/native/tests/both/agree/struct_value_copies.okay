@@ -1,0 +1,88 @@
+// A struct is a value on both sides (design note 129): assigning, passing, returning or putting it in a list, a
+// map or a field copies it, its struct fields too; a class stays shared.
+struct P {
+    public long x
+    public long y
+    public function Bump(ref this) { x = x + 1 }
+}
+struct Line {
+    public P a
+    public P b
+}
+class Box {
+    public long v
+    public P at
+}
+function Twice(P p) -> P {
+    var q = p
+    q.x = q.x * 2
+    return q
+}
+function Same(P p) -> P {
+    return p
+}
+var a = P { x = 1, y = 2 }
+var b = a
+b.x = 10
+print(a.x)
+print(b.x)
+var c = Twice(a)
+print(a.x)
+print(c.x)
+a.Bump()
+print(a.x)
+var l = Line { a = a, b = b }
+a.x = 99
+print(l.a.x)
+var l2 = l
+l2.a.x = 5
+print(l.a.x)
+print(l2.a.x)
+List<P> ps = List<P>()
+ps.Add(a)
+a.x = 7
+print(ps[0].x)
+var q = ps[0]
+q.x = 8
+print(ps[0].x)
+ps[0].x = 3
+print(ps[0].x)
+var k = Box { v = 1, at = a }
+var k2 = k
+k2.v = 2
+print(k.v)
+a.x = 1
+print(k.at.x)
+var m = k.at
+m.x = 4
+print(k.at.x)
+k.at.x = 6
+print(k2.at.x)
+var s = Same(a)
+s.y = 40
+print(a.y)
+var arr = [a, b]
+a.x = 55
+print(arr[0].x)
+struct Pair {
+    public P first
+    public long tag
+    public function Me() -> Pair { return this }
+}
+var pr = Pair { first = a, tag = 1 }
+var pr2 = pr.Me()
+pr2.first.x = 77
+print(pr.first.x)
+var pr3 = pr with { tag = 2 }
+pr3.first.y = 88
+print(pr.first.y)
+Map<string_view, P> byName = {}
+byName.Set("a", a)
+a.y = 12
+print(byName["a"].y)
+var pick = b
+if (pr.tag == 1) {
+    pick = a
+}
+pick.x = 31
+print(a.x)

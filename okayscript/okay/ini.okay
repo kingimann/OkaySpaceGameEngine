@@ -1,0 +1,294 @@
+module okay.ini
+
+// INI settings files (design note 173; tracker row L-92). INI has no standard, so this module says its own rules, the
+// common ones: a line is blank, a comment (its first non-blank character ';' or '#'), a section header `[name]`, or
+// `key = value`. Spaces and tabs around names, keys and values are dropped; a value in double quotes keeps them, and
+// inside quotes `\"` is a quote, `\\` a backslash, `\n` and `\r` line breaks. Keys before the first header belong to the section "". Section
+// and key names are compared exactly (case counts). A key given twice keeps its last value; a section given twice is
+// one section. CRLF and LF line ends both work, and a UTF-8 byte order mark at the start is skipped. Any other line is
+// a ReadError with its line number. Write gives the text back in the same order, so Read(Write(x)) is x.
+// Our own code.
+
+// What Read throws: the line (from 1) and what was wrong.
+public enum ReadError {
+    Invalid(long line, string_view reason)
+}
+
+// "line L: reason".
+public function Describe(ReadError e) -> string {
+    string out = string("")
+    match (e) {
+        Invalid(line, reason) => out.Append($"line {line}: {reason}")
+    }
+    return out
+}
+
+struct Entry {
+    internal string key
+    internal string value
+}
+
+struct Section {
+    internal string name
+    internal List<Entry> entries
+}
+
+// The sections and their keys, in the order they first appeared.
+public struct Ini {
+    List<Section> sections
+
+    public constructor() {
+        sections = List<Section>()
+    }
+
+    function FindSection(this, string_view name) -> long {
+        for (unsigned long k = 0; k < sections.Length(); k++) {
+            if (sections.Get(k).name.AsStr() == name) {
+                return k as long
+            }
+        }
+        return -1
+    }
+
+    internal function SectionAt(ref this, string_view name) -> unsigned long {
+        long k = FindSection(name)
+        if (k >= 0) {
+            return k as unsigned long
+        }
+        sections.Push(Section { name = string(name), entries = List<Entry>() })
+        return sections.Length() - 1
+    }
+
+    function FindKey(this, unsigned long s, string_view key) -> long {
+        for (unsigned long k = 0; k < sections.Get(s).entries.Length(); k++) {
+            if (sections.Get(s).entries.Get(k).key.AsStr() == key) {
+                return k as long
+            }
+        }
+        return -1
+    }
+
+    // Set `key` in `section` (both made when missing).
+    public function Set(ref this, string_view section, string_view key, string_view value) {
+        unsigned long s = SectionAt(section)
+        long k = FindKey(s, key)
+        if (k >= 0) {
+            sections.At(s).entries.At(k as unsigned long).value = string(value)
+            return
+        }
+        sections.At(s).entries.Push(Entry { key = string(key), value = string(value) })
+    }
+
+    // Whether `section` has `key`.
+    public function Has(this, string_view section, string_view key) -> bool {
+        long s = FindSection(section)
+        return s >= 0 && FindKey(s as unsigned long, key) >= 0
+    }
+
+    // The value of `key` in `section`, or `def` when there is none.
+    public function Get(this, string_view section, string_view key, string_view def = "") -> string {
+        long s = FindSection(section)
+        if (s >= 0) {
+            long k = FindKey(s as unsigned long, key)
+            if (k >= 0) {
+                return sections.Get(s as unsigned long).entries.Get(k as unsigned long).value.Copy()
+            }
+        }
+        return string(def)
+    }
+
+    // Take `key` away from `section`; false when it was not there.
+    public function Remove(ref this, string_view section, string_view key) -> bool {
+        long s = FindSection(section)
+        if (s < 0) {
+            return false
+        }
+        long k = FindKey(s as unsigned long, key)
+        if (k < 0) {
+            return false
+        }
+        sections.At(s as unsigned long).entries.RemoveAt(k as unsigned long)
+        return true
+    }
+
+    // The section names, in order ("" first when keys came before any header).
+    public function Sections(this) -> List<string> {
+        List<string> out = List<string>()
+        for (unsigned long k = 0; k < sections.Length(); k++) {
+            out.Push(sections.Get(k).name.Copy())
+        }
+        return out
+    }
+
+    // The keys of `section`, in order (empty when there is no such section).
+    public function Keys(this, string_view section) -> List<string> {
+        List<string> out = List<string>()
+        long s = FindSection(section)
+        if (s >= 0) {
+            for (unsigned long k = 0; k < sections.Get(s as unsigned long).entries.Length(); k++) {
+                out.Push(sections.Get(s as unsigned long).entries.Get(k).key.Copy())
+            }
+        }
+        return out
+    }
+
+    // The text of these settings: keys of the section "" first without a header, then each `[section]`, one
+    // `key = value` a line, a value quoted when it starts or ends with a space or tab, starts with a quote, ';' or '#',
+    // or holds a line break.
+    public function Write(this) -> string {
+        string out = string("")
+        for (unsigned long k = 0; k < sections.Length(); k++) {
+            string_view name = sections.Get(k).name.AsStr()
+            if (name.length > 0 || k > 0) {
+                if (out.Length() > 0) {
+                    out.Append("\n")
+                }
+                out.Append($"[{name}]\n")
+            }
+            for (unsigned long e = 0; e < sections.Get(k).entries.Length(); e++) {
+                out.Append(sections.Get(k).entries.Get(e).key.AsStr())
+                string_view v = sections.Get(k).entries.Get(e).value.AsStr()
+                out.Append(if (v.length == 0) " =" else " = ")
+                AppendValue(ref out, v)
+                out.Append("\n")
+            }
+        }
+        return out
+    }
+}
+
+function IsBlank(unsigned char c) -> bool { return c == 32 || c == 9 }
+
+function NeedsQuotes(string_view v) -> bool {
+    if (v.length == 0) {
+        return false
+    }
+    if (IsBlank(v[0]) || IsBlank(v[v.length - 1]) || v[0] == 34 || v[0] == 59 || v[0] == 35) {
+        return true
+    }
+    for (unsigned long i = 0; i < v.length; i++) {
+        if (v[i] == 10 || v[i] == 13) {
+            return true
+        }
+    }
+    return false
+}
+
+function AppendValue(ref string out, string_view v) {
+    if (!NeedsQuotes(v)) {
+        out.Append(v)
+        return
+    }
+    out.PushByte(34)
+    for (unsigned long i = 0; i < v.length; i++) {
+        unsigned char c = v[i]
+        if (c == 34 || c == 92) {
+            out.PushByte(92)
+            out.PushByte(c)
+        } else if (c == 10) {
+            out.Append("\\n")
+        } else if (c == 13) {
+            out.Append("\\r")
+        } else {
+            out.PushByte(c)
+        }
+    }
+    out.PushByte(34)
+}
+
+// `s` without the spaces and tabs at either end.
+function Trim(string_view s) -> string_view {
+    unsigned long a = 0
+    unsigned long b = s.length
+    while (a < b && IsBlank(s[a])) {
+        a++
+    }
+    while (b > a && IsBlank(s[b - 1])) {
+        b--
+    }
+    return s[a..b]
+}
+
+// Read an INI text.
+public function Read(string_view text) -> Ini throws ReadError {
+    var ini = Ini()
+    string section = string("")
+    unsigned long n = text.length
+    unsigned long i = 0
+    if (n >= 3 && text[0] == 239 && text[1] == 187 && text[2] == 191) {
+        i = 3
+    }
+    long line = 0
+    while (i < n) {
+        line++
+        unsigned long end = i
+        while (end < n && text[end] != 10) {
+            end++
+        }
+        unsigned long stop = end
+        if (stop > i && text[stop - 1] == 13) {
+            stop--
+        }
+        string_view l = Trim(text[i..stop])
+        i = end + 1
+        if (l.length == 0 || l[0] == 59 || l[0] == 35) {
+            continue
+        }
+        if (l[0] == 91) {
+            if (l[l.length - 1] != 93) {
+                throw ReadError.Invalid(line, "a section header without its closing ']'")
+            }
+            section = string(Trim(l[1..l.length - 1]))
+            ini.SectionAt(section.AsStr())
+            continue
+        }
+        long eq = l.Find("=")
+        if (eq < 0) {
+            throw ReadError.Invalid(line, "neither a section header, a comment nor key = value")
+        }
+        string_view key = Trim(l[0..eq as unsigned long])
+        if (key.length == 0) {
+            throw ReadError.Invalid(line, "a value without a key")
+        }
+        string_view raw = Trim(l[(eq as unsigned long) + 1..l.length])
+        string value = string("")
+        if (raw.length > 0 && raw[0] == 34) {
+            unsigned long k = 1
+            bool closed = false
+            while (k < raw.length) {
+                unsigned char c = raw[k]
+                if (c == 34) {
+                    closed = true
+                    k++
+                    break
+                }
+                if (c == 92 && k + 1 < raw.length) {
+                    unsigned char d = raw[k + 1]
+                    if (d == 110) {
+                        value.PushByte(10)
+                    } else if (d == 114) {
+                        value.PushByte(13)
+                    } else if (d == 34 || d == 92) {
+                        value.PushByte(d)
+                    } else {
+                        throw ReadError.Invalid(line, "an unknown escape in a quoted value (only \\\" \\\\ \\n \\r)")
+                    }
+                    k = k + 2
+                    continue
+                }
+                value.PushByte(c)
+                k++
+            }
+            if (!closed) {
+                throw ReadError.Invalid(line, "a quoted value is not closed")
+            }
+            if (k != raw.length) {
+                throw ReadError.Invalid(line, "text after a quoted value")
+            }
+        } else {
+            value.Append(raw)
+        }
+        ini.Set(section.AsStr(), key, value.AsStr())
+    }
+    return ini
+}

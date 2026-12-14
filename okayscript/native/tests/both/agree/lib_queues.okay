@@ -1,0 +1,38 @@
+// design note 184: Deque, PriorityQueue, PriorityQueueBy and binary search on both sides (the same heap steps, so equal
+// items come out in the same order)
+struct Job {
+    public long priority
+    public string name
+}
+var d = Deque<long>()
+for i in 0..5 {
+    d.PushBack(i)
+    d.PushFront(i * 10)
+}
+print($"{d.Length()} {d.Front()} {d.Back()} {d.Get(3)}")
+print($"{d.PopFront()} {d.PopBack()} {d.Length()} {d.IsEmpty()}")
+var q = PriorityQueue<long>()
+List<long> xs = [5, 1, 4, 1, 5, 9, 2, 6, 5, 3]
+foreach (x in xs) {
+    q.Push(x)
+}
+print(q.Peek())
+List<long> order = List<long>()
+while (q.Length() > 0) {
+    order.Push(q.Pop())
+}
+print(order.Join(" "))
+var jobs = PriorityQueueBy<Job>((Job a, Job b) => a.priority > b.priority)
+jobs.Push(Job { priority = 2, name = string("save") })
+jobs.Push(Job { priority = 9, name = string("draw") })
+jobs.Push(Job { priority = 2, name = string("load") })
+jobs.Push(Job { priority = 5, name = string("play") })
+jobs.Push(Job { priority = 9, name = string("quit") })
+while (jobs.Length() > 0) {
+    Job j = jobs.Pop()
+    print($"{j.name}:{j.priority}")
+}
+List<long> sorted = [1, 3, 3, 3, 7, 9]
+print($"{LowerBound(sorted.Items(), 3)} {UpperBound(sorted.Items(), 3)} {BinarySearch(sorted.Items(), 7)} {BinarySearch(sorted.Items(), 4)} {LowerBound(sorted.Items(), 10)}")
+List<string_view> words = ["ant", "bee", "cat"]
+print($"{BinarySearch(words.Items(), "bee")} {LowerBound(words.Items(), "b")}")

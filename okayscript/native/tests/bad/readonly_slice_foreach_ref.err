@@ -1,0 +1,1 @@
+bad/readonly_slice_foreach_ref.okay:5:23: error OS2019: `foreach (ref ..)` changes items in place, and the items of a `const long[]` are only read: leave `ref` out

@@ -1,0 +1,135 @@
+module fs_paths_temp
+import okay.os
+import okay.fs
+
+// okay.fs (design note 118): Copy, TempDir, MakeTempDir, CreateTemp, IsAbsolute, Normalize, Absolute, Relative and
+// Walk, the same output on every target (Windows-only forms are checked under an `if` that prints the same line).
+// Expected values worked out by hand from POSIX path resolution and Microsoft's "File path formats" page.
+
+function Failed(string_view what, os.IoError e) {
+    print($"{what}: {os.ErrorText(e)}")
+}
+
+function Paths() {
+    foreach (p in ["a/b/../c", "./a//b/./", "../../x", "a/..", "/a/../../b", "", ".", "a/b/c/../../..", "/", "x/../../y"]) {
+        print($"[{p}] -> [{fs.Normalize(p)}]")
+    }
+    // "/a" is absolute on Linux; on Windows it depends on the current drive, and "C:/a" is absolute
+    string_view rooted = if (fs.IsSeparator(92)) "C:/a" else "/a"
+    print($"{fs.IsAbsolute(rooted)} {fs.IsAbsolute("a/b")} {fs.IsAbsolute("")}")
+    string_view[9] from = ["a/b", "a/b", "a/b/c", "/x/y", "/x", "a", "../a", ".", "a/b"]
+    string_view[9] to = ["a/c", "a/b/c/d", "a", "/x/y", "y", "../b", "b", "a/b", "."]
+    for i in 0..9 {
+        print($"{from[i]} to {to[i]}: {fs.Relative(from[i], to[i])}")
+    }
+    bool windows = fs.IsSeparator(92)
+    if (windows) {
+        bool ok = fs.IsAbsolute("C:\\a") && fs.IsAbsolute("\\\\srv\\share\\x") && !fs.IsAbsolute("\\a") &&
+                  !fs.IsAbsolute("C:a") && !fs.IsAbsolute("/a") && fs.Normalize("C:\\a\\..\\..\\b") == "C:\\b" &&
+                  fs.Normalize("\\\\srv\\share\\x\\..\\y") == "\\\\srv\\share\\y" && fs.Relative("C:\\a\\b", "c:\\A\\d") == "../d" &&
+                  fs.Relative("C:\\a", "D:\\a") == "D:\\a"
+        print($"windows forms: {ok}")
+    } else {
+        bool ok = !fs.IsAbsolute("C:\\a") && fs.Normalize("C:\\a\\..\\b") == "C:\\a\\..\\b" && fs.Relative("/a/b", "/A/d") == "../../A/d"
+        print($"windows forms: {ok}")
+    }
+    try {
+        string here = try os.CurrentDir()
+        string abs = try fs.Absolute("x/./y/..")
+        string want = fs.Join(here.AsStr(), "x")
+        print($"absolute: {abs == fs.Normalize(want.AsStr())}")
+        string same = try fs.Absolute(here.AsStr())
+        print(same == fs.Normalize(here.AsStr()))
+    } catch (os.IoError e) {
+        Failed("Absolute", e)
+    }
+}
+
+function Files(string_view base) {
+    try {
+        string src = fs.Join(base, "src.txt")
+        string dst = fs.Join(base, "dst.txt")
+        // 200,000 bytes: more than the 64 KiB a Copy step moves
+        string big = string("")
+        for i in 0..20000 {
+            big.Append("0123456789")
+        }
+        try fs.WriteAll(src.AsStr(), big.AsStr())
+        try fs.WriteAll(dst.AsStr(), "old and longer than nothing")
+        try fs.Copy(src.AsStr(), dst.AsStr())
+        string back = try fs.ReadAll(dst.AsStr())
+        print($"copy: {back.Length()} {back == big}")
+        try fs.WriteAll(src.AsStr(), "")
+        try fs.Copy(src.AsStr(), dst.AsStr())
+        string none = try fs.ReadAll(dst.AsStr())
+        print($"empty copy: {none.Length()}")
+    } catch (os.IoError e) {
+        Failed("Copy", e)
+    }
+    try {
+        try fs.Copy(fs.Join(base, "missing").AsStr(), fs.Join(base, "x").AsStr())
+    } catch (os.IoError e) {
+        Failed("Copy missing", e)
+    }
+    try {
+        try fs.Copy(base, fs.Join(base, "x").AsStr())
+    } catch (os.IoError e) {
+        Failed("Copy a folder", e)
+    }
+
+    // temporary files and folders: in TempDir(), which TMPDIR (Linux) or TMP (Windows) points at the test's folder
+    try {
+        try os.SetEnv("TMPDIR", base)
+        try os.SetEnv("TMP", base)
+        print($"TempDir is the test folder: {fs.TempDir() == base}")
+        string d1 = try fs.MakeTempDir("okay-")
+        string d2 = try fs.MakeTempDir("okay-")
+        print($"two temp folders: {fs.IsDir(d1.AsStr())} {fs.IsDir(d2.AsStr())} {d1 != d2} {fs.FileName(d1.AsStr()).length} {fs.Parent(d1.AsStr()) == base}")
+        string p1 = string("")
+        fs.File f = try fs.CreateTemp("t-", ref p1, d1.AsStr())
+        try f.Write("temp text")
+        try f.Seek(0, fs.SeekFrom.Start)
+        string got = string("")
+        try f.Read(ref got, 100)
+        try f.Close()
+        string p2 = string("")
+        fs.File g = try fs.CreateTemp("t-", ref p2, d1.AsStr())
+        try g.Close()
+        print($"temp files: {got.AsStr()} {p1 != p2} {fs.Parent(p1.AsStr()) == d1} {fs.FileName(p1.AsStr()).length} {fs.Exists(p2.AsStr())}")
+        // the walk: d1 has two files; d2 gets a folder with a file
+        try fs.MakeDirs(fs.Join(d2.AsStr(), "inner/deep").AsStr())
+        try fs.WriteAll(fs.Join(d2.AsStr(), "inner/deep/f.txt").AsStr(), "x")
+        try fs.WriteAll(fs.Join(d2.AsStr(), "a.txt").AsStr(), "x")
+        List<fs.WalkEntry> found = try fs.Walk(d2.AsStr())
+        foreach (e in found) {
+            print($"walk {e.depth} {e.isDir} {fs.Relative(d2.AsStr(), e.path.AsStr())}")
+        }
+        List<fs.WalkEntry> files = try fs.Walk(d1.AsStr())
+        print($"walk of the first: {files.Length()}")
+        try fs.RemoveAll(d1.AsStr())
+        try fs.RemoveAll(d2.AsStr())
+        print($"removed: {fs.Exists(d1.AsStr())} {fs.Exists(d2.AsStr())}")
+        try fs.Walk(src0(base).AsStr())
+    } catch (os.IoError e) {
+        Failed("Walk of a file", e)
+    }
+    try {
+        try fs.Remove(fs.Join(base, "src.txt").AsStr())
+        try fs.Remove(fs.Join(base, "dst.txt").AsStr())
+    } catch (os.IoError e) {
+        Failed("Remove", e)
+    }
+}
+
+function src0(string_view base) -> string {
+    return fs.Join(base, "src.txt")
+}
+
+function main() {
+    Paths()
+    string base = string("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        base.Append(".")
+    }
+    Files(base.AsStr())
+}

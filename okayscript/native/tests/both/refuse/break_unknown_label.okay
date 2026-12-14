@@ -1,0 +1,4 @@
+// `break name` with no loop of that name around it (OS2260, design note 137).
+for i in 0..2 {
+    break nowhere
+}

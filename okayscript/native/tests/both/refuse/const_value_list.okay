@@ -1,0 +1,3 @@
+// A constant is a number, a bool, a char or text (OS2002)
+const A = [1, 2]
+print(A[0])

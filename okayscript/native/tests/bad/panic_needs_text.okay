@@ -1,0 +1,8 @@
+module panic_needs_text
+
+// panic takes text (a literal, a string_view, a string or `$".."`, design note 211): a number is refused.
+
+function main() {
+    long m = 3
+    panic(m)
+}

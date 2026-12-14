@@ -1,0 +1,9 @@
+module b
+
+@c_layout
+struct Bag {
+    List<int> items
+}
+
+function main() {
+}

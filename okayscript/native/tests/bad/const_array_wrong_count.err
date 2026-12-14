@@ -1,0 +1,1 @@
+bad/const_array_wrong_count.okay:3:18: error OS2002: expected int[2] (2 values), found 3 values

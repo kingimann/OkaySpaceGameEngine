@@ -1,6 +1,7 @@
 #include "test_framework.hpp"
 #include "ProjectLayout.hpp"
 #include "EditorLayoutMath.hpp"
+#include <algorithm>
 #include <map>
 #include <set>
 #include <string>
@@ -171,10 +172,52 @@ static void layout_saved_with_editor_layout() {
     CHECK(q2.camHud && q2.projectColumns == 1 && q2.layoutPreset == 3);
 }
 
+// The details strip under the files: a short dock (the default bottom dock is about 220 px, so the list and strip share ~140 px)
+// keeps a file list; a tall one gives the strip all it wants. Before: a fixed 168 px strip left a 140 px panel no list at all.
+static void layout_details_strip_height() {
+    const float want = 168.0f, minStrip = 36.0f;
+    const float shortH = DetailsStripHeight(140.0f, want, minStrip);
+    CHECK(140.0f - shortH >= 140.0f * 0.6f - 0.01f);   // the list keeps 60% of a very short panel
+    CHECK(shortH >= minStrip);                           // and the strip still shows its first line
+    CHECK_NEAR(DetailsStripHeight(600.0f, want, minStrip), want, 0.01);   // room: the strip's full height
+    CHECK(600.0f - DetailsStripHeight(600.0f, want, minStrip) >= kMinListH);
+    const float mid = DetailsStripHeight(250.0f, want, minStrip);   // in between: the list keeps kMinListH, the strip the rest
+    CHECK_NEAR(mid, 250.0f - kMinListH, 0.01);
+    CHECK_NEAR(DetailsStripHeight(600.0f, 36.0f, 36.0f), 36.0f, 0.01);   // nothing selected: one line
+    CHECK(DetailsStripHeight(0.0f, want, minStrip) == 0.0f);
+    CHECK(DetailsStripHeight(-5.0f, want, minStrip) == 0.0f);
+    CHECK(DetailsStripHeight(40.0f, want, minStrip) <= 40.0f);
+    for (float a = 1.0f; a < 1000.0f; a += 7.0f) {   // never negative, never more than the space, the list never below 60% or kMinListH
+        const float h = DetailsStripHeight(a, want, minStrip);
+        CHECK(h >= 0.0f && h <= a);
+        CHECK(a - h >= std::min(kMinListH, a * 0.6f) - 0.01f);
+    }
+}
+
+// The toolbar wraps to its own row when the breadcrumb leaves no room (a narrow dock ran it past the right edge).
+static void layout_toolbar_row() {
+    CHECK(ToolbarFitsOnRow(200.0f, 900.0f, 480.0f, 12.0f));
+    CHECK(!ToolbarFitsOnRow(500.0f, 900.0f, 480.0f, 12.0f));
+    CHECK(!ToolbarFitsOnRow(100.0f, 340.0f, 480.0f, 12.0f));   // the Scripting layout's narrow left column
+    CHECK(ToolbarFitsOnRow(408.0f, 900.0f, 480.0f, 12.0f));     // exactly fits
+}
+
+// A deep folder's breadcrumb keeps the folder you are in and drops the oldest parts behind "...".
+static void layout_breadcrumb_fit() {
+    const std::vector<float> w = {60, 80, 70, 90};   // A / B / C / D
+    CHECK(BreadcrumbFirstShown(w, 400, 20) == 0);     // all fit
+    CHECK(BreadcrumbFirstShown(w, 290, 20) == 1);     // all is 300; 20 + 80 + 70 + 90 = 260 fits, A is dropped
+    CHECK(BreadcrumbFirstShown(w, 200, 20) == 2);     // 20 + 70 + 90
+    CHECK(BreadcrumbFirstShown(w, 120, 20) == 3);     // only D
+    CHECK(BreadcrumbFirstShown(w, 10, 20) == 3);      // D even when nothing fits
+    CHECK(BreadcrumbFirstShown({500}, 100, 20) == 0); // a single part is always shown
+    CHECK(BreadcrumbFirstShown({}, 100, 20) == 0);
+}
+
 int main() {
     layout_columns_value(); layout_divider_clamp(); layout_split_widths(); layout_divider_drag();
     layout_indent_and_arrow(); layout_flatten_closed(); layout_flatten_open_in_place(); layout_flatten_guards();
     layout_keys_up_down(); layout_keys_right_left(); layout_keys_enter(); layout_rows_find_and_parent();
-    layout_saved_with_editor_layout();
+    layout_saved_with_editor_layout(); layout_details_strip_height(); layout_toolbar_row(); layout_breadcrumb_fit();
     TEST_MAIN_RESULT();
 }

@@ -1,0 +1,292 @@
+module engine.platform.http_c
+import okay.mem
+import engine.platform.http as http
+import engine.okayinput.text_bytes as tb
+
+// The C interface of http.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. Text in is a
+// pointer and a count, text out a buffer and its room (the whole length returned). Fields of an answer are separated
+// by 0x1f, list items end with 0x1e. A URL comes out as "ok scheme host port target why hostport v6"; header lists go
+// in as "name 0x1f value 0x1e" each. A response is read from chunks given as their bytes one after the other and a
+// list of lengths (a negative length -1-k is a read that fails with Err k). The cookie jar is a handle. The texts are
+// written as platform_http_compare.cpp writes the C++ results.
+//   okay_platform_http_parse_url(text, out), remove_dots(path, out), resolve(base, loc, out), header_line(text, out),
+//   build(method, scheme, host, port, target, headers, body, flags, out) (flags: 1 absolute form, 2 gzip, 4 keep-alive,
+//   8 br), read(bytes, lens, method, limits[6], sinkMode, abortAt, out) (limits: head bytes, headers, body bytes, gzip,
+//   encoded bytes, responses read one after another), jar_new() -> uint64_t, jar_free(h), jar_store(h, url,
+//   setCookie, now) -> bool, jar_header(h, url, now, out), jar_items(h, out), content_range(text, out),
+//   range_start(headers, out), range_request(headers, out), sensitive(name) -> bool, err_name(code, out)
+// Our own code.
+
+function UrlText(bool ok, http.Url u, string_view why) -> string {
+    string s = string(if (ok) "1" else "0")
+    s.PushByte(31)
+    s.Append(u.scheme)
+    s.PushByte(31)
+    s.Append(u.host)
+    s.PushByte(31)
+    s.AppendI64(u.port as long)
+    s.PushByte(31)
+    s.Append(u.target)
+    s.PushByte(31)
+    s.Append(why)
+    s.PushByte(31)
+    s.Append(http.HostPort(u))
+    s.PushByte(31)
+    s.Append(if (http.IsV6(u)) "1" else "0")
+    return s
+}
+
+function ParseUrl(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    http.Url u = http.Url()
+    string why = string()
+    bool ok = http.ParseUrl(tb.FromC(text), ref u, ref why)
+    return tb.ToC(UrlText(ok, u, why), out)
+}
+function RemoveDots(unsigned char[] path, unsigned char[] out) -> unsigned long { return tb.ToC(http.RemoveDotSegments(tb.FromC(path)), out) }
+function Resolve(unsigned char[] base, unsigned char[] loc, unsigned char[] out) -> unsigned long {
+    http.Url b = http.Url()
+    string why = string()
+    http.ParseUrl(tb.FromC(base), ref b, ref why)
+    http.Url u = http.Url()
+    string why2 = string()
+    bool ok = http.ResolveLocation(b, tb.FromC(loc), ref u, ref why2)
+    return tb.ToC(UrlText(ok, u, why2), out)
+}
+function HeaderLine(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    http.Header h = http.Header()
+    bool ok = http.ParseHeaderLine(tb.FromC(text), ref h)
+    string s = string(if (ok) "1" else "0")
+    s.PushByte(31)
+    s.Append(h.name)
+    s.PushByte(31)
+    s.Append(h.value)
+    return tb.ToC(s, out)
+}
+
+// "name 0x1f value 0x1e" ... as headers.
+function Headers(unsigned char[] blob) -> List<http.Header> {
+    List<http.Header> hs = List<http.Header>()
+    string cur = string()
+    string name = string()
+    for (unsigned long i = 0; i < blob.length; i++) {
+        unsigned char c = blob[i]
+        if (c == 31) {
+            name = cur
+            cur = string()
+        } else if (c == 30) {
+            hs.Push(http.Header { name = name, value = cur })
+            name = string()
+            cur = string()
+        } else {
+            cur.PushByte(c)
+        }
+    }
+    return hs
+}
+
+function Build(unsigned char[] method, unsigned char[] scheme, unsigned char[] host, int port, unsigned char[] target,
+               unsigned char[] headers, unsigned char[] body, unsigned int flags, unsigned char[] out) -> unsigned long {
+    http.Url u = http.Url { scheme = tb.FromC(scheme), host = tb.FromC(host), port = port, target = tb.FromC(target) }
+    string wire = string()
+    int e = -1
+    string m = string()
+    bool ok = http.BuildRequest(tb.FromC(method), u, Headers(headers), tb.FromC(body), (flags & 1) != 0, ref wire, ref e, ref m,
+                                (flags & 2) != 0, (flags & 4) != 0, (flags & 8) != 0)
+    string s = string(if (ok) "1" else "0")
+    s.PushByte(31)
+    s.AppendI64(e as long)
+    s.PushByte(31)
+    s.Append(m)
+    s.PushByte(31)
+    s.Append(wire)
+    return tb.ToC(s, out)
+}
+
+function ResponseText(ref string s, http.Response r) {
+    s.AppendI64(r.status as long)
+    s.PushByte(31)
+    s.AppendI64(r.minor as long)
+    s.PushByte(31)
+    s.Append(r.reason)
+    s.PushByte(31)
+    for (unsigned long i = 0; i < r.headers.Length(); i++) {
+        ref var h = r.headers.Get(i)
+        s.Append(h.name)
+        s.PushByte(31)
+        s.Append(h.value)
+        s.PushByte(30)
+    }
+}
+
+// limits: maxHeaderBytes, maxHeaders, maxBodyBytes, allowGzip, maxEncodedBytes, responses. sinkMode 0: no sink.
+function Read(unsigned char[] bytes, long[] lens, unsigned char[] method, unsigned long[] limits, int sinkMode, long abortAt,
+              unsigned char[] out) -> unsigned long {
+    List<http.Chunk> chunks = List<http.Chunk>()
+    unsigned long at = 0
+    for (unsigned long i = 0; i < lens.length; i++) {
+        http.Chunk c = http.Chunk()
+        if (lens[i] < 0) {
+            c.error = (-1 - lens[i]) as int
+        } else {
+            c.error = -1
+            unsigned long n = lens[i] as unsigned long
+            if (n != 0) { unsafe { c.bytes.AppendBytes(bytes.Data() + at, n) } }
+            at += n
+        }
+        chunks.Push(c)
+    }
+    http.Limits lim = http.DefaultLimits()
+    lim.maxHeaderBytes = limits[0]
+    lim.maxHeaders = limits[1]
+    lim.maxBodyBytes = limits[2]
+    lim.allowGzip = limits[3] != 0
+    lim.maxEncodedBytes = limits[4]
+    string meth = tb.FromC(method)
+    http.Reader rd = http.NewReader(chunks)
+    string s = string()
+    for (unsigned long k = 0; k < limits[5]; k++) {
+        http.Response head = http.NewResponse()
+        int e = http.ERR_NONE
+        string m = string()
+        bool ok = http.ReadHead(ref rd, lim, ref head, ref e, ref m)
+        s.Append(if (ok) "H1" else "H0")
+        s.PushByte(31)
+        s.AppendI64(e as long)
+        s.PushByte(31)
+        s.Append(m)
+        s.PushByte(31)
+        ResponseText(ref s, head)
+        if (!ok) { break }
+        http.Sink sink = http.Sink { has = sinkMode != 0, abortAt = abortAt, calls = 0, data = string() }
+        unsigned long total = 0
+        int e2 = http.ERR_NONE
+        string m2 = string()
+        bool bodyOk = http.ReadBody(ref rd, head, meth, lim, ref sink, ref total, ref e2, ref m2)
+        s.Append(if (bodyOk) "|B1" else "|B0")
+        s.PushByte(31)
+        s.AppendI64(e2 as long)
+        s.PushByte(31)
+        s.Append(m2)
+        s.PushByte(31)
+        s.AppendU64(total)
+        s.PushByte(31)
+        s.AppendI64(sink.calls)
+        s.PushByte(31)
+        s.Append(sink.data)
+        s.PushByte(31)
+        s.Append(if (bodyOk && http.ConnectionReusable(head, meth, lim, rd)) "reuse" else "-")
+        s.PushByte(31)
+        s.AppendU64(rd.received)
+        s.PushByte(10)
+        if (!bodyOk) { break }
+    }
+    return tb.ToC(s, out)
+}
+
+struct JarHandle {
+    internal http.CookieJar jar
+}
+function JarNew() -> unsigned long {
+    unsafe {
+        ptr<JarHandle> p = mem.Alloc(SizeOf<JarHandle>()) as ptr<JarHandle>
+        *p = JarHandle()
+        return p as unsigned long
+    }
+}
+function JarFree(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<JarHandle> p = h as ptr<JarHandle>
+        JarHandle t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<JarHandle>())
+    }
+}
+unsafe function J(unsigned long h) -> ptr<JarHandle> { return h as ptr<JarHandle> }
+function UrlOf(unsigned char[] text) -> http.Url {
+    http.Url u = http.Url()
+    string why = string()
+    http.ParseUrl(tb.FromC(text), ref u, ref why)
+    return u
+}
+function JarStore(unsigned long h, unsigned char[] url, unsigned char[] setCookie, long now) -> bool {
+    unsafe { return http.Store(ref (*J(h)).jar, UrlOf(url), tb.FromC(setCookie), now) }
+}
+function JarHeader(unsigned long h, unsigned char[] url, long now, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(http.HeaderFor((*J(h)).jar, UrlOf(url), now), out) }
+}
+function JarItems(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        ref var items = (*J(h)).jar.items
+        for (unsigned long i = 0; i < items.Length(); i++) {
+            ref var c = items.Get(i)
+            s.Append(c.name)
+            s.PushByte(31)
+            s.Append(c.value)
+            s.PushByte(31)
+            s.Append(c.host)
+            s.PushByte(31)
+            s.Append(c.path)
+            s.PushByte(31)
+            s.Append(if (c.secure) "1" else "0")
+            s.PushByte(31)
+            s.Append(if (c.hasExpiry) "1" else "0")
+            s.PushByte(30)
+        }
+    }
+    return tb.ToC(s, out)
+}
+
+function ContentRange(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    unsigned long a = 0
+    unsigned long b = 0
+    unsigned long t = 0
+    bool ok = http.ParseContentRange(tb.FromC(text), ref a, ref b, ref t)
+    string s = string(if (ok) "1 " else "0 ")
+    s.AppendU64(a)
+    s.PushByte(32)
+    s.AppendU64(b)
+    s.PushByte(32)
+    s.AppendU64(t)
+    return tb.ToC(s, out)
+}
+function RangeStart(unsigned char[] headers, unsigned char[] out) -> unsigned long {
+    unsigned long start = 0
+    bool any = false
+    bool ok = http.RequestedRangeStart(Headers(headers), ref start, ref any)
+    string s = string(if (ok) "1 " else "0 ")
+    s.Append(if (any) "1 " else "0 ")
+    s.AppendU64(start)
+    return tb.ToC(s, out)
+}
+function RangeRequest(unsigned char[] headers, unsigned char[] out) -> unsigned long {
+    http.RangeSpec r = http.ParseRangeRequest(Headers(headers))
+    string s = string()
+    s.AppendI64(r.kind as long)
+    s.PushByte(32)
+    s.AppendU64(r.first)
+    s.PushByte(32)
+    s.AppendU64(r.last)
+    return tb.ToC(s, out)
+}
+function Sensitive(unsigned char[] name) -> bool { return http.SensitiveHeader(tb.FromC(name)) }
+function ErrName(int code, unsigned char[] out) -> unsigned long { return tb.ToC(http.ErrName(code), out) }
+
+export "C" "okay_platform_http_" {
+    parse_url = ParseUrl
+    remove_dots = RemoveDots
+    resolve = Resolve
+    header_line = HeaderLine
+    build = Build
+    read = Read
+    jar_new = JarNew
+    jar_free = JarFree
+    jar_store = JarStore
+    jar_header = JarHeader
+    jar_items = JarItems
+    content_range = ContentRange
+    range_start = RangeStart
+    range_request = RangeRequest
+    sensitive = Sensitive
+    err_name = ErrName
+}

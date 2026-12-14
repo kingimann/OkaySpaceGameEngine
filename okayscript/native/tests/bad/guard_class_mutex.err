@@ -1,0 +1,1 @@
+bad/guard_class_mutex.okay:14:13: error OS2088: `Lock()` on a Mutex inside an object of class Box, which is not `shareable`: another reference to the object could replace the Mutex while its Guard holds the lock; write `shareable class` (its fields are then fixed), or keep the Mutex in a struct or a variable

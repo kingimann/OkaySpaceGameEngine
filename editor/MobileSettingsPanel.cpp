@@ -71,7 +71,7 @@ bool DrawMobileProjectSettings(okay::mobile::Settings& s) {
         if (ImGui::Checkbox(mo::PermissionName(p), &on)) { s.SetRequest(p, on); ch = true; }
         if (on && mo::IosUsageKey(p)[0]) {
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(260);
+            ImGui::SetNextItemWidth(oked::UiPx(260));
             ImGui::PushID(i);
             ch |= Text("Why (shown when asking)", s.ios.usage[i], 512);
             ImGui::PopID();

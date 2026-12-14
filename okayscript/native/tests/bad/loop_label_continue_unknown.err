@@ -1,0 +1,1 @@
+bad/loop_label_continue_unknown.okay:5:18: error OS2260: no loop around this `continue` is named `rows` (a loop is named with `rows: for ..` before it)

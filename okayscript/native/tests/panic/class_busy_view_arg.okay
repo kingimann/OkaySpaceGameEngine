@@ -1,0 +1,23 @@
+module class_busy_view_arg
+
+// UH-1 (design note 30.6): a string_view argument made from a string inside an object. The call reaches the same
+// object another way and replaces the string while the view still looks into its bytes: the program stops instead of
+// printing freed memory (before the fix it printed whatever the next string put there).
+class Doc {
+    public string text
+    public constructor() { text = string("secret-password-1234") }
+}
+
+function Show(string_view v, Doc d) {
+    d.text = string("x")
+    string other = string("ATTACKER-CONTROLLED!")
+    print(v)
+    print(other)
+}
+
+function main() {
+    var d = Doc()
+    print(d.text)
+    Show(d.text.AsStr(), d)
+    print("not reached")
+}

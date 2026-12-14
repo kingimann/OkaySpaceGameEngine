@@ -1,0 +1,9 @@
+// A method's local may not hide a field (OS2004, design note 144).
+struct P {
+    public long x = 0
+    public function Get() -> long {
+        long x = 3
+        return x
+    }
+}
+print(P().Get())

@@ -1,0 +1,6 @@
+bad/multi_cascade_open_paren.okay:9:5: error OS1002: expected ')', found 'return'
+        return ok
+        ^
+bad/multi_cascade_open_paren.okay:13:15: error OS1002: expected the end of the statement, found '2'
+        var s = 1 2
+                  ^

@@ -6,6 +6,7 @@
 // BuildDeleteRequest, SendDelete, MapDeleteResponse). Requests go through the service's transport: the HTTP seam, a function
 // the caller gives (okay_account_set_http: tests answer as a fake server), or in the browser the page's own fetch
 // (okay/Platform/WebFetch.hpp), where the saved sign-in is also kept in the page's storage. Our own code.
+#include <cstdint>
 #include "AccountState.hpp"   // struct okay_account (Social.cpp reads it too)
 
 #include "AccountSetup.hpp"       // shared/: which account server, the launcher's rule
@@ -209,14 +210,14 @@ int okay_account_friend(okay_account* a, int index, okay_friend_info* out) {
 int okay_account_friend_accept(okay_account* a, int64_t row) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        if (!okay::Friends(*a->svc).Accept((long)row)) return a->Say(OKAY_ERR, "The request could not be accepted.");
+        if (!okay::Friends(*a->svc).Accept((std::int64_t)row)) return a->Say(OKAY_ERR, "The request could not be accepted.");
         return a->Say(OKAY_OK, "Friend request accepted.");
     });
 }
 int okay_account_friend_decline(okay_account* a, int64_t row) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        if (!okay::Friends(*a->svc).Remove((long)row)) return a->Say(OKAY_ERR, "The request could not be declined.");
+        if (!okay::Friends(*a->svc).Remove((std::int64_t)row)) return a->Say(OKAY_ERR, "The request could not be declined.");
         return a->Say(OKAY_OK, "Declined.");
     });
 }
@@ -243,7 +244,7 @@ int okay_account_invites_refresh(okay_account* a) {
         if (inv.SupportState() == okay::Invites::Support::Missing) { a->invites.clear(); return a->Say(OKAY_ERR, okay::Invites::SetupNote()); }
         if (watch.Failed()) return watch.Error();   // the invites read before stay
         a->invites.clear();
-        const long now = (long)std::time(nullptr);
+        const std::int64_t now = (std::int64_t)std::time(nullptr);
         for (okay::GameInvite& g : list) {
             for (const FriendRow& f : a->friends)   // the sender's name, from the friend list (only friends can invite)
                 if (!f.id.empty() && f.id == g.senderId) g.senderName = f.name;
@@ -265,7 +266,7 @@ int okay_account_invite(okay_account* a, int index, okay_invite_info* out) {
 int okay_account_invite_respond(okay_account* a, int64_t id, int accept) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        const std::string answer = okay::Invites(*a->svc).Respond((long)id, accept != 0);
+        const std::string answer = okay::Invites(*a->svc).Respond((std::int64_t)id, accept != 0);
         if (answer.empty()) return a->Say(OKAY_ERR, "The server did not answer. Try again.");
         a->message = okay::InviteAnswerText(answer);
         return okay::InviteAnswerOk(answer) ? (int)OKAY_OK : Fail(OKAY_ERR_REFUSED, a->message);
@@ -275,7 +276,7 @@ int okay_account_invite_respond(okay_account* a, int64_t id, int accept) {
 int okay_account_notifications_refresh(okay_account* a) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        const long wall = (long)std::time(nullptr);
+        const std::int64_t wall = (std::int64_t)std::time(nullptr);
         const std::uint32_t ticks = (std::uint32_t)okay::platform::TicksMs();
         a->feed = okay::feed::Feed();
         a->feed.Load(a->FeedFile().u8string(), ticks, wall);

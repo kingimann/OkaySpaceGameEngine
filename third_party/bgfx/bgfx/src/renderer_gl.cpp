@@ -6478,7 +6478,7 @@ namespace bgfx { namespace gl
 				{
 					if (NULL == m_constantBuffer)
 					{
-						m_constantBuffer = UniformBuffer::create(1024);
+						m_constantBuffer = UniformBuffer::create(8192); // okay: was 1024 (README.okay.md)
 					}
 
 					UniformType::Enum type = convertGlType(gltype);

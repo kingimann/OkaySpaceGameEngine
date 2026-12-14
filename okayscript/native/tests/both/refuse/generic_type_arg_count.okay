@@ -1,0 +1,6 @@
+// One type parameter, two type arguments (OS2056)
+function Max<T>(T a, T b) -> T {
+    if (a > b) return a
+    return b
+}
+print(Max<int, int>(1, 2))

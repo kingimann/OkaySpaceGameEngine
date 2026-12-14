@@ -1,0 +1,62 @@
+import okay.fs
+import okay.os
+
+// okay.fs and okay.os on both sides (design note 182): the path helpers (text only), then files and folders in a
+// temporary folder, and the IoError of each failure
+print($"{fs.Join("a", "b.txt")} {fs.Join("a/", "b")} {fs.Join("", "b")}")
+print($"[{fs.FileName("a/b/c.txt")}] [{fs.FileName("a/b/")}] [{fs.Parent("a/b/c.txt")}] [{fs.Parent("c.txt")}] [{fs.Parent("/c")}]")
+print($"[{fs.Extension("a/c.txt")}] [{fs.Extension("a/.profile")}] [{fs.Extension("a/b")}]")
+print($"{fs.Normalize("a/./b/../c//d")} {fs.Normalize("/../x")} {fs.Normalize("../a/..")} {fs.Normalize("")}")
+print($"{fs.Relative("a/b", "a/c")} {fs.Relative("a/b", "a/b/c/d")} {fs.Relative("/x", "y")} {fs.Relative(".", "a/b")}")
+print($"{fs.IsAbsolute("/a")} {fs.IsAbsolute("a/b")}")
+try {
+    string dir = try fs.MakeTempDir("okay_both_fs")
+    string file = fs.Join(dir, "save.txt")
+    try fs.WriteAll(file, "level 1\n")
+    try fs.Append(file, "level 2\n")
+    string got = try fs.ReadAll(file)
+    print(got)
+    fs.Info info = try fs.Stat(file)
+    print($"{info.size} {info.isDir} {fs.Exists(file)} {fs.IsDir(dir)} {fs.IsDir(file)}")
+    try fs.MakeDirs(fs.Join(dir, "a/b/c"))
+    try fs.Copy(file, fs.Join(dir, "a/copy.txt"))
+    try fs.Rename(fs.Join(dir, "a/copy.txt"), fs.Join(dir, "a/moved.txt"))
+    var names = try fs.ListDir(fs.Join(dir, "a"))
+    print(names.Join(","))
+    var walk = try fs.Walk(dir)
+    foreach (entry in walk) {
+        print($"{fs.Relative(dir, entry.path)} {entry.isDir} {entry.depth}")
+    }
+    string missing = fs.Join(dir, "nothing")
+    string_view why = "none"
+    try {
+        string text = try fs.ReadAll(missing)
+        print(text)
+    } catch (os.IoError e) {
+        why = os.ErrorText(e)
+    }
+    print(why)
+    try {
+        try fs.MakeDir(fs.Join(dir, "a"))
+    } catch (os.IoError e) {
+        print(e)
+    }
+    try {
+        try fs.Remove(fs.Join(dir, "a"))
+    } catch (os.IoError e) {
+        print(e)
+    }
+    try {
+        var listed = try fs.ListDir(file)
+        print(listed.Count())
+    } catch (os.IoError e) {
+        print(e)
+    }
+    try fs.RemoveAll(dir)
+    print(fs.Exists(dir))
+} catch (os.IoError e) {
+    print($"unexpected: {os.ErrorText(e)}")
+}
+string value = string("")
+print($"{os.Env("OKAY_NO_SUCH_VARIABLE_HERE", ref value)} [{value}]")
+print(os.Args().Count() >= 1)

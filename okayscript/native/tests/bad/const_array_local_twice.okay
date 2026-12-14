@@ -1,0 +1,8 @@
+module bad_const_array
+
+// design note 155: one name, one constant array in a block
+function main() {
+    const int[] L = [1, 2]
+    const int[] L = [3]
+    print(L[0])
+}

@@ -1,0 +1,8 @@
+module bad
+
+const int LIMIT = 60
+
+const assert(LIMIT % 8 == 0, "LIMIT must be a multiple of 8")
+
+function main() {
+}

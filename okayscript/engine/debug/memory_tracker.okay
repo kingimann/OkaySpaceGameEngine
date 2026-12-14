@@ -1,0 +1,573 @@
+module engine.debug.memory_tracker
+import engine.debug.debug_util as du
+
+// Memory tracking by named category in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and
+// automation"; design note 106 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/src/Debug/MemoryTracker.cpp (okay::MemoryTracker, MemorySnapshot, MemoryDiff): the categories (ten built in,
+// at most 64), Add / Remove (clamped at zero, underflows counted) / Resize / Set with their peaks and totals, EndFrame's
+// history rings and frame deltas, the leak-suspect heuristic, snapshots and the diff between two, with their text and
+// JSON. The C++ counts with relaxed atomics so loader threads can report; here the tracker is one value (one thread).
+// MemoryHooks (operator new / delete) stays C++.
+// tests/okayscript_compare/interop/debug_memory_compare.cpp checks both give the same answers. Written from our own C++
+// and the C standard's description of printf ("%-16s", "%12s", "%lld", "%+lld", and snprintf's cut at the buffer's
+// size); our own code.
+
+public const int MAX_CATEGORIES = 64
+
+public struct Slot : Copying {
+    public string name
+    public long bytes
+    public long count
+    public long peakBytes
+    public long peakCount
+    public long added
+    public long removed
+    public List<long> hist        // bytes at each EndFrame (a ring)
+    public List<long> histCount
+    public unsigned long histHead
+    public long lastDelta
+}
+
+public struct Tracker : Copying {
+    public List<Slot> slots
+    public long total
+    public long totalPeak
+    public long underflows
+    public unsigned long frame
+    public List<long> totalHist
+    public unsigned long totalHead
+    public long totalLastDelta
+    public unsigned long histCap
+}
+
+function NewSlot(string_view name) -> Slot {
+    Slot s = Slot()
+    s.name = string(name)
+    return s
+}
+
+public function NewTracker(int historyFrames) -> Tracker {
+    Tracker t = Tracker()
+    t.histCap = if (historyFrames < 2) 2 else historyFrames as unsigned long
+    t.slots.Push(NewSlot("Textures"))
+    t.slots.Push(NewSlot("Meshes"))
+    t.slots.Push(NewSlot("Audio"))
+    t.slots.Push(NewSlot("Scripts"))
+    t.slots.Push(NewSlot("Scene Objects"))
+    t.slots.Push(NewSlot("Animation"))
+    t.slots.Push(NewSlot("Physics"))
+    t.slots.Push(NewSlot("UI"))
+    t.slots.Push(NewSlot("Shaders"))
+    t.slots.Push(NewSlot("Other"))
+    return t
+}
+
+function Valid(Tracker t, int id) -> bool { return id >= 0 && (id as unsigned long) < t.slots.Length() }
+
+public function FindCategory(Tracker t, string_view name) -> int {
+    for (unsigned long i = 0; i < t.slots.Length(); i++) {
+        if (t.slots[i].name.AsStr() == name) { return i as int }
+    }
+    return -1
+}
+
+// The id of a category, made on first use; -1 when all 64 are used.
+public function Category(ref Tracker t, string_view name) -> int {
+    int id = FindCategory(t, name)
+    if (id >= 0) { return id }
+    if (t.slots.Length() >= (MAX_CATEGORIES as unsigned long)) { return -1 }
+    t.slots.Push(NewSlot(name))
+    return (t.slots.Length() as int) - 1
+}
+
+public function CategoryName(Tracker t, int id) -> string {
+    if (!Valid(t, id)) { return string() }
+    return t.slots[id as unsigned long].name.Copy()
+}
+
+function RaisePeak(ref long peak, long v) {
+    if (v > peak) { peak = v }
+}
+function ApplyTotal(ref Tracker t, long delta) {
+    if (delta == 0) { return }
+    t.total = t.total + delta
+    if (delta > 0) { RaisePeak(ref t.totalPeak, t.total) }
+}
+
+public function Add(ref Tracker t, int category, long bytes, long count) {
+    if (!Valid(t, category)) { return }
+    if (bytes < 0) {
+        Remove(ref t, category, -bytes, count)
+        return
+    }
+    ref var s = t.slots.At(category as unsigned long)
+    s.bytes = s.bytes + bytes
+    s.count = s.count + count
+    s.added = s.added + bytes
+    RaisePeak(ref s.peakBytes, s.bytes)
+    RaisePeak(ref s.peakCount, s.count)
+    ApplyTotal(ref t, bytes)
+}
+
+// Removing more than is live clamps to zero and counts an underflow.
+public function Remove(ref Tracker t, int category, long bytes0, long count) {
+    if (!Valid(t, category)) { return }
+    long bytes = if (bytes0 < 0) 0 as long else bytes0
+    ref var s = t.slots.At(category as unsigned long)
+    bool under = false
+    long next = s.bytes - bytes
+    if (next < 0) {
+        next = 0
+        under = true
+    }
+    long applied = s.bytes - next
+    s.bytes = next
+    long nc = s.count - count
+    if (nc < 0) {
+        nc = 0
+        under = true
+    }
+    s.count = nc
+    if (under) { t.underflows++ }
+    s.removed = s.removed + applied
+    ApplyTotal(ref t, -applied)
+}
+
+// An allocation changed size: bytes change, the count does not.
+public function Resize(ref Tracker t, int category, long oldBytes, long newBytes) {
+    if (!Valid(t, category)) { return }
+    if (newBytes >= oldBytes) {
+        ref var s = t.slots.At(category as unsigned long)
+        long d = newBytes - oldBytes
+        s.bytes = s.bytes + d
+        s.added = s.added + d
+        RaisePeak(ref s.peakBytes, s.bytes)
+        ApplyTotal(ref t, d)
+    } else {
+        Remove(ref t, category, oldBytes - newBytes, 0)
+    }
+}
+
+// Replace the live figures.
+public function Set(ref Tracker t, int category, long bytes0, long count0) {
+    if (!Valid(t, category)) { return }
+    long bytes = if (bytes0 < 0) 0 as long else bytes0
+    long count = if (count0 < 0) 0 as long else count0
+    ref var s = t.slots.At(category as unsigned long)
+    long prev = s.bytes
+    s.bytes = bytes
+    s.count = count
+    if (bytes > prev) { s.added = s.added + (bytes - prev) } else { s.removed = s.removed + (prev - bytes) }
+    RaisePeak(ref s.peakBytes, bytes)
+    RaisePeak(ref s.peakCount, count)
+    ApplyTotal(ref t, bytes - prev)
+}
+
+public function Bytes(Tracker t, int c) -> long { return if (Valid(t, c)) t.slots[c as unsigned long].bytes else 0 as long }
+public function Count(Tracker t, int c) -> long { return if (Valid(t, c)) t.slots[c as unsigned long].count else 0 as long }
+public function PeakBytes(Tracker t, int c) -> long { return if (Valid(t, c)) t.slots[c as unsigned long].peakBytes else 0 as long }
+
+public function ResetPeaks(ref Tracker t) {
+    for (unsigned long i = 0; i < t.slots.Length(); i++) {
+        ref var s = t.slots.At(i)
+        s.peakBytes = s.bytes
+        s.peakCount = s.count
+    }
+    t.totalPeak = t.total
+}
+
+// Zero everything, history included (the categories stay).
+public function Reset(ref Tracker t) {
+    for (unsigned long i = 0; i < t.slots.Length(); i++) {
+        ref var s = t.slots.At(i)
+        s.bytes = 0
+        s.count = 0
+        s.peakBytes = 0
+        s.peakCount = 0
+        s.added = 0
+        s.removed = 0
+        s.hist = List<long>()
+        s.histCount = List<long>()
+        s.histHead = 0
+        s.lastDelta = 0
+    }
+    t.total = 0
+    t.totalPeak = 0
+    t.underflows = 0
+    t.frame = 0
+    t.totalHist = List<long>()
+    t.totalHead = 0
+    t.totalLastDelta = 0
+}
+
+// ---- frames and history
+
+function RingPush(ref List<long> ring, ref unsigned long head, unsigned long cap, long v) {
+    if (ring.Length() < cap) {
+        ring.Push(v)
+    } else {
+        ring.At(head) = v
+        head = (head + 1) % ring.Length()
+    }
+}
+function Newest(List<long> ring, unsigned long head) -> long { return ring[(head + ring.Length() - 1) % ring.Length()] }
+
+// The last `maxFrames` of a ring (0: all), oldest first.
+function Ordered(List<long> ring, unsigned long head, unsigned long maxFrames) -> List<long> {
+    List<long> out = List<long>()
+    unsigned long n = ring.Length()
+    unsigned long take = if (maxFrames == 0 || maxFrames > n) n else maxFrames
+    for (unsigned long i = n - take; i < n; i++) { out.Push(ring[(head + i) % n]) }
+    return out
+}
+
+// Close a frame: each category's live bytes into its history, and the change since the previous frame.
+public function EndFrame(ref Tracker t) {
+    long total = 0
+    for (unsigned long i = 0; i < t.slots.Length(); i++) {
+        ref var s = t.slots.At(i)
+        long b = s.bytes
+        long c = s.count
+        long prev = if (s.hist.Length() == 0) b else Newest(s.hist, s.histHead)
+        s.lastDelta = b - prev
+        unsigned long head2 = s.histHead
+        RingPush(ref s.hist, ref s.histHead, t.histCap, b)
+        RingPush(ref s.histCount, ref head2, t.histCap, c)
+        total = total + b
+    }
+    long prevTotal = if (t.totalHist.Length() == 0) total else Newest(t.totalHist, t.totalHead)
+    t.totalLastDelta = total - prevTotal
+    RingPush(ref t.totalHist, ref t.totalHead, t.histCap, total)
+    t.frame++
+}
+
+public function FrameDelta(Tracker t, int c) -> long { return if (Valid(t, c)) t.slots[c as unsigned long].lastDelta else 0 as long }
+
+public function History(Tracker t, int c, unsigned long maxFrames) -> List<long> {
+    if (!Valid(t, c)) { return List<long>() }
+    return Ordered(t.slots[c as unsigned long].hist, t.slots[c as unsigned long].histHead, maxFrames)
+}
+public function TotalHistory(Tracker t, unsigned long maxFrames) -> List<long> { return Ordered(t.totalHist, t.totalHead, maxFrames) }
+
+// ---- leak suspects
+
+public struct LeakOptions {
+    public int windowFrames
+    public long minGrowthBytes
+    public long toleranceBytes
+    public double minRisingFraction
+}
+public function DefaultLeakOptions() -> LeakOptions {
+    LeakOptions o = LeakOptions()
+    o.windowFrames = 120
+    o.minGrowthBytes = 1048576
+    o.minRisingFraction = 0.25
+    return o
+}
+
+public struct LeakSuspect : Copying {
+    public int category
+    public string name
+    public long startBytes
+    public long endBytes
+    public long growthBytes
+    public long startCount
+    public long endCount
+    public int windowFrames
+    public int risingFrames
+    public double bytesPerFrame
+}
+
+// Categories whose bytes never dropped (beyond the tolerance) over the last windowFrames frames, rose in at least
+// minRisingFraction of the steps and grew by minGrowthBytes; the most growth first (equal growth: the lower id first;
+// the C++'s std::sort leaves equal ones in no set order).
+public function LeakSuspects(Tracker t, LeakOptions opt) -> List<LeakSuspect> {
+    List<LeakSuspect> out = List<LeakSuspect>()
+    unsigned long window = if (opt.windowFrames < 2) 2 else opt.windowFrames as unsigned long
+    for (unsigned long i = 0; i < t.slots.Length(); i++) {
+        ref var s = t.slots.Get(i)
+        if (s.hist.Length() < window) { continue }
+        List<long> bytes = Ordered(s.hist, s.histHead, window)
+        List<long> counts = Ordered(s.histCount, s.histHead, window)
+        bool ok = true
+        int rising = 0
+        for (unsigned long k = 1; k < bytes.Length(); k++) {
+            long d = bytes[k] - bytes[k - 1]
+            if (d < -opt.toleranceBytes) {
+                ok = false
+                break
+            }
+            if (d > 0) { rising++ }
+        }
+        if (!ok) { continue }
+        long growth = bytes[bytes.Length() - 1] - bytes[0]
+        if (growth < opt.minGrowthBytes || growth <= 0) { continue }
+        if ((rising as double) < opt.minRisingFraction * ((window - 1) as double)) { continue }
+        LeakSuspect sp = LeakSuspect()
+        sp.category = i as int
+        sp.name = s.name.Copy()
+        sp.startBytes = bytes[0]
+        sp.endBytes = bytes[bytes.Length() - 1]
+        sp.growthBytes = growth
+        sp.startCount = counts[0]
+        sp.endCount = counts[counts.Length() - 1]
+        sp.windowFrames = window as int
+        sp.risingFrames = rising
+        sp.bytesPerFrame = (growth as double) / ((window - 1) as double)
+        out.Push(sp)
+    }
+    out.SortBy((LeakSuspect a, LeakSuspect b) => a.growthBytes > b.growthBytes || (a.growthBytes == b.growthBytes && a.category < b.category))
+    return out
+}
+
+// ---- snapshots
+
+public struct CategoryInfo : Copying {
+    public string name
+    public long bytes
+    public long count
+    public long peakBytes
+    public long peakCount
+    public long totalAdded
+    public long totalRemoved
+    public long frameDelta
+}
+
+public struct Snapshot : Copying {
+    public string label
+    public unsigned long frame
+    public long totalBytes
+    public long peakTotalBytes
+    public List<CategoryInfo> categories
+}
+
+public function TakeSnapshot(Tracker t, string_view label) -> Snapshot {
+    Snapshot snap = Snapshot()
+    snap.label = string(label)
+    snap.frame = t.frame
+    for (unsigned long i = 0; i < t.slots.Length(); i++) {
+        ref var s = t.slots.Get(i)
+        CategoryInfo c = CategoryInfo()
+        c.name = s.name.Copy()
+        c.bytes = s.bytes
+        c.count = s.count
+        c.peakBytes = s.peakBytes
+        c.peakCount = s.peakCount
+        c.totalAdded = s.added
+        c.totalRemoved = s.removed
+        c.frameDelta = s.lastDelta
+        snap.totalBytes = snap.totalBytes + c.bytes
+        snap.categories.Push(c)
+    }
+    snap.peakTotalBytes = t.totalPeak
+    return snap
+}
+
+// The index of the first category with this name, or -1.
+public function FindInSnapshot(Snapshot s, string_view name) -> long {
+    for (unsigned long i = 0; i < s.categories.Length(); i++) {
+        if (s.categories[i].name.AsStr() == name) { return i as long }
+    }
+    return -1
+}
+
+// One line written into a char[size] by snprintf: cut to size - 1 bytes.
+function Cut(ref string out, string_view line, unsigned long size) {
+    out.Append(if (line.length < size) line else line.ByteRange(0, size - 1))
+}
+
+public function SnapshotText(Snapshot s) -> string {
+    string out = string("Memory snapshot")
+    if (s.label.Length() > 0) {
+        out.Append(" \"")
+        out.Append(s.label)
+        out.Append("\"")
+    }
+    out.Append(" (frame ")
+    out.AppendU64(s.frame)
+    out.Append("): ")
+    out.Append(du.FormatBytes(s.totalBytes))
+    out.Append(" live, peak ")
+    out.Append(du.FormatBytes(s.peakTotalBytes))
+    out.PushByte(10)
+    for (unsigned long i = 0; i < s.categories.Length(); i++) {
+        ref var c = s.categories.Get(i)
+        if (c.bytes == 0 && c.peakBytes == 0 && c.count == 0) { continue }
+        string line = string("  ")
+        du.AppendLeft(ref line, c.name, 16)
+        line.PushByte(32)
+        du.AppendRight(ref line, du.FormatBytes(c.bytes), 12)
+        line.Append("  x")
+        line.AppendI64(c.count)
+        line.Append("  (peak ")
+        line.Append(du.FormatBytes(c.peakBytes))
+        line.Append(")\n")
+        Cut(ref out, line, 160)
+    }
+    return out
+}
+
+function Field(ref string out, string_view key, long v) {
+    out.Append(",\"")
+    out.Append(key)
+    out.Append("\":")
+    out.AppendI64(v)
+}
+
+public function SnapshotJson(Snapshot s) -> string {
+    string out = string("{\"label\":")
+    du.AppendJsonString(ref out, s.label)
+    out.Append(",\"frame\":")
+    out.AppendU64(s.frame)
+    Field(ref out, "totalBytes", s.totalBytes)
+    Field(ref out, "peakTotalBytes", s.peakTotalBytes)
+    out.Append(",\"categories\":[")
+    for (unsigned long i = 0; i < s.categories.Length(); i++) {
+        ref var c = s.categories.Get(i)
+        if (i > 0) { out.PushByte(44) }
+        out.Append("{\"name\":")
+        du.AppendJsonString(ref out, c.name)
+        Field(ref out, "bytes", c.bytes)
+        Field(ref out, "count", c.count)
+        Field(ref out, "peakBytes", c.peakBytes)
+        Field(ref out, "totalAdded", c.totalAdded)
+        Field(ref out, "totalRemoved", c.totalRemoved)
+        Field(ref out, "frameDelta", c.frameDelta)
+        out.PushByte(125)
+    }
+    out.Append("]}")
+    return out
+}
+
+// ---- the diff of two snapshots
+
+public struct DiffEntry : Copying {
+    public string name
+    public long bytesBefore
+    public long bytesAfter
+    public long deltaBytes
+    public long countBefore
+    public long countAfter
+    public long deltaCount
+}
+
+public struct Diff : Copying {
+    public string labelBefore
+    public string labelAfter
+    public unsigned long framesBetween
+    public long totalDeltaBytes
+    public List<DiffEntry> entries
+}
+
+function Magnitude(long v) -> long { return if (v < 0) -v else v }
+
+// What changed between two snapshots, the largest change first (equal ones in their order); entries with no change are
+// left out unless includeUnchanged.
+public function DiffOf(Snapshot before, Snapshot after, bool includeUnchanged) -> Diff {
+    Diff d = Diff()
+    d.labelBefore = before.label.Copy()
+    d.labelAfter = after.label.Copy()
+    d.framesBetween = if (after.frame >= before.frame) after.frame - before.frame else 0
+    d.totalDeltaBytes = after.totalBytes - before.totalBytes
+    List<DiffEntry> all = List<DiffEntry>()
+    for (unsigned long i = 0; i < after.categories.Length(); i++) {
+        ref var a = after.categories.Get(i)
+        DiffEntry e = DiffEntry()
+        e.name = a.name.Copy()
+        long b = FindInSnapshot(before, a.name)
+        e.bytesBefore = if (b >= 0) before.categories[b as unsigned long].bytes else 0 as long
+        e.countBefore = if (b >= 0) before.categories[b as unsigned long].count else 0 as long
+        e.bytesAfter = a.bytes
+        e.countAfter = a.count
+        e.deltaBytes = e.bytesAfter - e.bytesBefore
+        e.deltaCount = e.countAfter - e.countBefore
+        if (includeUnchanged || e.deltaBytes != 0 || e.deltaCount != 0) { all.Push(e) }
+    }
+    for (unsigned long i = 0; i < before.categories.Length(); i++) {   // categories that vanished from `after`
+        ref var b = before.categories.Get(i)
+        if (FindInSnapshot(after, b.name) >= 0) { continue }
+        DiffEntry e = DiffEntry()
+        e.name = b.name.Copy()
+        e.bytesBefore = b.bytes
+        e.countBefore = b.count
+        e.deltaBytes = -b.bytes
+        e.deltaCount = -b.count
+        if (includeUnchanged || e.deltaBytes != 0 || e.deltaCount != 0) { all.Push(e) }
+    }
+    List<unsigned long> order = List<unsigned long>()
+    for (unsigned long i = 0; i < all.Length(); i++) { order.Push(i) }
+    order.SortBy((unsigned long x, unsigned long y) => EntryBefore(all, x, y))
+    for (unsigned long i = 0; i < order.Length(); i++) { d.entries.Push(all[order[i]].Copy()) }
+    return d
+}
+function EntryBefore(List<DiffEntry> all, unsigned long x, unsigned long y) -> bool {
+    long ax = Magnitude(all[x].deltaBytes)
+    long ay = Magnitude(all[y].deltaBytes)
+    if (ax != ay) { return ax > ay }
+    return x < y   // stable
+}
+
+function Signed(long v) -> string {
+    string s = string(if (v >= 0) "+" else "")
+    s.Append(du.FormatBytes(v))
+    return s
+}
+
+public function DiffText(Diff d) -> string {
+    string out = string("Memory diff")
+    if (d.labelBefore.Length() > 0 || d.labelAfter.Length() > 0) {
+        out.Append(" \"")
+        out.Append(d.labelBefore)
+        out.Append("\" -> \"")
+        out.Append(d.labelAfter)
+        out.Append("\"")
+    }
+    out.Append(" over ")
+    out.AppendU64(d.framesBetween)
+    out.Append(" frame(s): total ")
+    out.Append(Signed(d.totalDeltaBytes))
+    out.PushByte(10)
+    for (unsigned long i = 0; i < d.entries.Length(); i++) {
+        ref var e = d.entries.Get(i)
+        string line = string("  ")
+        du.AppendLeft(ref line, e.name, 16)
+        line.PushByte(32)
+        du.AppendRight(ref line, Signed(e.deltaBytes), 12)
+        line.Append("  (")
+        line.Append(du.FormatBytes(e.bytesBefore))
+        line.Append(" -> ")
+        line.Append(du.FormatBytes(e.bytesAfter))
+        line.Append(")  count ")
+        if (e.deltaCount >= 0) { line.PushByte(43) }
+        line.AppendI64(e.deltaCount)
+        line.PushByte(10)
+        Cut(ref out, line, 200)
+    }
+    return out
+}
+
+public function DiffJson(Diff d) -> string {
+    string out = string("{\"labelBefore\":")
+    du.AppendJsonString(ref out, d.labelBefore)
+    out.Append(",\"labelAfter\":")
+    du.AppendJsonString(ref out, d.labelAfter)
+    out.Append(",\"framesBetween\":")
+    out.AppendU64(d.framesBetween)
+    Field(ref out, "totalDeltaBytes", d.totalDeltaBytes)
+    out.Append(",\"entries\":[")
+    for (unsigned long i = 0; i < d.entries.Length(); i++) {
+        ref var e = d.entries.Get(i)
+        if (i > 0) { out.PushByte(44) }
+        out.Append("{\"name\":")
+        du.AppendJsonString(ref out, e.name)
+        Field(ref out, "bytesBefore", e.bytesBefore)
+        Field(ref out, "bytesAfter", e.bytesAfter)
+        Field(ref out, "deltaBytes", e.deltaBytes)
+        Field(ref out, "countBefore", e.countBefore)
+        Field(ref out, "countAfter", e.countAfter)
+        Field(ref out, "deltaCount", e.deltaCount)
+        out.PushByte(125)
+    }
+    out.Append("]}")
+    return out
+}

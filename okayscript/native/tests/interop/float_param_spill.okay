@@ -1,0 +1,14 @@
+module float_param_spill
+import float_param_spill_ring as ring
+
+// The C side of float_param_spill_ring.okay (the Game UI's focus ring step, reduced): one call by number on a
+// 12-byte struct, then whether the ring shows. This wrapper keeps `s` in rbx across the call, so a callee that does
+// not give rbx back crashes here.
+function Step(ref ring.State s, int op, float t) -> bool {
+    ring.Step(ref s, op, t)
+    return ring.Visible(s)
+}
+
+export "C" "okay_fps_" {
+    step = Step
+}

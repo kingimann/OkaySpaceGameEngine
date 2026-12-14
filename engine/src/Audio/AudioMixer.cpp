@@ -1,4 +1,5 @@
 #include "okay/Audio/AudioMixer.hpp"
+#include "okay/Audio/MixerMath.hpp"
 #include "okay/Audio/SpatialFx.hpp"
 #include "okay/Components/AudioSource.hpp"
 #include "okay/Components/Volume.hpp"
@@ -18,14 +19,10 @@
 namespace okay {
 
 bool AudioMixer::GroupFromName(const char* name, AudioGroup& out) {
-    std::string n = name ? name : "";
-    for (char& c : n) c = (char)std::tolower((unsigned char)c);
-    for (int i = 0; i < (int)AudioGroup::Count; ++i) {
-        std::string g = GroupName((AudioGroup)i);
-        for (char& c : g) c = (char)std::tolower((unsigned char)c);
-        if (n == g) { out = (AudioGroup)i; return true; }
-    }
-    return false;
+    const int i = mixmath::GroupFromName(name);
+    if (i < 0 || i >= (int)AudioGroup::Count) return false;
+    out = (AudioGroup)i;
+    return true;
 }
 
 namespace {
@@ -57,71 +54,18 @@ void AudioMixer::SaveSettings() {
 }
 
 float AudioMixer::Attenuation(const AudioSource& src, float dist) {
-    const float lo = src.minDistance, hi = src.maxDistance;
-    if (dist <= lo) return 1.0f;
-    if (dist >= hi) return 0.0f;
-    switch (src.rolloff) {
-    case AudioRolloff::Inverse: {
-        // Physical 1/d falloff, with a fade over the last 10% so it reaches 0 at max.
-        const float inv = lo > 1e-4f ? lo / dist : 0.0f;
-        const float edge = 0.9f * hi + 0.1f * lo;
-        const float tail = dist > edge ? (hi - dist) / (hi - edge) : 1.0f;
-        return Mathf::Clamp(inv * tail, 0.0f, 1.0f);
-    }
-    case AudioRolloff::Logarithmic: {
-        if (lo <= 1e-4f) return Mathf::Clamp(1.0f - dist / hi, 0.0f, 1.0f);
-        return Mathf::Clamp(1.0f - std::log(dist / lo) / std::log(hi / lo), 0.0f, 1.0f);
-    }
-    case AudioRolloff::Linear:
-    default: {
-        const float span = hi - lo;
-        return span > 1e-4f ? Mathf::Clamp(1.0f - (dist - lo) / span, 0.0f, 1.0f) : 0.0f;
-    }
-    }
+    return mixmath::Attenuation(src.minDistance, src.maxDistance, (int)src.rolloff, dist);
 }
 
-void AudioMixer::PanGains(float pan, float& left, float& right) {
-    pan = Mathf::Clamp(pan, -1.0f, 1.0f);
-    left  = pan > 0.0f ? 1.0f - pan : 1.0f;
-    right = pan < 0.0f ? 1.0f + pan : 1.0f;
-}
+void AudioMixer::PanGains(float pan, float& left, float& right) { mixmath::PanGains(pan, left, right); }
 
 namespace {
 
-// The two channels of a clip at a fractional frame position, linearly interpolated
-// (a mono clip gives the same value on both).
-inline void FrameAt(const AudioClip& c, double pos, std::size_t frames, float& l, float& r) {
-    const std::size_t i = static_cast<std::size_t>(pos);
-    const std::size_t ia = i < frames ? i : frames - 1;
-    const std::size_t ib = i + 1 < frames ? i + 1 : ia;
-    const float t = i + 1 >= frames ? 0.0f : static_cast<float>(pos - static_cast<double>(i));
-    const float* s = c.samples.data();
-    if (c.channels >= 2) {
-        l = s[2 * ia] + (s[2 * ib] - s[2 * ia]) * t;
-        r = s[2 * ia + 1] + (s[2 * ib + 1] - s[2 * ia + 1]) * t;
-    } else {
-        l = r = s[ia] + (s[ib] - s[ia]) * t;
-    }
-}
-
 // Adds one in-memory voice into the L/R buffers with `gain`. Returns false when
-// the voice ran out (and does not loop).
+// the voice ran out (and does not loop). The arithmetic is mixmath::MixVoice.
 bool MixVoice(const AudioClip& clip, double& pos, bool loop, float step, float gain,
               float* L, float* R, int frames) {
-    const std::size_t n = clip.FrameCount();
-    const double len = static_cast<double>(n);
-    for (int i = 0; i < frames; ++i) {
-        if (pos >= len) {
-            if (!loop) return false;
-            pos = std::fmod(pos, len);
-        }
-        float l, r;
-        FrameAt(clip, pos, n, l, r);
-        L[i] += l * gain;
-        R[i] += r * gain;
-        pos += step;
-    }
-    return true;
+    return mixmath::MixVoice(clip.samples.data(), clip.FrameCount(), clip.channels, pos, loop, step, gain, L, R, frames);
 }
 
 // Adds a streaming voice. `pos` counts frames on the stream's own timeline
@@ -233,13 +177,7 @@ ZoneReverb ListenerReverb(Scene& scene) {
     return zone;
 }
 
-Vec3 MotionVelocity(const Vec3& now, const Vec3& then, float dt) {
-    if (!(dt > 1.0e-6f)) return Vec3::Zero;
-    const Vec3 vel = (now - then) * (1.0f / dt);
-    const float limit = 0.9f * kSpeedOfSound;
-    if (vel.SqrMagnitude() > limit * limit) return Vec3::Zero;   // a teleport, not motion
-    return vel;
-}
+Vec3 MotionVelocity(const Vec3& now, const Vec3& then, float dt) { return mixmath::MotionVelocity(now, then, dt); }
 
 } // namespace
 
@@ -263,12 +201,7 @@ int AudioMixer::RenderStereo(Scene& scene, float* out, int frames) {
             if (src->group == AudioGroup::Voice && Sounding(*src, src->m_playing, !src->m_paused && !src->m_shots.empty())) { voiceActive = true; break; }
     const float duckFrom = duckGain;
     const float duckTarget = (duckMusicUnderVoice && voiceActive) ? Mathf::Clamp(duckLevel, 0.0f, 1.0f) : 1.0f;
-    const float duckTime = duckTarget < duckGain ? duckAttack : duckRelease;
-    if (duckTime <= 0.0f) duckGain = duckTarget;
-    else {
-        const float stepD = dt / duckTime;
-        duckGain = duckGain < duckTarget ? std::min(duckTarget, duckGain + stepD) : std::max(duckTarget, duckGain - stepD);
-    }
+    duckGain = mixmath::DuckStep(duckGain, duckTarget, duckAttack, duckRelease, dt);
 
     if (scene.Uid() != Motion().scene) {
         Motion().scene = scene.Uid();
@@ -316,9 +249,7 @@ int AudioMixer::RenderStereo(Scene& scene, float* out, int frames) {
             }
             if (src->occlude && dist > 0.05f) {
                 const bool blocked = RayOccludes(scene, listener, pos, src->gameObject);
-                const float target = blocked ? 1.0f : 0.0f;
-                const float follow = 1.0f - std::exp(-motionDt / 0.05f);
-                src->m_occlusion += (target - src->m_occlusion) * follow;
+                src->m_occlusion = mixmath::OcclusionFollow(src->m_occlusion, blocked, motionDt);
                 const float amt = Mathf::Clamp01(src->m_occlusion);
                 const OcclusionTone full = OcclusionAttenuation(true, src->occlusionVolume, src->occlusionLowPass);
                 vol *= 1.0f + (full.volume - 1.0f) * amt;
@@ -385,13 +316,10 @@ int AudioMixer::RenderStereo(Scene& scene, float* out, int frames) {
             cutoff = std::min(cutoff, occCut);
         }
         if (cutoff < AudioSource::kLowPassOff) {
-            const float fc = std::max(10.0f, cutoff);
-            const float a = 1.0f - std::exp(-2.0f * Mathf::PI * fc / (float)outRate);
+            const float a = mixmath::LowPassCoefficient(cutoff, outRate);
             float y = src->m_lowPassState, yr = src->m_lowPassStateR;
-            for (int i = 0; i < frames; ++i) {
-                y += a * (bufL[i] - y); bufL[i] = y;
-                yr += a * (bufR[i] - yr); bufR[i] = yr;
-            }
+            mixmath::OnePole(a, y, bufL.data(), frames);
+            mixmath::OnePole(a, yr, bufR.data(), frames);
             src->m_lowPassState = y;
             src->m_lowPassStateR = yr;
         }
@@ -400,11 +328,7 @@ int AudioMixer::RenderStereo(Scene& scene, float* out, int frames) {
         const bool ducked = src->group == AudioGroup::Music && (duckFrom < 1.0f || duckGain < 1.0f);
         const float fadeStep = src->m_fadeRate / (float)outRate;
         for (int i = 0; i < frames; ++i) {
-            if (src->m_fade != src->m_fadeTarget) {
-                src->m_fade = src->m_fade < src->m_fadeTarget
-                    ? std::min(src->m_fadeTarget, src->m_fade + fadeStep)
-                    : std::max(src->m_fadeTarget, src->m_fade - fadeStep);
-            }
+            src->m_fade = mixmath::FadeTowards(src->m_fade, src->m_fadeTarget, fadeStep);
             float g = vol * src->m_fade;
             if (ducked) g *= duckFrom + (duckGain - duckFrom) * ((float)i / (float)frames);
             if (feedReverb && src->spatial) send[static_cast<std::size_t>(i)] += bufL[i] * g;
@@ -434,12 +358,7 @@ int AudioMixer::RenderStereo(Scene& scene, float* out, int frames) {
     }
 
     const float gain = (muted || focusMuted) ? 0.0f : masterVolume * Mathf::Clamp(deviceVolume, 0.0f, 1.0f);
-    peak[0] = peak[1] = 0.0f;
-    for (int i = 0; i < 2 * frames; ++i) {
-        const float v = out[i] * gain;
-        peak[i & 1] = std::max(peak[i & 1], std::fabs(v));
-        out[i] = Mathf::Clamp(v, -1.0f, 1.0f);
-    }
+    mixmath::MasterOut(out, 2 * frames, gain, peak);
     return mixed;
 }
 

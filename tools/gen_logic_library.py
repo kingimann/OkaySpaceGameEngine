@@ -963,28 +963,24 @@ inline std::unique_ptr<VsNode> MakeLibraryNode(const std::string& type) {{
     (ROOT/"engine/include/okay/VisualScript/NodesLibrary.hpp").write_text(header)
 
     rows=[]
-    reg=[]
     names=[]
     help_lines=[]
     places=[]
     for n in NODES:
-        ins="".join(letter for _,letter in n["ins"])
-        outs="".join(letter for _,letter in n["outs"])
-        rows.append(f'        {{"{n["type"]}", {"true" if n["exec"] else "false"}, "{ins}", "{outs}"}},')
+        # One block-table row (engine/src/VisualScript/VsTypes.cpp): exits, then per pin "letter:label;".
         ein = "true" if n["exec"] else "false"
-        eouts = ", ".join(f'"{p}"' for p in (n["exec_outs"] or ([""] if n["exec"] else [])))
-        dins = ", ".join(f'"{name}"' for name,_ in n["ins"])
-        douts = ", ".join(f'"{name}"' for name,_ in n["outs"])
-        reg.append(f'        {{"{n["type"]}", "{n["title"]}", {n["reg"]}, {ein}, {{{eouts}}}, {{{dins}}}, {{{douts}}}, 0, nullptr}},')
+        eouts = "".join(f"{p};" for p in (n["exec_outs"] or ([""] if n["exec"] else [])))
+        dins = "".join(f"{letter}:{name};" for name,letter in n["ins"])
+        douts = "".join(f"{letter}:{name};" for name,letter in n["outs"])
+        rows.append(f'        {{"{n["type"]}", "{n["title"]}", {n["reg"]}, {ein}, "{eouts}", "{dins}", "{douts}", 0, nullptr}},')
         kind = "Action" if n["exec"] else ("Question" if n["title"].startswith(("Is ","Has ")) else ("Reading" if n["title"].startswith("Get ") else "Calculation"))
-        names.append(f'    {{"{n["type"]}", VsNameKind::{kind}, "{n["title"]}", "{n["title"]}", "", nullptr, 0, nullptr, 0}},')
+        names.append(f'    {{"{n["type"]}", VsNameKind::{kind}, "{n["title"]}", "{n["title"]}", ""}},')
         help_lines.append(f'        {{"{n["type"]}", "{n["help"].replace(chr(34), "")}"}},')
         sub = f', "{n["sub"]}"' if n["sub"] else ""
         places.append(f'    if (std::strcmp(type, "{n["type"]}") == 0) return VsAt("{n["topic"]}"{sub});')
 
     (ROOT/"engine/include/okay/VisualScript/library_rows.inc").write_text("\n".join(rows)+"\n")
     (ROOT/"editor/generated").mkdir(exist_ok=True)
-    (ROOT/"editor/generated/library_reg.inc").write_text("\n".join(reg)+"\n")
     (ROOT/"editor/generated/library_names.inc").write_text("\n".join(names)+"\n")
     (ROOT/"editor/generated/library_help.inc").write_text("\n".join(help_lines)+"\n")
     (ROOT/"editor/generated/library_place.inc").write_text("\n".join(places)+"\n")

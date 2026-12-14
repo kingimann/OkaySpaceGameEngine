@@ -1,0 +1,20 @@
+module engine.core.command_line
+import okay.os.cmdline as cmdline
+
+// The engine's command-line parser (engine/include/okay/Core/CommandLine.hpp, engine/src/Core/CommandLine.cpp,
+// okay::CommandLine: the player, the editor and the tools read their arguments with it) in OkayScript (design note 87).
+// The code moved into the standard library, okay.os.cmdline (design note 172), so there is one copy; these are its old
+// names, kept for command_line_c.okay, examples/okayscript_core/config_demo.okay and the release's engine\core copy.
+// tests/okayscript_compare/interop/command_line_compare.cpp checks it against the C++. Our own code.
+
+public type CommandLine = cmdline.CommandLine
+
+public const int FLAG = cmdline.FLAG
+public const int VALUE = cmdline.VALUE
+public const int OPTIONAL_VALUE = cmdline.OPTIONAL_VALUE
+
+// strtoll(s, &end, 10) read the whole of `s` without going out of range.
+public function ParseIntStrict(string_view s, ref long v) -> bool { return cmdline.ParseIntStrict(s, ref v) }
+
+// strtod read the whole of `s`, refusing NaN and values out of range.
+public function ParseFloatStrict(string_view s, ref double v) -> bool { return cmdline.ParseFloatStrict(s, ref v) }

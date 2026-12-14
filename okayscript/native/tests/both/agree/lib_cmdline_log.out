@@ -1,0 +1,28 @@
+true
+true true 3 [] 1.5
+map.txt | --not-an-option
+false --level needs a whole number from 1 to 2
+false unknown option --colour
+false --level needs a value (N)
+Usage: game [options]
+Runs the game.
+
+Options:
+  -v, --verbose     say more
+  -l, --level N     start level (default 1)
+      --log [FILE]  write a log
+      --scale X
+
+prog|a|two words|c"d
+"my prog" "a b" "c\"d" e
+INFO line 07
+
+INFO line 04
+INFO line 05
+INFO line 06
+
+INFO line 01
+INFO line 02
+INFO line 03
+
+false

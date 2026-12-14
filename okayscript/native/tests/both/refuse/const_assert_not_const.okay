@@ -1,0 +1,6 @@
+// A variable is known only when the program runs (OS2262)
+function F() {
+    int n = 4
+    const assert(n == 4, "n is four")
+}
+F()

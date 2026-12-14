@@ -1,0 +1,8 @@
+// A list a waiting `defer` uses is moved before its block ends (design note 192): natively OS2185.
+function Take(own List<long> xs) -> unsigned long { return xs.Count() }
+function F() {
+    List<long> xs = [3]
+    defer print(xs.Count())
+    print(Take(xs))
+}
+F()

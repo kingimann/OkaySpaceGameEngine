@@ -1,0 +1,1 @@
+bad/for_head_struct_literal.okay:8:17: error OS1002: in the head of `for i in a..b`, the `{` after `P` starts the loop's body; a struct literal there goes in parentheses: `(P { ... })`

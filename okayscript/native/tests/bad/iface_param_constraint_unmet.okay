@@ -1,0 +1,19 @@
+module b
+
+interface Ranked<T: Ordered> {
+    function At(this, unsigned long i) -> T
+}
+
+struct Point {
+    public int x
+}
+
+struct Points : Ranked<Point> {
+    public Point[2] items
+    public function At(this, unsigned long i) -> Point {
+        return items[i]
+    }
+}
+
+function main() {
+}

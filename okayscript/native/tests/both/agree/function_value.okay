@@ -1,0 +1,6 @@
+// A named function as a value (`var f = Add`): natively, and in the VM since design note 196.
+function Add(long a, long b) -> long {
+    return a + b
+}
+var f = Add
+print(f(2, 3))

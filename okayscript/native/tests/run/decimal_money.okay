@@ -1,0 +1,349 @@
+module decimal_money
+import okay.decimal
+import okay.random
+
+// okay.decimal: exact sums (0.1 + 0.2 == 0.3), each rounding mode at ties and between them for positive and negative
+// values, division 1/3, -1/3 and 2/3 to 2 places in each mode, products with a result scale, percentages, overflow at
+// the long limits (reported, never wrapped), parse errors, comparison and hashing across scales, allocation with no
+// unit lost (100.00 in 3 parts, ratios), cents, and text -> Decimal -> text round trips for 1,000 random values
+// (okay.random.Rng, fixed seed).
+// Expected output worked by hand. The rounding table, value rounded to a whole number:
+//            HalfEven HalfUp Down Floor Ceiling Up
+//    2.5        2       3     2     2      3     3
+//    3.5        4       4     3     3      4     4
+//    2.4        2       2     2     2      3     3
+//    2.6        3       3     2     2      3     3
+//   -2.5       -2      -3    -2    -3     -2    -3
+//   -3.5       -4      -4    -3    -4     -3    -4
+//   -2.4       -2      -2    -2    -3     -2    -3
+//   -2.6       -3      -3    -2    -3     -2    -3
+//    2.0        2       2     2     2      2     2
+// 1/3 = 0.333..: 0.33 0.33 0.33 0.33 0.34 0.34; -1/3: -0.33 -0.33 -0.33 -0.34 -0.33 -0.34; 2/3 = 0.666..: 0.67 0.67
+// 0.66 0.66 0.67 0.67. Allocation by the largest remainder: 100.00 by 1:1:1 is 33.34 33.33 33.33 (the remainders tie:
+// the first part gets the cent); 10.00 by 1:2:3 has exact shares 1.666.., 3.333.., 5.00 (in cents 166 r 4, 333 r 2,
+// 500 r 0 of 6), so the one cent left goes to the first part: 1.67 3.33 5.00.
+
+function D(string_view s) -> decimal.Decimal {
+    try {
+        return try decimal.Parse(s)
+    } catch (decimal.DecimalError e) {
+        print($"unexpected: {decimal.Describe(e)}")
+        return decimal.FromLong(0)
+    }
+}
+
+function ModeName(decimal.Rounding m) -> string_view {
+    match (m) {
+        HalfEven => return "HalfEven"
+        HalfUp => return "HalfUp"
+        Down => return "Down"
+        Floor => return "Floor"
+        Ceiling => return "Ceiling"
+        Up => return "Up"
+    }
+}
+
+function Modes() -> List<decimal.Rounding> {
+    List<decimal.Rounding> m = List<decimal.Rounding>()
+    m.Push(decimal.Rounding.HalfEven)
+    m.Push(decimal.Rounding.HalfUp)
+    m.Push(decimal.Rounding.Down)
+    m.Push(decimal.Rounding.Floor)
+    m.Push(decimal.Rounding.Ceiling)
+    m.Push(decimal.Rounding.Up)
+    return m
+}
+
+function RoundRow(string_view text, int scale) {
+    decimal.Decimal v = D(text)
+    string line = string($"{text:7} ->")
+    foreach (m in Modes()) {
+        try {
+            line.Append($" {try v.Rescale(scale, m)}")
+        } catch (decimal.DecimalError e) {
+            line.Append($" {decimal.Describe(e)}")
+        }
+    }
+    print(line)
+}
+
+function DivRow(string_view a, string_view b, int scale) {
+    string line = string($"{a} / {b} ->")
+    foreach (m in Modes()) {
+        try {
+            line.Append($" {try D(a).Div(D(b), scale, m)}")
+        } catch (decimal.DecimalError e) {
+            line.Append($" {decimal.Describe(e)}")
+        }
+    }
+    print(line)
+}
+
+function Show(string_view label, decimal.Decimal v) {
+    print($"{label}: {v}")
+}
+
+function Fails(string_view label, decimal.DecimalError e) {
+    print($"{label}: {decimal.Describe(e)}")
+}
+
+function TryParse(string_view s) {
+    try {
+        decimal.Decimal v = try decimal.Parse(s)
+        print($"\"{s}\": {v} (units {v.Units()}, scale {v.Scale()})")
+    } catch (decimal.DecimalError e) {
+        print($"\"{s}\": {decimal.Describe(e)}")
+    }
+}
+
+function ShowParts(string_view label, List<decimal.Decimal> parts) {
+    string line = string($"{label}:")
+    decimal.Decimal sum = decimal.FromLong(0)
+    foreach (p in parts) {
+        line.Append($" {p}")
+        sum = sum.Add(p) catch decimal.FromLong(-1)
+    }
+    line.Append($" (sum {sum})")
+    print(line)
+}
+
+function main() {
+    print("-- exact sums")
+    decimal.Decimal sum = D("0.1").Add(D("0.2")) catch decimal.FromLong(0)
+    Show("0.1 + 0.2", sum)
+    print(sum == D("0.3"))
+    print(sum == D("0.30000"))
+    print(0.1 + 0.2 == 0.3)
+    Show("19.99 + 0.011", D("19.99").Add(D("0.011")) catch decimal.FromLong(0))
+    Show("5 - 7.25", D("5").Sub(D("7.25")) catch decimal.FromLong(0))
+    decimal.Decimal total = decimal.FromLong(0)
+    for (int i = 0; i < 1000; i++) {
+        total = total.Add(D("0.01")) catch decimal.FromLong(0)
+    }
+    Show("1000 x 0.01", total)
+
+    print("-- rounding to 0 places: HalfEven HalfUp Down Floor Ceiling Up")
+    RoundRow("2.5", 0)
+    RoundRow("3.5", 0)
+    RoundRow("2.4", 0)
+    RoundRow("2.6", 0)
+    RoundRow("-2.5", 0)
+    RoundRow("-3.5", 0)
+    RoundRow("-2.4", 0)
+    RoundRow("-2.6", 0)
+    RoundRow("2.0", 0)
+    RoundRow("-2.0", 0)
+    RoundRow("0.5", 0)
+    RoundRow("-0.5", 0)
+    print("-- rounding to 2 places")
+    RoundRow("1.2350", 2)
+    RoundRow("1.2250", 2)
+    RoundRow("-1.2250", 2)
+    RoundRow("1.22500001", 2)
+    RoundRow("1.22499999", 2)
+    RoundRow("0.004", 2)
+    RoundRow("-0.005", 2)
+    RoundRow("7", 2)
+
+    print("-- division to 2 places")
+    DivRow("1", "3", 2)
+    DivRow("-1", "3", 2)
+    DivRow("1", "-3", 2)
+    DivRow("2", "3", 2)
+    DivRow("100.00", "8", 2)
+    DivRow("0.125", "1", 2)
+    DivRow("1", "0", 2)
+    Show("1 / 7 to 18 places", D("1").Div(D("7"), 18) catch decimal.FromLong(0))
+    Show("10 / 0.25 to 0", D("10").Div(D("0.25"), 0) catch decimal.FromLong(0))
+
+    print("-- products and percentages")
+    Show("19.99 x 3 to 2", D("19.99").Mul(D("3"), 2) catch decimal.FromLong(0))
+    Show("1.15 x 1.15 to 2 (1.3225)", D("1.15").Mul(D("1.15"), 2) catch decimal.FromLong(0))
+    Show("1.15 x 1.15 to 2 Up", D("1.15").Mul(D("1.15"), 2, decimal.Rounding.Up) catch decimal.FromLong(0))
+    Show("-1.15 x 1.15 to 2 Floor", D("-1.15").Mul(D("1.15"), 2, decimal.Rounding.Floor) catch decimal.FromLong(0))
+    Show("2.5 x 4 to 5", D("2.5").Mul(D("4"), 5) catch decimal.FromLong(0))
+    Show("15% of 80.00", D("80.00").PercentOf(D("15"), 2) catch decimal.FromLong(0))
+    Show("7.5% of 19.99 (1.49925)", D("19.99").PercentOf(D("7.5"), 2) catch decimal.FromLong(0))
+    Show("7.5% of 19.99 Down", D("19.99").PercentOf(D("7.5"), 2, decimal.Rounding.Down) catch decimal.FromLong(0))
+    // the exact product has 36 digits after the point and passes a long: worked with okay.bigint, still exact
+    decimal.Decimal tiny = D("0.000000000000000001")
+    Show("10^-18 x 10^-18 to 18", tiny.Mul(tiny, 18) catch decimal.FromLong(0))
+    Show("10^-18 x 10^-18 to 18 Up", tiny.Mul(tiny, 18, decimal.Rounding.Up) catch decimal.FromLong(0))
+    decimal.Decimal big = D("9223372036.854775807")
+    Show("9223372036.854775807 x 0.5 to 9", big.Mul(D("0.5"), 9) catch decimal.FromLong(0))
+    Show("9223372036.854775807 / 2 to 9", big.Div(D("2"), 9) catch decimal.FromLong(0))
+
+    print("-- overflow")
+    decimal.Decimal maxv = decimal.FromLong(9223372036854775807)
+    decimal.Decimal minv = decimal.FromLong(-9223372036854775807 - 1)
+    try {
+        Show("max + 1", try maxv.Add(decimal.FromLong(1)))
+    } catch (decimal.DecimalError e) {
+        Fails("max + 1", e)
+    }
+    try {
+        Show("min - 1", try minv.Sub(decimal.FromLong(1)))
+    } catch (decimal.DecimalError e) {
+        Fails("min - 1", e)
+    }
+    try {
+        Show("max + 0", try maxv.Add(decimal.FromLong(0)))
+    } catch (decimal.DecimalError e) {
+        Fails("max + 0", e)
+    }
+    try {
+        Show("-min", try minv.Negate())
+    } catch (decimal.DecimalError e) {
+        Fails("-min", e)
+    }
+    try {
+        Show("max + 0.5 (needs scale 1)", try maxv.Add(D("0.5")))
+    } catch (decimal.DecimalError e) {
+        Fails("max + 0.5 (needs scale 1)", e)
+    }
+    try {
+        Show("max x 2", try maxv.Mul(decimal.FromLong(2), 0))
+    } catch (decimal.DecimalError e) {
+        Fails("max x 2", e)
+    }
+    try {
+        Show("min / -1", try minv.Div(decimal.FromLong(-1), 0))
+    } catch (decimal.DecimalError e) {
+        Fails("min / -1", e)
+    }
+    try {
+        Show("min / -1 to 0 via bigint", try minv.Div(D("-1.0"), 0))
+    } catch (decimal.DecimalError e) {
+        Fails("min / -1.0", e)
+    }
+    try {
+        Show("1 rescaled to 18", try D("1").Rescale(18))
+    } catch (decimal.DecimalError e) {
+        Fails("1 rescaled to 18", e)
+    }
+    try {
+        Show("10 rescaled to 18", try D("10").Rescale(18))
+    } catch (decimal.DecimalError e) {
+        Fails("10 rescaled to 18", e)
+    }
+    try {
+        Show("scale 19", try D("1").Rescale(19))
+    } catch (decimal.DecimalError e) {
+        Fails("scale 19", e)
+    }
+    try {
+        Show("FromUnits(5, -1)", try decimal.FromUnits(5, -1))
+    } catch (decimal.DecimalError e) {
+        Fails("FromUnits(5, -1)", e)
+    }
+    try {
+        Show("max / 0.5 to 0", try maxv.Div(D("0.5"), 0))
+    } catch (decimal.DecimalError e) {
+        Fails("max / 0.5 to 0", e)
+    }
+    Show("min / 2 to 0", minv.Div(decimal.FromLong(2), 0) catch decimal.FromLong(0))
+    print(maxv > minv)
+    print(maxv.Compare(D("922337203685477580.7")))
+    print(D("922337203685477580.7").Compare(maxv))
+    print(D("0.922337203685477580").Compare(D("0.92233720368547758")))
+    print(D("0.000000000000000001") > minv)
+    print(D("-922337203.6854775808") < D("-922337203685477580"))
+
+    print("-- parsing")
+    TryParse("-12.345")
+    TryParse("+0.50")
+    TryParse("007")
+    TryParse("-0.00")
+    TryParse("9223372036854775807")
+    TryParse("-9223372036854775808")
+    TryParse("922337203685477580.8")
+    TryParse("9223372036854775808")
+    TryParse("-9223372036854775809")
+    TryParse("0.123456789012345678")
+    TryParse("0.1234567890123456789")
+    TryParse("")
+    TryParse("-")
+    TryParse("1.2.3")
+    TryParse("abc")
+    TryParse("1.")
+    TryParse(".5")
+    TryParse("1e5")
+    TryParse(" 1")
+    TryParse("1,000.00")
+    TryParse("99999999999999999999x")
+
+    print("-- compare and hash across scales")
+    print(D("1.5") == D("1.50"))
+    print(D("1.5").Hash() == D("1.500").Hash())
+    print(D("-0.0").Hash() == D("0").Hash())
+    print(D("1.5") < D("1.51"))
+    print(D("-1.5") < D("-1.49"))
+    print(D("2").Compare(D("1.999999999999999999")))
+    print(D("0.00") == decimal.FromLong(0))
+    print(D("-0.00").Sign())
+    print(D("-3.10").Sign())
+
+    print("-- allocation")
+    ShowParts("100.00 in 3", D("100.00").Allocate(3) catch List<decimal.Decimal>())
+    ShowParts("-100.00 in 3", D("-100.00").Allocate(3) catch List<decimal.Decimal>())
+    ShowParts("0.05 in 7", D("0.05").Allocate(7) catch List<decimal.Decimal>())
+    ShowParts("10 in 1", D("10").Allocate(1) catch List<decimal.Decimal>())
+    long[3] r123 = [1, 2, 3]
+    ShowParts("10.00 by 1:2:3", D("10.00").AllocateByRatios(r123) catch List<decimal.Decimal>())
+    long[3] r111 = [1, 1, 1]
+    ShowParts("100.00 by 1:1:1", D("100.00").AllocateByRatios(r111) catch List<decimal.Decimal>())
+    long[4] r4 = [50, 0, 30, 20]
+    ShowParts("-0.07 by 50:0:30:20", D("-0.07").AllocateByRatios(r4) catch List<decimal.Decimal>())
+    long[3] r3 = [9223372036854775807, 9223372036854775807, 1]
+    ShowParts("big ratios", D("92233720368547758.07").AllocateByRatios(r3) catch List<decimal.Decimal>())
+    long[2] negRatio = [1, -1]
+    try {
+        ShowParts("bad", try D("1").AllocateByRatios(negRatio))
+    } catch (decimal.DecimalError e) {
+        Fails("ratio -1", e)
+    }
+    long[2] zeros = [0, 0]
+    try {
+        ShowParts("bad", try D("1").AllocateByRatios(zeros))
+    } catch (decimal.DecimalError e) {
+        Fails("ratios 0:0", e)
+    }
+    try {
+        ShowParts("bad", try D("1").Allocate(0))
+    } catch (decimal.DecimalError e) {
+        Fails("0 parts", e)
+    }
+
+    print("-- cents")
+    Show("FromCents(1999)", decimal.FromCents(1999))
+    Show("FromCents(-5)", decimal.FromCents(-5))
+    print(D("19.995").ToCents() catch -1)
+    print(D("19.985").ToCents() catch -1)
+    print(D("19.985").ToCents(decimal.Rounding.HalfUp) catch -1)
+    print(D("-0.015").ToCents() catch -1)
+    print(D("12").ToCents() catch -1)
+    print(D("92233720368547758.07").ToCents() catch -1)
+    try {
+        print(try D("922337203685477580.7").ToCents())
+    } catch (decimal.DecimalError e) {
+        Fails("922337203685477580.7 in cents", e)
+    }
+
+    print("-- round trips")
+    random.Rng rng = random.Rng(20261212)
+    long bad = 0
+    for (int i = 0; i < 1000; i++) {
+        long units = if (i % 3 == 0) rng.Between(-1000000, 1000000) else rng.NextUInt64() as long
+        int scale = rng.Between(0, 18) as int
+        decimal.Decimal v = decimal.FromUnits(units, scale) catch decimal.FromLong(0)
+        string t = v.ToText()
+        decimal.Decimal back = decimal.Parse(t.AsStr()) catch decimal.FromLong(0)
+        if (back.Units() != units || back.Scale() != scale || back.ToText() != t) {
+            bad++
+            if (bad <= 5) {
+                print($"round trip failed: {units} scale {scale} -> {t}")
+            }
+        }
+    }
+    print($"1000 round trips, {bad} failures")
+}

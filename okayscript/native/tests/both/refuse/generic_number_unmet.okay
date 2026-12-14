@@ -1,0 +1,4 @@
+// Text is no math.Number (OS2062, named at the constraint)
+import okay.math
+function Half<T: math.Number>(T x) -> T { return x / 2 }
+print(Half("x"))

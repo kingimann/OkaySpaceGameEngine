@@ -1,0 +1,87 @@
+module trig_float_scan
+import okay.math
+import okay.os
+import okay.text
+
+// Every float through okay.math's float Sin, Cos and Tan (docs/scripting/okayscript_systems_design.md section
+// 43.1). Not part of build.sh --test: it takes minutes. Run it in four parts at once:
+//   okayscript build --release tests/math/trig_float_scan.okay -o scan
+//   for p in 0 1 2 3; do ./scan $p 4 > part$p.txt & done; wait
+//   cat part*.txt | python3 tests/math/trig_float_ref.py --check /dev/stdin
+// For each positive finite float x (part p of n: the significands with x's bits mod n == p) and each function it takes
+// d, the double function of x widened (within about 2^-58 of the exact value). When d is farther than 2^-45 |d| from
+// every halfway point between two floats, the exact value is on the same side of each halfway point as d, so the
+// correctly rounded float is d rounded once; the float function must give exactly that. Every other case (d close to
+// a halfway point, or a float answer that is not d rounded) is printed as "<which> <x bits> <answer bits>" for
+// trig_float_ref.py, which works those out exactly at 150 digits. Also checked: sin(-x) = -sin(x), cos(-x) = cos(x),
+// tan(-x) = -tan(x), bit for bit (a difference is printed too). The last line, starting with '#', gives the counts.
+// Our own code.
+
+function Near(double d) -> bool {
+    float f = d as float
+    double fd = f as double
+    if (fd == d) {
+        return false
+    }
+    unsigned int fb = math.Bits(f)
+    float g = if ((d > fd) == (f > 0.0)) math.FromBits(fb + 1) else math.FromBits(fb - 1)
+    double mid = (fd + (g as double)) * 0.5
+    double dist = if (d > mid) d - mid else mid - d
+    double ad = if (d < 0.0) -d else d
+    return dist <= ad * 0.0000000000000284217094304040074348449707   // 2^-45
+}
+
+function Check(long which, unsigned int xb, float x, ref long printed) {
+    double d = 0.0
+    float got = 0.0
+    float neg = 0.0
+    float x2 = -x
+    if (which == 0) {
+        d = math.Sin(x as double)
+        got = math.Sin(x)
+        neg = -math.Sin(x2)
+    } else if (which == 1) {
+        d = math.Cos(x as double)
+        got = math.Cos(x)
+        neg = math.Cos(x2)
+    } else {
+        d = math.Tan(x as double)
+        got = math.Tan(x)
+        neg = -math.Tan(x2)
+    }
+    if (math.Bits(neg) != math.Bits(got)) {
+        print($"{which} {xb | 0x80000000} {math.Bits(if (which == 1) neg else -neg)}")
+        printed++
+    }
+    if (Near(d) || math.Bits(got) != math.Bits(d as float)) {
+        print($"{which} {xb} {math.Bits(got)}")
+        printed++
+    }
+}
+
+function main() -> int {
+    var args = os.Args()
+    unsigned int part = 0
+    unsigned int parts = 1
+    if (args.Length() >= 3) {
+        long a = 0
+        long b = 1
+        if (text.ParseI64(args[1], ref a) && text.ParseI64(args[2], ref b)) {
+            part = a as unsigned int
+            parts = b as unsigned int
+        }
+    }
+    long printed = 0
+    long checked = 0
+    unsigned int xb = part + 1
+    while (xb < 0x7F800000) {
+        float x = math.FromBits(xb)
+        Check(0, xb, x, ref printed)
+        Check(1, xb, x, ref printed)
+        Check(2, xb, x, ref printed)
+        checked++
+        xb += parts
+    }
+    print($"# part {part} of {parts}: {checked} floats, {printed} lines")
+    return 0
+}

@@ -1,0 +1,74 @@
+// OkayRenderer: light spreading under the surface, blurred across the screen (round 13; ScreenEffects::ApplySubsurface).
+// A material with Subsurface (skin, wax, marble, leaves) lets light in at one point and out at others nearby: its diffuse
+// light is spread over the surface by a Gaussian whose width is the material's Light Spread per colour (motion.okayshader
+// MODE 3: red spreads furthest in skin), measured in metres on the surface and turned into pixels by its distance. The
+// highlights stay sharp: lit.okayshader writes the diffuse share of each subsurface pixel's colour into its alpha
+// (u_frame.w), and only that share is spread. Two passes, as a 2D Gaussian is the product of two 1D ones:
+//   MODE 0: along x: the diffuse light (colour x alpha) of the taps, each colour weighted by its own Gaussian; rgb out.
+//   MODE 1: along y over MODE 0's picture, then the pixel's own highlights (colour x (1 - alpha)) added back; alpha 1.
+// A tap that is not on a subsurface surface, or lies further in depth than the spread allows (another object, a fold),
+// counts as the centre pixel itself, so light does not leak across edges and the sum keeps its energy.
+// Written from: the separable screen-space subsurface scattering idea (J. Jimenez, A. Zsolnai, A. Jarabo, C. Freude,
+// T. Auzinger, X.-C. Wu, J. von der Pahlen, M. Wimmer, D. Gutierrez, "Separable Subsurface Scattering", Computer Graphics
+// Forum 2015) and diffusion profiles as sums of Gaussians (E. d'Eon, D. Luebke, "Advanced Techniques for Realistic
+// Real-Time Skin Rendering", GPU Gems 3, 2007): one Gaussian a colour here, our own taps, depth test and code.
+shader "Okay/Subsurface";
+program;
+define MODE = 0;
+
+attribute vec2 a_position;
+varying vec2 v_uv;
+uniform vec4 u_uvFlip;     // x = 1 when texture row 0 is the top
+uniform vec4 u_sssInfo;    // x the focal length in pixels (a metre at 1 m is x pixels), y z one texel, w the widest spread in pixels
+texture src;               // MODE 0: the frame (alpha: the diffuse share on subsurface pixels); MODE 1: MODE 0's picture
+texture frame;             // MODE 1: the frame
+texture widths;            // motion.okayshader MODE 3: rgb each colour's spread (metres), a the distance
+
+vertex {
+    v_uv = a_position * 0.5 + 0.5;
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    vec2 fl = vec2(0.0, u_uvFlip.x);
+    vec2 one = vec2(1.0, 1.0 - 2.0 * u_uvFlip.x);
+    vec2 tuv = fl + v_uv * one;
+    vec4 wc = sampleLevel(widths, tuv, 0.0);
+    vec4 me = sampleLevel(src, tuv, 0.0);
+    float sMax = max(wc.r, max(wc.g, wc.b));
+    vec3 sPx = wc.rgb * u_sssInfo.x / max(wc.a, 0.01);   // each colour's spread in pixels here
+    float pxMax = min(max(sPx.r, max(sPx.g, sPx.b)), u_sssInfo.w);
+    if (sMax <= 0.0 || pxMax < 0.25) {
+        if (MODE < 0.5) {
+            color = vec4(me.rgb * me.a, 1.0);
+        } else {
+            vec4 f = sampleLevel(frame, tuv, 0.0);
+            color = sMax > 0.0 ? vec4(f.rgb * (1.0 - f.a) + me.rgb, 1.0) : f;
+        }
+    } else {
+        vec2 dir = MODE < 0.5 ? vec2(u_sssInfo.y, 0.0) : vec2(0.0, u_sssInfo.z);
+        vec3 centre = MODE < 0.5 ? me.rgb * me.a : me.rgb;
+        vec3 sig = max(min(sPx, vec3(u_sssInfo.w)), vec3(0.2));
+        vec3 sum = vec3(0.0);
+        vec3 wsum = vec3(0.0);
+        // 13 taps across +-3 of the widest colour's widths; the depth band: three spreads plus 0.2 % of the distance
+        float band = 3.0 * sMax + 0.002 * wc.a;
+        for i in 0..13 {
+            float t = (i - 6.0) / 6.0 * 3.0 * pxMax;
+            vec3 w = exp(-(t * t) / (2.0 * sig * sig));
+            vec2 q = tuv + dir * t * one;
+            vec4 tw = sampleLevel(widths, q, 0.0);
+            vec4 ts = sampleLevel(src, q, 0.0);
+            vec3 tv = MODE < 0.5 ? ts.rgb * ts.a : ts.rgb;
+            bool ok = max(tw.r, max(tw.g, tw.b)) > 0.0 && abs(tw.a - wc.a) < band;
+            sum = sum + (ok ? tv : centre) * w;
+            wsum = wsum + w;
+        }
+        vec3 blurred = sum / max(wsum, vec3(0.000001));
+        if (MODE < 0.5) {
+            color = vec4(blurred, 1.0);
+        } else {
+            vec4 f = sampleLevel(frame, tuv, 0.0);
+            color = vec4(f.rgb * (1.0 - f.a) + blurred, 1.0);
+        }
+    }
+}

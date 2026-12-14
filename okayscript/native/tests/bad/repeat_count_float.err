@@ -1,0 +1,1 @@
+bad/repeat_count_float.okay:5:12: error OS2002: `repeat` needs a whole number of times, found double

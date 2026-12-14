@@ -1,0 +1,39 @@
+module thread_iface_values
+
+// CRASH-1 (design note 30.6): an interface value goes to another thread when every type that implements it can.
+// D and E are plain structs of numbers, so I is Transferable: spawn, a Channel and a Mutex of a List of I.
+import okay.thread
+import okay.sync
+
+interface I { function V(this) -> long }
+
+struct D : I {
+    public long v
+    public function V(this) -> long { return v }
+}
+
+struct E : I {
+    public long a
+    public long b
+    public function V(this) -> long { return a * b }
+}
+
+function W(own I x) -> long { return x.V() * 10 }
+
+function main() {
+    D d = D{v = 3}
+    var h = spawn W(d)
+    print(h.Join())                 // 30
+    E e = E{a = 4, b = 5}
+    var h2 = spawn W(e)
+    print(h2.Join())                // 200
+    var ch = sync.Channel<I>(2)
+    ch.Send(D{v = 7})
+    I got = D{v = 0}
+    if (ch.Receive(ref got)) { print(got.V()) }   // 7
+    List<I> l = List<I>()
+    l.Push(E{a = 2, b = 3})
+    var m = sync.Mutex<List<I>>(l)
+    var g = m.Lock()
+    print(g.Get().Length())         // 1
+}

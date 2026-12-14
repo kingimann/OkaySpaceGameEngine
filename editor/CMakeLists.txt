@@ -28,14 +28,27 @@ add_executable(okay-editor main.cpp FpHandsWindow.cpp
     ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppScene.cpp ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppNav.cpp ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppWork.cpp ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppEdit.cpp
     ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppView.cpp   # its scene scripts, New Script, find, navigation, edits, the view and the disk
     ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppRun.cpp ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppSide.cpp ${CMAKE_SOURCE_DIR}/shared/ChildProcess.cpp   # Run and the Output panel, the sidebar, the child process
+    ${CMAKE_SOURCE_DIR}/shared/ScriptIdeRunKinds.cpp ${CMAKE_SOURCE_DIR}/shared/ScriptIdeLanguageServer.cpp ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppCompiled.cpp   # game scripts, programs and modules; okayscript lsp's checks, completion and hover
     VisualScriptAppHost.cpp ${CMAKE_SOURCE_DIR}/shared/VisualScriptApp.cpp   # the Visual Script window: the Visual Script program's app
     ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppCanvas.cpp   # its canvas and Add Block list
     ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppAids.cpp ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppFields.cpp ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppWork.cpp   # its aids, panels and fields
+    ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppBuilder.cpp   # "Build it for me": OkayBuilder's page
     ScriptIde.cpp                                                      # the Script Editor's workspace model: Quick Open, symbol index, rename, find/replace, quick fixes, local history
     PluginRegistry.cpp                                                 # editor plugins: the commands and providers they add to the Script Editor
     PluginScriptApi.cpp                                                # editor plugins: the script_* builtins (commands, lint, completion, formatter, hover, snippets, panels)
     AssetManagerWindow.cpp                                             # the Asset Manager window: Marketplace downloads listed by type, imported into the project
     PluginsWindow.cpp                                                  # editor plugins (OkayScript): editor_* builtins, Plugins menu, Plugin Manager
+    AnimationTab.cpp                                                   # the Animation tab: the window, imported-model clips, the Object Animator timeline
+    AnimationTabCharacter.cpp                                          # the Animation tab: live preview, shared timeline widgets, Character clip editor, 3D preview
+    ActionsTable.cpp                                                   # the Actions op table's helpers, OkayScript to Actions, the Inspector's UI anchor fields, collider fitting
+    ProjectWindows.cpp                                                 # Services, the data asset editor, the Save Manager, the Material editor, Stats
+    SceneUIEdit.cpp                                                    # the UI overlay and UI widget editing in the Scene view
+    ActionsEditor.cpp                                                  # the Actions editors, component headers, ease / particle / IK / script-field widgets
+    PanelLayout.cpp                                                    # panel tabs, layouts, the panel switcher; the Audio Mixer, Crash Log and History panels
+    ProjectPanel.cpp                                                   # the Project panel: its state, asset import, folder tree, colour labels, thumbnails, DrawProject
+    ModelingWindow.cpp                                                 # the 3D Modeling window (DrawModeling) and the UV Editor
+    SceneViews.cpp                                                     # the 2D and 3D Scene views, the "add here" menu, overlays, light and camera gizmos
+    EditorSelfTest.cpp                                                 # the headless --selftest (RunSelfTest): the editor's model logic with no window
     DialogueWindow.cpp                                                 # the Dialogue window (dialogue graphs + quests)
     BehaviorTreeWindow.cpp                                             # the Behavior Tree window (NPC AI trees)
     LevelTools.cpp                                                     # foliage brush, terrain layers, decals, cables, measuring tool, orthographic views
@@ -52,6 +65,7 @@ add_executable(okay-editor main.cpp FpHandsWindow.cpp
     SceneManagerPanel.cpp                                              # Scene Manager window
     NetSimPanel.cpp                                                    # net simulator + traffic panel
     MobileSettingsPanel.cpp                                           # Project Settings > Mobile (okay/Platform/MobileSettings.hpp)
+    RendererSettingsPanel.cpp                                         # Lighting > Graphics features (okay/Core/DisplaySettings.hpp)
     DeviceEmulator.cpp DeviceEmulatorModel.cpp DeviceFrameDraw.cpp     # the device simulator (Game view + View > Simulator): UI, model (devices, touch, sensors, lifecycle, settings), device pictures
     AntiCheatSetupUi.cpp                                               # easy anti-cheat setup: presets, Add Anti-Cheat, checklist
     UIInspectorLayout.cpp                                              # flex / mask / list view inspectors

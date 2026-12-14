@@ -424,6 +424,7 @@ typedef int ImGuiTreeNodeFlags;
 constexpr auto ImGuiTreeNodeFlags_AllowOverlap = OkayUI::TreeNode_AllowOverlap;
 constexpr auto ImGuiTreeNodeFlags_DefaultOpen = OkayUI::TreeNode_DefaultOpen;
 constexpr auto ImGuiTreeNodeFlags_Leaf = OkayUI::TreeNode_Leaf;
+constexpr auto ImGuiTreeNodeFlags_FramePadding = OkayUI::TreeNode_FramePadding;
 constexpr auto ImGuiTreeNodeFlags_NoTreePushOnOpen = OkayUI::TreeNode_NoTreePushOnOpen;
 constexpr auto ImGuiTreeNodeFlags_OpenOnArrow = OkayUI::TreeNode_OpenOnArrow;
 constexpr auto ImGuiTreeNodeFlags_OpenOnDoubleClick = OkayUI::TreeNode_OpenOnDoubleClick;

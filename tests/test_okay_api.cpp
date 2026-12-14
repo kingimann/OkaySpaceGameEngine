@@ -12,6 +12,7 @@
 #include "okay/Components/Camera.hpp"
 #include "okay/Components/Inventory.hpp"
 #include "okay/Components/ScriptComponent.hpp"
+#include "okay/Components/SplineMesh.hpp"
 #include "okay/Components/TextRenderer.hpp"
 #include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/Physics/Collider3D.hpp"
@@ -19,6 +20,7 @@
 #include "okay/Scripting/NextScriptVM.hpp"
 #include "okay/Scripting/OkayApi.hpp"
 #include "okay/Scripting/OkayScriptVM.hpp"
+#include "okay/Scene/WorldBuild.hpp"
 #include "okay/VisualScript/NodeAliases.hpp"
 #include "okay/VisualScript/VsApi.hpp"
 #include "../engine/src/Script/ScriptInternal.hpp"
@@ -33,6 +35,13 @@ using namespace okay;
 static const float kDt = 1.0f / 60.0f;
 
 static bool Near(float a, float b, float eps = 1e-3f) { return std::fabs(a - b) <= eps; }
+
+/// Report a script's load error, start the scene and run one frame.
+static void StartScene(Scene& s, const std::string& loadError) {
+    if (!loadError.empty()) std::printf("  okayscript: %s\n", loadError.c_str());
+    s.Start();
+    s.Update(kDt);
+}
 
 // ---- One scene, every area ----
 static void SceneEveryArea() {
@@ -139,10 +148,7 @@ static void SceneEveryArea() {
         "function count() { every_count = every_count + 1; }\n"
         "function on_ping(p) { heard = p; }\n"
         "function on_hit_begin(other) { if (Okay.Objects.name(other) == \"Floor\") hit = 1; }\n", &err));
-    if (!err.empty()) std::printf("  okayscript: %s\n", err.c_str());
-
-    s.Start();
-    s.Update(kDt);
+    StartScene(s, err);
 
     auto G = [&](const char* n) { return sc->VM()->GetGlobal(n); };
     // Objects and Transform
@@ -190,6 +196,49 @@ static void SceneEveryArea() {
     CHECK(G("every_count").AsFloat() >= 40.0f);           // 1.5 s at 0.02 s
     CHECK(Near(G("hit").AsFloat(), 1.0f));               // fell onto the floor: on_hit_begin(other = Floor)
     std::printf("  scene: every area changed real engine state\n");
+}
+
+// ---- The World area: building a level from a script, on the same engine functions as the world.* commands ----
+static void WorldArea() {
+    RUN_SUITE("World area: ground height and slope, sizes and gaps, placing, a road, a building and the placement check from a script");
+    okayapi::ResetServices();
+    Scene s("World");
+    GameObject* floor = s.CreateGameObject("Floor");
+    floor->AddComponent<BoxCollider3D>()->size = {80, 1, 80};   // its top is at y = 0.5
+    GameObject* builder = s.CreateGameObject("Builder");
+    auto* sc = builder->AddComponent<ScriptComponent>("okayscript");
+    std::string err;
+    CHECK(sc->LoadSource(
+        "var h = 0; var slope = -1; var edge = true; var tall = 0; var gap = -1; var on = false; var problems = -1; var lines = 0; var houseName = \"\";\n"
+        "function on_start() {\n"
+        "    h = Okay.World.ground_height(3, 4);\n"
+        "    slope = Okay.World.ground_slope(3, 4);\n"
+        "    edge = Okay.World.has_ground(500, 0);\n"
+        "    var tree = Okay.World.place(\"mesh:Tree\", vec3(10, 0, 10), true);\n"
+        "    tall = Okay.World.size_of(tree).y;\n"
+        "    var rock = Okay.World.place(\"mesh:Rock\", vec3(14, 0, 10), true);\n"
+        "    gap = Okay.World.gap_between(rock, tree);\n"
+        "    Okay.World.make_road([vec3(-30, 0, -5), vec3(30, 0, -5)], 5);\n"
+        "    on = Okay.World.on_road(0, -5);\n"
+        "    var house = Okay.World.make_building(vec3(0, 0, 14), 8, 6, 1, \"south\");\n"
+        "    houseName = Okay.Objects.name(house);\n"
+        "    problems = Okay.World.problem_count();\n"
+        "    Okay.World.place(\"mesh:Pine\", vec3(5, 0, -5), true);\n"
+        "    foreach (var p in Okay.World.problems(5)) { lines = lines + 1; }\n"
+        "}\n", &err));
+    StartScene(s, err);
+    auto G = [&](const char* n) { return sc->VM()->GetGlobal(n); };
+    CHECK(Near(G("h").AsFloat(), 0.5f, 0.01f) && Near(G("slope").AsFloat(), 0.0f, 0.5f) && !G("edge").AsBool());
+    GameObject* tree = s.Find("Tree");
+    CHECK(tree && Near(world::ObjectBounds(*tree).Min().y, 0.5f, 0.02f));             // rests on the floor's top
+    CHECK(tree && Near(G("tall").AsFloat(), world::ObjectBounds(*tree).Size().y, 0.01f));
+    CHECK(G("gap").AsFloat() > 0.5f && G("gap").AsFloat() < 4.0f);
+    CHECK(G("on").AsBool() && s.Find("Road") && s.Find("Road")->GetComponent<SplineMesh>());
+    GameObject* house = s.Find("Building");
+    CHECK(house && G("houseName").AsString() == "Building" && house->transform->Children().size() > 8);
+    CHECK(Near(G("problems").AsFloat(), 0.0f));                                         // a clean level
+    CHECK(Near(G("lines").AsFloat(), 1.0f));                                            // the pine on the road
+    std::printf("  World area: a road, a building and a tree placed by a script; the check found the pine on the road\n");
 }
 
 // ---- Every entry of the description is bound in OkayScript, the typed language and as a visual-script node ----
@@ -312,6 +361,7 @@ int main() {
     RemovedNames();
     EveryEntryBound();
     SceneEveryArea();
+    WorldArea();
     OldGraphNodes();
     TEST_MAIN_RESULT();
 }

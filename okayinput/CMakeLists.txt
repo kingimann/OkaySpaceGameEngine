@@ -1,7 +1,8 @@
 # OkayInput core (docs/engine/input_plan.md sections 7 and 13.4, stage 4): the input library with no engine link. The device
 # model, the pad set, the capture and replay format, remapping profiles and the remapping engine, Input (the state),
 # actions and bindings, gestures, haptics requests and the recorder. It uses only these header-only files from
-# engine/include: okay/Math/Mathf.hpp, okay/Math/Vec2.hpp, okay/Core/StringUtil.hpp, okay/Core/StringId.hpp and
+# engine/include: okay/Math/Mathf.hpp, okay/Math/Vec2.hpp, okay/Core/StringUtil.hpp, okay/Core/StringId.hpp,
+# okay/Core/NumberParse.hpp and
 # okay/Platform/Gamepad.hpp (the controller interface); scripts/branch_lint.py (check "okayinput") checks it.
 # What it used to take from the engine is in okay/Input/InputHost.hpp (storage, accessibility, the controller source, the
 # toast); okay_engine links this library PUBLIC and fills those in (engine/src/Input/EngineInputHost.cpp), so engine,

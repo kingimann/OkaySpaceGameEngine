@@ -1,0 +1,136 @@
+module checked_math
+
+import okay.math as math
+
+// design note 116.5: checked arithmetic gives None when the exact result does not fit the type; saturating arithmetic
+// gives the nearest value the type has; math.Narrow<To>(x) is a conversion that gives None when x is not a value of
+// To. For every integer type. Never a panic, in any build. The expected lines were worked out with exact integers
+// (a Python script outside the repository), not by this compiler.
+
+function Show<T>(T? v) {
+    match (v) {
+        Has(x) => print(x)
+        None => print("none")
+    }
+}
+
+// the same checks for any integer type, at its edges (no constraint on T here: `print` takes each real type)
+function Edges<T>() {
+    T lo = math.MinValue<T>()
+    T hi = math.MaxValue<T>()
+    print(lo)
+    print(hi)
+    Show(math.CheckedAdd(hi, 1))
+    Show(math.CheckedAdd(hi - 1, 1))
+    Show(math.CheckedSub(lo, 1))
+    Show(math.CheckedSub(lo + 1, 1))
+    Show(math.CheckedMul(hi, 2))
+    Show(math.CheckedMul(hi / 2, 2))
+    Show(math.CheckedDiv(hi, 2))
+    Show(math.CheckedDiv(hi, 0))
+    print(math.SaturatingAdd(hi, 1))
+    print(math.SaturatingAdd(hi - 1, 1))
+    print(math.SaturatingSub(lo, 1))
+    print(math.SaturatingSub(lo + 2, 1))
+    print(math.SaturatingMul(hi, 2))
+    print(math.SaturatingMul(hi / 2, 2))
+    print(math.AddOverflows(hi, 1))
+    print(math.SubOverflows(hi, 1))
+    print(math.MulOverflows(hi / 2 + 1, 2))
+}
+
+long[13] LONGS = [0, 1, -1, 2, -2, 3037000499, 3037000500, -3037000500, 4611686018427387904, -4611686018427387904, 9223372036854775807, -9223372036854775808, -9223372036854775807]
+unsigned long[9] ULONGS = [0, 1, 2, 4294967295, 4294967296, 4294967297, 9223372036854775808, 18446744073709551615, 18446744073709551614]
+int[10] INTS = [0, 1, -1, 2, 46340, 46341, -46341, 1073741824, 2147483647, -2147483648]
+unsigned char[9] UCHARS = [0, 1, 2, 15, 16, 17, 127, 128, 255]
+
+// every pair of a list through the three overflow tests, the checked and the saturating functions: one number per
+// left value (the tests as bits), and a sum of the saturated results that wraps
+function Pairs<T>(T[] xs) {
+    foreach (a in xs) {
+        unsigned long bits = 0
+        T sum = 0
+        foreach (b in xs) {
+            bits = bits * 8
+            if (math.AddOverflows(a, b)) { bits += 1 }
+            if (math.SubOverflows(a, b)) { bits += 2 }
+            if (math.MulOverflows(a, b)) { bits += 4 }
+            sum = sum +% math.SaturatingAdd(a, b) +% math.SaturatingSub(a, b) *% 3 +% math.SaturatingMul(a, b) *% 5
+            // the checked functions agree with the tests and with the wrapping operators
+            match (math.CheckedAdd(a, b)) {
+                Has(v) => { if (math.AddOverflows(a, b) || v != a +% b) { print("CheckedAdd is wrong") } }
+                None => { if (!math.AddOverflows(a, b)) { print("CheckedAdd is None") } }
+            }
+            match (math.CheckedSub(a, b)) {
+                Has(v) => { if (math.SubOverflows(a, b) || v != a -% b) { print("CheckedSub is wrong") } }
+                None => { if (!math.SubOverflows(a, b)) { print("CheckedSub is None") } }
+            }
+            match (math.CheckedMul(a, b)) {
+                Has(v) => { if (math.MulOverflows(a, b) || v != a *% b) { print("CheckedMul is wrong") } }
+                None => { if (!math.MulOverflows(a, b)) { print("CheckedMul is None") } }
+            }
+        }
+        print(bits)
+        print(sum)
+    }
+}
+
+function main() {
+    unsigned int U32 = 4294967295
+    unsigned long U64 = 18446744073709551615
+    long NEG = -1
+    long BIG = 4294967296
+    unsigned char SMALL = 5
+    Edges<signed char>()
+    Edges<short>()
+    Edges<int>()
+    Edges<long>()
+    Edges<unsigned char>()
+    Edges<unsigned short>()
+    Edges<unsigned int>()
+    Edges<unsigned long>()
+    Pairs<long>(LONGS[0..13])
+    Pairs<unsigned long>(ULONGS[0..9])
+    Pairs<int>(INTS[0..10])
+    Pairs<unsigned char>(UCHARS[0..9])
+    print(math.SaturatingAdd(-2147483648, -1))
+    print(math.SaturatingSub(2147483647, -1))
+    print(math.SaturatingMul(-2147483648, -1))
+    print(math.SaturatingMul(2147483647, -2))
+    print(math.SaturatingMul<long>(-9223372036854775808, -1))
+    print(math.SaturatingSub<unsigned int>(3, 5))
+    print(math.SaturatingAdd<signed char>(-100, -100))
+    Show(math.CheckedAdd(-2147483648, -1))
+    Show(math.CheckedSub<long>(-9223372036854775808, 1))
+    Show(math.CheckedMul<long>(3037000500, 3037000500))
+    Show(math.CheckedMul<long>(3037000499, 3037000499))
+    Show(math.CheckedMul<long>(-9223372036854775808, -1))
+    Show(math.CheckedMul<long>(-1, -9223372036854775808))
+    Show(math.CheckedMul<long>(-9223372036854775808, 1))
+    Show(math.CheckedMul<unsigned long>(4294967296, 4294967296))
+    Show(math.CheckedMul<unsigned long>(4294967295, 4294967297))
+    Show(math.CheckedSub<unsigned int>(0, 1))
+    Show(math.CheckedDiv(7, 2))
+    Show(math.CheckedDiv(-7, 2))
+    Show(math.CheckedDiv(7, 0))
+    Show(math.CheckedDiv(-2147483648, -1))
+    Show(math.CheckedDiv<long>(-9223372036854775808, -1))
+    Show(math.CheckedDiv<unsigned char>(200, 7))
+    Show(math.Narrow<unsigned char>(255))
+    Show(math.Narrow<unsigned char>(256))
+    Show(math.Narrow<unsigned char>(-1))
+    Show(math.Narrow<signed char>(-128))
+    Show(math.Narrow<signed char>(-129))
+    Show(math.Narrow<signed char>(127))
+    Show(math.Narrow<int>(U32))
+    Show(math.Narrow<int>(U32 / 2))
+    Show(math.Narrow<unsigned long>(NEG))
+    Show(math.Narrow<long>(U64))
+    Show(math.Narrow<long>(U64 / 2))
+    Show(math.Narrow<long>(SMALL))
+    Show(math.Narrow<unsigned int>(BIG))
+    Show(math.Narrow<unsigned int>(BIG - 1))
+    Show(math.Narrow<short>(BIG))
+    Show(math.Narrow<unsigned short>(NEG))
+    Show(math.Narrow<long>(NEG))
+}

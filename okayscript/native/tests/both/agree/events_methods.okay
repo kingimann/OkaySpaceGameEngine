@@ -1,0 +1,26 @@
+// Events (L-65, design note 232): Count, Subscribe numbers, Cancel, Unsubscribe, Clear and -= on a top-level event.
+function First(int v) {
+    print($"first {v}")
+}
+function Second(int v) {
+    print($"second {v}")
+}
+event Tick(int n)
+Tick += own (n) => print(n * 2)
+emit Tick(21)
+Tick += First
+Tick += Second
+print(Tick.Count())
+emit Tick(3)
+Tick -= First
+emit Tick(4)
+unsigned long id = Tick.Subscribe(First)
+print(id)
+emit Tick(5)
+print(Tick.Cancel(id))
+print(Tick.Cancel(id))
+print(Tick.Unsubscribe(Second))
+print(Tick.Unsubscribe(Second))
+Tick.Clear()
+print(Tick.Count())
+emit Tick(6)

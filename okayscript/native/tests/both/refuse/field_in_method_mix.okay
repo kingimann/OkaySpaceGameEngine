@@ -1,0 +1,7 @@
+// A field read by its name in a method, beside a double (design note 190).
+struct P {
+    public long x
+    public function M() -> double { return x + 1.5 }
+}
+var p = P { x = 1 }
+print(p.M())

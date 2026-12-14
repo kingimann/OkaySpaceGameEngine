@@ -1,0 +1,300 @@
+module component_lists
+
+// The engine's object ids and component lists (engine/src/Scene/GameObject.cpp, engine/include/okay/Scene/
+// GameObject.hpp, and the rules they share with the test in engine/include/okay/Scene/ComponentListLogic.hpp) in
+// OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 93; docs/status/
+// okayscript_migration.md, "Scenes, objects and components"). The C++ stays the engine's code; nothing in the engine
+// calls this yet. A Store holds, as numbers instead of C++ objects and types:
+//   - the id table: ids from 1 up, never reused; an id is found until the object is gone, and found as "no object"
+//     once it was destroyed (GameObject::FromInstanceId);
+//   - component types: a type is a number with one base type (type 0 is Component, type 1 Transform, which derives
+//     from it), so "this type or one derived from it" (C++'s dynamic_cast) is a walk up the bases;
+//   - the rules: RequireComponent (per owner type, the types it needs, in the order declared, no repeats) and
+//     DisallowMultipleComponent (types an object holds once), with their generation number;
+//   - each object's component list: the Transform first and pinned there; a component is a serial number (from 1;
+//     0 is none), never reused. AddComponent (the Transform comes back for a second Transform; a unique type's
+//     existing one comes back; the needed types are added first, with the loop stop), GetComponent and GetComponents
+//     (in list order, past the Transform unless the type could be it), MoveComponent, ReorderComponents,
+//     RemoveComponent, RequiredBy, and StripToTransform (Destroy's end).
+// Not ported here: what happens around them in the C++ (the scene's pending lists, OnDisable and OnDestroy, a
+// component's owned parts, the scene file load scope, the guid, names, tags, layers and the active flags).
+// Written from our own C++ above. Our own code.
+
+public const int COMPONENT = 0
+public const int TRANSFORM = 1
+
+struct Req {
+    internal int owner
+    internal int type
+}
+
+struct Obj {
+    internal unsigned long id
+    internal List<int> comps      // serials in order; comps[0] is the Transform
+    internal int transform        // the Transform's serial
+    internal bool destroyed
+    internal bool customOrder
+}
+
+public struct Store {
+    internal List<int> bases           // type -> its base type (-1: none)
+    internal List<Req> reqs            // every RequireComponent rule, in the order declared
+    internal List<bool> unique         // type -> DisallowMultipleComponent
+    internal bool anyRules
+    internal unsigned long generation  // moves whenever a rule is added or the rules are cleared
+    internal Map<unsigned long, int> live   // id -> object number
+    internal unsigned long nextId
+    internal List<Obj> objs
+    internal List<int> compType        // serial -> type (serial 0 is unused)
+    internal List<int> applying        // owner types whose requirements are being added
+
+    // ---- types
+    public function AddType(ref this, int base) -> int {
+        bases.Push(base)
+        unique.Push(false)
+        return (bases.Length() - 1) as int
+    }
+    // `t` is `base` or derives from it.
+    public function IsA(this, int t, int base) -> bool {
+        int k = t
+        while (k >= 0) {
+            if (k == base) { return true }
+            k = bases[k as unsigned long]
+        }
+        return false
+    }
+
+    // ---- the rules (ComponentRules)
+    public function AddRequirement(ref this, int owner, int type) -> bool {
+        for (unsigned long k = 0; k < reqs.Length(); k++) {
+            if (reqs[k].owner == owner && reqs[k].type == type) { return false }   // already declared
+        }
+        reqs.Push(Req { owner = owner, type = type })
+        anyRules = true
+        generation++
+        return true
+    }
+    public function SetUnique(ref this, int owner) {
+        unique[owner as unsigned long] = true
+        anyRules = true
+        generation++
+    }
+    public function Any(this) -> bool { return anyRules }
+    public function Generation(this) -> unsigned long { return generation }
+    public function ClearRules(ref this) {
+        reqs.Clear()
+        for (unsigned long k = 0; k < unique.Length(); k++) { unique[k] = false }
+        anyRules = false
+        generation++
+    }
+    function RequirementsOf(this, int owner) -> List<int> {
+        var out = List<int>()
+        for (unsigned long k = 0; k < reqs.Length(); k++) {
+            if (reqs[k].owner == owner) { out.Push(reqs[k].type) }
+        }
+        return out
+    }
+
+    // ---- objects and ids
+    // A new object with its Transform; its id.
+    public function Create(ref this) -> unsigned long {
+        unsigned long id = nextId
+        nextId++
+        int slot = objs.Length() as int
+        var first = List<int>()
+        objs.Push(Obj { id = id, comps = first, transform = 0, destroyed = false, customOrder = false })
+        live.Set(id, slot)
+        int t = NewComponent(slot, TRANSFORM)
+        objs[slot as unsigned long].transform = t
+        return id
+    }
+    // The object number of a live, not destroyed id, or -1 (GameObject::FromInstanceId).
+    public function Find(this, unsigned long id) -> int {
+        if (!live.Has(id)) { return -1 }
+        int slot = live.Get(id)
+        if (objs[slot as unsigned long].destroyed) { return -1 }
+        return slot
+    }
+    // The object is freed: its id is found no more (~GameObject).
+    public function Forget(ref this, unsigned long id) {
+        live.Remove(id)
+    }
+    public function LiveCount(this) -> unsigned long { return live.Length() }
+    // StripToTransform: every component but the Transform goes (from the back), and the object counts as destroyed.
+    public function StripToTransform(ref this, int o) {
+        unsigned long i = objs[o as unsigned long].comps.Length()
+        while (i > 0) {
+            i--
+            if (objs[o as unsigned long].comps[i] != objs[o as unsigned long].transform) { objs[o as unsigned long].comps.RemoveAt(i) }
+        }
+        objs[o as unsigned long].destroyed = true
+    }
+
+    // ---- component lists
+    function NewComponent(ref this, int o, int type) -> int {
+        int serial = compType.Length() as int
+        compType.Push(type)
+        objs[o as unsigned long].comps.Push(serial)
+        return serial
+    }
+    public function TypeOf(this, int serial) -> int { return compType[serial as unsigned long] }
+    public function Count(this, int o) -> int { return objs[o as unsigned long].comps.Length() as int }
+    public function At(this, int o, int k) -> int { return objs[o as unsigned long].comps[k as unsigned long] }
+    public function CustomOrder(this, int o) -> bool { return objs[o as unsigned long].customOrder }
+
+    // Where a lookup for `type` starts (ComponentListLogic FirstToSearch).
+    function FirstToSearch(this, int o, int type) -> unsigned long {
+        if (IsA(TRANSFORM, type)) { return 0 }
+        return if (objs[o as unsigned long].comps.Length() > 0 && objs[o as unsigned long].comps[0] == objs[o as unsigned long].transform) 1 else 0
+    }
+    // The first component of `type` or a type derived from it, or 0.
+    public function GetComponent(this, int o, int type) -> int {
+        unsigned long n = objs[o as unsigned long].comps.Length()
+        for (unsigned long i = FirstToSearch(o, type); i < n; i++) {
+            int c = objs[o as unsigned long].comps[i]
+            if (IsA(compType[c as unsigned long], type)) { return c }
+        }
+        return 0
+    }
+    // Every such component, in list order, into `out` (as many as fit); how many there are.
+    public function GetComponents(this, int o, int type, int[] out) -> int {
+        int found = 0
+        unsigned long n = objs[o as unsigned long].comps.Length()
+        for (unsigned long i = FirstToSearch(o, type); i < n; i++) {
+            int c = objs[o as unsigned long].comps[i]
+            if (IsA(compType[c as unsigned long], type)) {
+                if ((found as unsigned long) < out.length) { out[found as unsigned long] = c }
+                found++
+            }
+        }
+        return found
+    }
+
+    // AddComponent<T>: the new component's serial, or the one that came back instead.
+    public function AddComponent(ref this, int o, int type) -> int {
+        if (type == TRANSFORM && objs[o as unsigned long].transform != 0) { return objs[o as unsigned long].transform }
+        if (anyRules) {
+            if (unique[type as unsigned long]) {
+                int existing = GetComponent(o, type)
+                if (existing != 0) { return existing }
+            }
+            ApplyRequirements(o, type)
+        }
+        return NewComponent(o, type)
+    }
+    // ComponentListLogic ApplyRequirements, with GetComponent as `has` and AddComponent as `add`.
+    function ApplyRequirements(ref this, int o, int owner) {
+        for (unsigned long k = 0; k < applying.Length(); k++) {
+            if (applying[k] == owner) { return }   // A needs B needs A: stop the loop
+        }
+        var needs = RequirementsOf(owner)
+        if (needs.Length() == 0) { return }
+        applying.Push(owner)
+        for (unsigned long r = 0; r < needs.Length(); r++) {
+            int t = needs[r]
+            bool inProgress = false   // that type is itself being added further up: it is coming
+            for (unsigned long k = 0; k < applying.Length(); k++) {
+                if (applying[k] == t) { inProgress = true }
+            }
+            if (!inProgress && GetComponent(o, t) == 0) { AddComponent(o, t) }
+        }
+        applying.Pop()
+    }
+
+    function IndexOf(this, int o, int c) -> int {
+        unsigned long n = objs[o as unsigned long].comps.Length()
+        for (unsigned long i = 0; i < n; i++) {
+            if (objs[o as unsigned long].comps[i] == c) { return i as int }
+        }
+        return -1
+    }
+    // RemoveComponent: false for the Transform or a component not on this object.
+    public function RemoveComponent(ref this, int o, int c) -> bool {
+        if (c == 0 || c == objs[o as unsigned long].transform) { return false }   // Transform is permanent
+        int i = IndexOf(o, c)
+        if (i < 0) { return false }
+        objs[o as unsigned long].comps.RemoveAt(i as unsigned long)
+        return true
+    }
+    // MoveComponent: `delta` places later (or earlier); the Transform stays first.
+    public function MoveComponent(ref this, int o, int c, int delta) {
+        if (c == 0 || c == objs[o as unsigned long].transform || delta == 0) { return }
+        int index = IndexOf(o, c)
+        if (index < 0) { return }
+        int target = index + delta
+        if (target < 1 || target >= Count(o)) { return }
+        int moving = objs[o as unsigned long].comps.RemoveAt(index as unsigned long)
+        objs[o as unsigned long].comps.Insert(target as unsigned long, moving)
+        objs[o as unsigned long].customOrder = true
+    }
+    // ReorderComponents: true when the order changed.
+    public function ReorderComponents(ref this, int o, int[] first) -> bool {
+        int pinned = objs[o as unsigned long].transform
+        var want = List<int>()   // this object's own components named in `first`, once each, never the Transform
+        for (unsigned long k = 0; k < first.length; k++) {
+            int c = first[k]
+            if (c == 0 || c == pinned) { continue }
+            bool seen = false
+            for (unsigned long w = 0; w < want.Length(); w++) {
+                if (want[w] == c) { seen = true }
+            }
+            if (seen) { continue }
+            if (IndexOf(o, c) >= 0) { want.Push(c) }
+        }
+        if (want.Length() == 0) { return false }
+        objs[o as unsigned long].customOrder = true
+        var order = List<int>()
+        if (pinned != 0) { order.Push(pinned) }
+        for (unsigned long w = 0; w < want.Length(); w++) { order.Push(want[w]) }
+        unsigned long n = objs[o as unsigned long].comps.Length()
+        for (unsigned long i = 0; i < n; i++) {
+            int p = objs[o as unsigned long].comps[i]
+            if (p == pinned) { continue }
+            bool wanted = false
+            for (unsigned long w = 0; w < want.Length(); w++) {
+                if (want[w] == p) { wanted = true }
+            }
+            if (!wanted) { order.Push(p) }
+        }
+        bool changed = false
+        for (unsigned long i = 0; i < order.Length(); i++) {
+            if (order[i] != objs[o as unsigned long].comps[i]) { changed = true }
+        }
+        if (!changed) { return false }
+        objs[o as unsigned long].comps = order
+        return true
+    }
+    // RequiredBy: the first other component whose type needs `c`'s type when nothing else on the object provides it;
+    // 0 when none (or when no rule exists).
+    public function RequiredBy(this, int o, int c) -> int {
+        if (c == 0 || !anyRules) { return 0 }
+        int ct = compType[c as unsigned long]
+        unsigned long n = objs[o as unsigned long].comps.Length()
+        for (unsigned long i = 0; i < n; i++) {
+            int other = objs[o as unsigned long].comps[i]
+            if (other == c) { continue }
+            var needs = RequirementsOf(compType[other as unsigned long])
+            for (unsigned long r = 0; r < needs.Length(); r++) {
+                if (needs[r] == ct) {
+                    int providers = 0   // only blocks if no other component could still satisfy it
+                    for (unsigned long k = 0; k < n; k++) {
+                        int p = objs[o as unsigned long].comps[k]
+                        if (p != c && compType[p as unsigned long] == needs[r]) { providers++ }
+                    }
+                    if (providers == 0) { return other }
+                }
+            }
+        }
+        return 0
+    }
+}
+
+public function NewStore() -> Store {
+    var s = Store { bases = List<int>(), reqs = List<Req>(), unique = List<bool>(), anyRules = false, generation = 0,
+                    live = Map<unsigned long, int>(), nextId = 1, objs = List<Obj>(), compType = List<int>(),
+                    applying = List<int>() }
+    s.compType.Push(-1)       // serial 0: none
+    s.AddType(-1)             // COMPONENT
+    s.AddType(COMPONENT)      // TRANSFORM
+    return s
+}

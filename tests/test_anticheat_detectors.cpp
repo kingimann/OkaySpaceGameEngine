@@ -216,6 +216,11 @@ void TestDriversAndFiles() {
     std::vector<Signal> got;
     for (int i = 0; i < 4; ++i) for (const auto& x : fr.Step(b)) got.push_back(x);
     CHECK(got.size() == 1 && got[0].rule == "ac.file.changed" && got[0].evidence == "file=Data/level.dat");
+    // A module's file hash: the real file's SHA-256; no hash (and no exception) for a missing file or a name that is not
+    // UTF-8 (on Windows fs::u8path threw "Cannot convert character sequence" for it: okayguard_client_compare there).
+    CHECK(cd_detail::FileHashCached((dir / "Game.exe").u8string()) == og::FileSha256(dir / "Game.exe"));
+    CHECK(cd_detail::FileHashCached((dir / "missing.dll").u8string()).empty());
+    CHECK(cd_detail::FileHashCached((dir / "x").u8string() + "\xff\xfe\x80.dll").empty());
     fs::remove_all(dir);
 }
 

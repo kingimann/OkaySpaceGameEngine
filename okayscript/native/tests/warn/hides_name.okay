@@ -1,0 +1,29 @@
+// OS3007 (step 13): a variable or parameter whose name hides a function, a type of this module or the built-in
+// `print`. Not reported: a name that hides nothing, one that starts with `_`, and a line with `// allow(OS3007)`.
+// (A local that hides another local, a parameter, a field or a module variable is a
+// mistake, OS2004, not a warning.)
+module hides_name
+
+struct Point {
+    public int x
+}
+
+function Count() -> int {
+    return 1
+}
+
+function Scale(int Count) -> int {
+    return Count * 2
+}
+
+function main() {
+    int Point = 3
+    int print = 4
+    int _Count = 5
+    int fine = 6
+    int Count = 7  // allow(OS3007)
+    int sum = Point + print + _Count + fine + Count + Scale(2)
+    if (sum > 0) {
+        Scale(sum)
+    }
+}

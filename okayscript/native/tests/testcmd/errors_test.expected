@@ -1,0 +1,5 @@
+errors_test.okay
+  pass  ReadsDigits
+  FAIL  StopsAtALetter  errors_test.okay:31:10: the test ended with the error ParseError.NotANumber
+  pass  EmptyIsAnError
+3 tests: 2 passed, 1 failed

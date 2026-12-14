@@ -5,6 +5,7 @@
 #include "PluginsWindow.hpp"
 #include "MainShared.hpp"          // g_showPluginManager, OkayExeDir, SectionHeader, OpenScriptFileInEditorAt, extide (main.cpp)
 #include "ConsolePanel.hpp"        // ConsoleLog
+#include "EditorWidgets.hpp"       // UiPx, UiEdgeLess: sizes that follow the UI scale
 #include "OkayPanels.hpp"          // DrawPluginManagerOkayUI
 #include "okay/Platform/Platform.hpp"   // okay::platform
 #include "PluginScriptApi.hpp"      // the script_* calls: what a plugin adds to the Script Editor (PluginRegistry)
@@ -50,7 +51,7 @@ struct PluginUIBridge : okay::ScriptUIBridge {
     bool Button(const char* label) override { return ImGui::Button(id(label).c_str()); }
     bool Checkbox(const char* label, bool v) override { ImGui::Checkbox(id(label).c_str(), &v); return v; }
     float Slider(const char* label, float v, float lo, float hi) override {
-        ImGui::SetNextItemWidth(-ImGui::CalcTextSize(label).x - 12.0f);
+        ImGui::SetNextItemWidth(-ImGui::CalcTextSize(label).x - UiPx(12.0f));
         ImGui::SliderFloat(id(label).c_str(), &v, lo, hi); return v;
     }
     void ProgressBar(float t) override { ImGui::ProgressBar(t, ImVec2(-1, 0)); }
@@ -160,7 +161,7 @@ static void RegisterPluginBuiltins(okay::OkayScriptVM& vm) {
         static std::unordered_map<std::string, std::string> bufs;
         std::string label = str(a, 0), val = str(a, 1);
         char b[256]; std::snprintf(b, sizeof(b), "%s", val.c_str());
-        ImGui::SetNextItemWidth(-ImGui::CalcTextSize(label.c_str()).x - 12.0f);
+        ImGui::SetNextItemWidth(-ImGui::CalcTextSize(label.c_str()).x - UiPx(12.0f));
         ImGui::InputText(g_pluginUI.id(label.c_str()).c_str(), b, sizeof(b));
         return V{std::string(b)};
     });
@@ -338,7 +339,7 @@ void TickPlugins(EditorState& ed) {
             float off = 28.0f * (float)(&up - &g_plugins[0]);
             ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.55f + off, vp->WorkPos.y + vp->WorkSize.y * 0.18f + off), ImGuiCond_FirstUseEver);
         }
-        ImGui::SetNextWindowSize(ImVec2(320, 260), ImGuiCond_FirstUseEver);
+        oked::SetFirstUseToolWindowSize(320.0f, 260.0f);   // UI round 17: grows with the UI scale (audit item 68)
         std::string title = p.name + "###plugin:" + p.path;
         if (ImGui::Begin(title.c_str(), &p.open)) {
             g_pluginUI.n = 0;

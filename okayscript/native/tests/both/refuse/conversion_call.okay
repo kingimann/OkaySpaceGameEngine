@@ -1,0 +1,3 @@
+// `int(3.9)` (design note 193): natively a number type's call makes a zero and takes no value (OS2005); the script VM
+// converted, so the same text meant two things.
+print(int(3.9))

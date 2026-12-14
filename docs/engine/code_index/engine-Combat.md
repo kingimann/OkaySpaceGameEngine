@@ -2,7 +2,35 @@
 
 # Code index: engine-Combat
 
-Back to the [code index](../code_index.md). 1 headers, 6 names.
+Back to the [code index](../code_index.md). 2 headers, 31 names.
+
+## `engine/include/okay/Combat/CombatLogic.hpp`
+
+- `SaneDamage` function, line 25: A damage amount that makes sense: NaN and zero or negative amounts give 0 (no damage); an infinite amount is a
+- `HealthHit` struct, line 31: A Health Stat's numbers that one hit reads and changes.
+- `HealthDamage` function, line 44: HealthStat::ApplyDamage's arithmetic: false (nothing changed) when blocked, nothing to deal, or immune.
+- `SurvivalDamage` function, line 66: SurvivalStats::Damage's arithmetic (no per-kind resistance, no minimum).
+- `HealthHeal` function, line 83: HealthStat::Heal: the health after healing 'a' (SaneHeal applied; unchanged when dead or nothing to heal).
+- `ResistanceValue` function, line 90: HealthStat::SetResistance: the stored value for 'r' (false: not finite, nothing stored).
+- `Finite` function, line 98
+- `Sanitize` function, line 102: WeaponBook's clean-up of one weapon's numbers. W has WeaponDefinition's number fields.
+- `WeaponIssues` function, line 128: WeaponBook::Issues's number checks, as bits in the order it reports them: 1 a melee hit window that closes
+- `MeleeTiming` struct, line 139: A swing's numbers (the attacker's own, or its weapon's).
+- `MeleeState` struct, line 144: The attacker's state between frames.
+- `MeleeBeginSwing` function, line 152: MeleeAttacker::Swing's bookkeeping: the combo step, the timers, and whether the hit is timed (true: it lands
+- `MeleeInstantDone` function, line 163: After an instant swing's hits: the chain stays open for the combo window.
+- `MeleeDamage` function, line 165: The damage of a hit at the current combo step.
+- `MeleeTimers` function, line 167: MeleeAttacker::Update's timers (every frame).
+- `MeleeAdvance` function, line 173: One frame of a timed swing: bit 1 when the hit window is open this frame (hit what is in reach), bit 2 when the
+- `MeleeReady` function, line 186: MeleeAttacker::Ready.
+- `Flat` function, line 189: A direction flattened onto the ground and made unit length (straight ahead, +z, when it has no length there).
+- `GunState` struct, line 215: The gun's state between frames.
+- `GunArm` function, line 222: RangedWeapon::Arm: the first time, fill the magazine and take the spare rounds (-1 = never run out).
+- `GunFinishReload` function, line 230: RangedWeapon::FinishReload: refill the magazine from the spare rounds.
+- `GunReload` function, line 242: RangedWeapon::Reload after Arm: 0 nothing to do, 1 refilled at once (no reload time), 2 reloading started.
+- `GunCanFire` function, line 252: RangedWeapon::Fire's checks after Arm: 0 cannot fire now, 1 the magazine is empty, 2 may shoot.
+- `GunShot` function, line 259: After a shot left the gun: the cooldown, one round, the count; true when it is now empty (an auto reload).
+- `GunTick` function, line 266: RangedWeapon::Update's timers: true when a reload finished this frame (then GunFinishReload was done).
 
 ## `engine/include/okay/Combat/WeaponDefinition.hpp`
 

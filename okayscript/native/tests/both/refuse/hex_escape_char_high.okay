@@ -1,0 +1,2 @@
+char c = '\xE9'
+print(c)

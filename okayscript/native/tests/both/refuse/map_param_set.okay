@@ -1,0 +1,6 @@
+// A Map parameter without `ref` can be read, not changed (OS2006, design note 139).
+function Put(Map<string_view, int> m) {
+    m.Set("a", 1)
+}
+Map<string_view, int> q = {"b": 2}
+Put(q)

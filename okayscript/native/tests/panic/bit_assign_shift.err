@@ -1,0 +1,2 @@
+panic: shift past the width of long (count 64)
+  at main (panic/bit_assign_shift.okay:6:7)

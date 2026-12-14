@@ -1,0 +1,167 @@
+// A to-do list in the browser, written in OkayScript (the reference web application of docs/design/okayscript_wasm.md):
+// add items, mark them done, delete them, show all, active or done ones; everything is kept in the page's storage, so
+// the list is still there after a reload. Build: okayscript build --target wasm32 todo.okay (todo.wasm, todo.js), then
+// serve this folder with index.html. Tested by okayscript/native/tests/wasm/web/run_todo.js in headless Chromium.
+// Item text is only ever set as text (never as HTML), so what a person types cannot become page code.
+import okay.web as web
+
+// The items as kept: one line each, "0" or "1" (done) and then the text.
+function Load() -> List<string> {
+    List<string> items = List<string>()
+    string all = string("")
+    if (web.Stored("todo-items", ref all)) {
+        foreach (line in all.AsStr().Lines()) {
+            if (line.Length() > 1) {
+                items.Push(string(line))
+            }
+        }
+    }
+    return items
+}
+
+function Save(List<string> items) {
+    string all = string("")
+    for i in 0..items.Length() {
+        all.Append(items.Get(i).AsStr())
+        all.Append("\n")
+    }
+    web.Store("todo-items", all.AsStr())
+}
+
+function Filter() -> string {
+    string f = string("all")
+    string kept = string("")
+    if (web.Stored("todo-filter", ref kept)) {
+        f = kept
+    }
+    return f
+}
+
+// The list on the page made again from what is kept.
+function Render() {
+    List<string> items = Load()
+    string filter = Filter()
+    web.Element list = web.ById("items")
+    list.SetText("")
+    long left = 0
+    for i in 0..items.Length() {
+        string_view item = items.Get(i).AsStr()
+        bool done = item[0] == 49
+        if (!done) {
+            left = left + 1
+        }
+        if ((filter.AsStr() == "active" && done) || (filter.AsStr() == "done" && !done)) {
+            continue
+        }
+        string index = $"{i}"
+        web.Element row = web.Make("li")
+        row.SetAttribute("data-index", index.AsStr())
+        if (done) {
+            row.AddClass("done")
+        }
+        web.Element text = web.Make("span")
+        text.SetAttribute("data-index", index.AsStr())
+        text.SetText(item[1..item.Length()])
+        row.Append(text)
+        web.Element remove = web.Make("button")
+        remove.SetAttribute("data-index", index.AsStr())
+        remove.AddClass("delete")
+        remove.SetText("x")
+        row.Append(remove)
+        list.Append(row)
+    }
+    web.ById("left").SetText($"{left} left")
+    web.Body().SetAttribute("data-filter", filter.AsStr())
+}
+
+function Add() {
+    web.Element field = web.ById("new")
+    string text = field.Value()
+    string_view trimmed = text.AsStr().Trim()
+    if (trimmed.Length() == 0) {
+        field.SetValue("")
+        return
+    }
+    List<string> items = Load()
+    string item = string("0")
+    item.Append(trimmed)
+    items.Push(item)
+    Save(items)
+    field.SetValue("")
+    Render()
+}
+
+// A click in the list: on an item's x it goes, anywhere else on an item it is done or not done again.
+function ListClick() {
+    web.Element target = web.EventTarget()
+    string index = string("")
+    if (!target.Attribute("data-index", ref index)) {
+        return
+    }
+    long i = index.AsStr().ParseLong() catch -1
+    List<string> items = Load()
+    if (i < 0 || (i as unsigned long) >= items.Length()) {
+        return
+    }
+    unsigned long at = i as unsigned long
+    if (target.HasClass("delete")) {
+        items.RemoveAt(at)
+    } else {
+        string_view item = items.Get(at).AsStr()
+        string changed = string("1")
+        if (item[0] == 49) {
+            changed = string("0")
+        }
+        changed.Append(item[1..item.Length()])
+        items[at] = changed
+    }
+    Save(items)
+    Render()
+}
+
+function FilterClick() {
+    string f = string("")
+    if (web.EventTarget().Attribute("data-filter", ref f)) {
+        web.Store("todo-filter", f.AsStr())
+        Render()
+    }
+}
+
+web.SetTitle("To do")
+web.Element heading = web.Make("h1")
+heading.SetText("To do")
+web.Body().Append(heading)
+web.Element field = web.Make("input")
+field.SetAttribute("id", "new")
+field.SetAttribute("placeholder", "What needs doing?")
+web.Body().Append(field)
+web.Element add = web.Make("button")
+add.SetAttribute("id", "add")
+add.SetText("Add")
+web.Body().Append(add)
+web.Element list = web.Make("ul")
+list.SetAttribute("id", "items")
+web.Body().Append(list)
+web.Element left = web.Make("p")
+left.SetAttribute("id", "left")
+web.Body().Append(left)
+web.Element filters = web.Make("div")
+filters.SetAttribute("id", "filters")
+web.Body().Append(filters)
+foreach (name in ["all", "active", "done"]) {
+    web.Element b = web.Make("button")
+    b.SetAttribute("data-filter", name)
+    b.SetText(name)
+    filters.Append(b)
+}
+
+add.On("click", own () => { Add() })
+field.On("keydown", own () => {
+    if (web.EventKey().AsStr() == "Enter") {
+        Add()
+    }
+})
+list.On("click", own () => { ListClick() })
+filters.On("click", own () => { FilterClick() })
+Render()
+web.Run()

@@ -6,6 +6,7 @@
 
 #include <cstring>
 #include <string>
+#include <vector>
 
 using namespace okay::okr;
 
@@ -86,6 +87,46 @@ okr_texture okr_create_texture(okr_renderer* r, int32_t w, int32_t h, const void
     TextureDesc td; td.width = w; td.height = h; td.sampler = Sampler(linear, clamp, 0);
     return okr_texture{d->CreateTexture(td, rgba).id};
 }
+namespace {
+static_assert(OKR_FORMAT_RGBA8 == (int)TextureFormat::RGBA8 && OKR_FORMAT_RGBA16F == (int)TextureFormat::RGBA16F &&
+              OKR_FORMAT_BC1 == (int)TextureFormat::BC1 && OKR_FORMAT_BC7 == (int)TextureFormat::BC7 &&
+              OKR_FORMAT_BC6H == (int)TextureFormat::BC6H, "okr_format follows okr::TextureFormat");
+// A colour format number (okr_format), false for depth formats and anything else.
+bool ColorFormat(int32_t f, TextureFormat& out) {
+    if (f != OKR_FORMAT_RGBA8 && f != OKR_FORMAT_RGBA16F && (f < OKR_FORMAT_BC1 || f > OKR_FORMAT_BC7)) return false;
+    out = (TextureFormat)f;
+    return true;
+}
+} // namespace
+
+okr_texture okr_create_texture_levels(okr_renderer* r, const okr_texture_desc* desc, const okr_texture_level* levels, int32_t count) {
+    Device* d = Dev(r);
+    if (!d || !desc) return okr_texture{0xffff};
+    r->error.clear();
+    TextureDesc td;
+    if (!ColorFormat(desc->format, td.format)) { r->error = "not a texture format"; return okr_texture{0xffff}; }
+    if (count < 1 || count > 16 || !levels) { r->error = "1 to 16 levels"; return okr_texture{0xffff}; }
+    td.width = desc->width; td.height = desc->height;
+    td.cube = desc->cube != 0;
+    td.sampler = Sampler(desc->linear, desc->clamp, 0);
+    std::vector<TextureLevel> lv((std::size_t)count * (td.cube ? 6u : 1u));
+    for (std::size_t i = 0; i < lv.size(); ++i) lv[i] = TextureLevel{levels[i].data, levels[i].bytes};
+    const TextureHandle t = d->CreateTextureLevels(td, lv.data(), count);
+    if (!t.Valid()) r->error = d->LastError();
+    return okr_texture{t.id};
+}
+
+int32_t okr_format_usable(const okr_renderer* r, int32_t format, int32_t cube) {
+    const Device* d = Dev(r);
+    TextureFormat f;
+    return d && ColorFormat(format, f) && TextureFormatUsable(d->GetCaps(), f, cube != 0) ? 1 : 0;
+}
+
+uint32_t okr_texture_level_bytes(int32_t format, int32_t w, int32_t h) {
+    TextureFormat f;
+    return ColorFormat(format, f) ? TextureLevelBytes(f, w, h) : 0u;
+}
+
 okr_target okr_create_target(okr_renderer* r, const okr_target_desc* desc) {
     Device* d = Dev(r);
     if (!d || !desc) return okr_target{0xffff};

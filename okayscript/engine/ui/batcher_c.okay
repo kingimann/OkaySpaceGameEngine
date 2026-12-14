@@ -1,0 +1,101 @@
+module batcher_c
+import okay.mem
+import engine.ui.batcher as ba
+
+// The C interface of batcher.okay (an `export "C"` list), as the other ports' `*_c.okay`. A batcher is a handle (0 is
+// none); an image is its entry's index. Rect, FRect, Vertex (20 bytes) and ColoredRect (20 bytes) are ui2d's; CopyArgs
+// is ba.CopyArgs (48 bytes: bool hasSrc, Rect src, double angle, bool hasCenter, FPoint center, int32_t flip); Event is
+// ba.Event (72 bytes).
+//   uint64_t okay_ui_batch_create()   void okay_ui_batch_destroy(uint64_t h)   (0 does nothing)
+//   int32_t  okay_ui_batch_load_image(h, int32_t w, int32_t hgt)              LoadTexture of a w x hgt image: the entry
+//   void     okay_ui_batch_color_mod(h, int32_t entry, uint8_t r, g, b)       SetTextureColorMod
+//   void     okay_ui_batch_alpha_mod(h, int32_t entry, uint8_t a)             SetTextureAlphaMod
+//   void     okay_ui_batch_image_filter(h, bool linear)   void okay_ui_batch_flush(h)
+//   void     okay_ui_batch_draw_color(h, uint8_t r, g, b, a)
+//   void     okay_ui_batch_fill_rect(h, Rect r)   fill_rect_f(h, FRect r)   draw_rect(h, Rect r)
+//   void     okay_ui_batch_fill_rects_f(h, const ColoredRect* q, uint64_t n)
+//   void     okay_ui_batch_draw_line(h, int32_t x0, y0, x1, y1)   draw_point(h, int32_t x, y)
+//   void     okay_ui_batch_clip(h, bool on, Rect r)   bool okay_ui_batch_get_clip(h, Rect* out)
+//   void     okay_ui_batch_scale(h, float s)
+//   void     okay_ui_batch_copy(h, int32_t entry, const CopyArgs* a, FRect dst)        Copy, CopyF, CopyEx, CopyExF
+//   void     okay_ui_batch_geometry(h, int32_t entry, const Vertex* v, uint64_t nv, const int32_t* idx, uint64_t ni, bool hasIdx)
+//   uint64_t okay_ui_batch_event_count(h)   void okay_ui_batch_event(h, uint64_t i, Event* out)
+//   void     okay_ui_batch_out_vertex(h, uint64_t i, Vertex* out)   int32_t okay_ui_batch_out_index(h, uint64_t i)
+// Our own code.
+
+function Create() -> unsigned long {
+    unsafe {
+        ptr<ba.Batcher> p = mem.Alloc(SizeOf<ba.Batcher>()) as ptr<ba.Batcher>
+        *p = ba.New()
+        return p as unsigned long
+    }
+}
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<ba.Batcher> p = h as ptr<ba.Batcher>
+        ba.Batcher b = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<ba.Batcher>())
+    }
+}
+function LoadImage(unsigned long h, int w, int hgt) -> int { unsafe { return ba.LoadImage(ref *(h as ptr<ba.Batcher>), w, hgt) } }
+function ColorMod(unsigned long h, int entry, unsigned char r, unsigned char g, unsigned char b) {
+    unsafe { ba.SetTextureColorMod(ref *(h as ptr<ba.Batcher>), entry, r, g, b) }
+}
+function AlphaMod(unsigned long h, int entry, unsigned char a) {
+    unsafe { ba.SetTextureAlphaMod(ref *(h as ptr<ba.Batcher>), entry, a) }
+}
+function ImageFilter(unsigned long h, bool linear) { unsafe { ba.SetImageFilter(ref *(h as ptr<ba.Batcher>), linear) } }
+function Flush(unsigned long h) { unsafe { ba.Flush(ref *(h as ptr<ba.Batcher>)) } }
+function DrawColor(unsigned long h, unsigned char r, unsigned char g, unsigned char b, unsigned char a) {
+    unsafe { ba.SetDrawColor(ref *(h as ptr<ba.Batcher>), r, g, b, a) }
+}
+function FillRect(unsigned long h, ba.Rect r) { unsafe { ba.FillRect(ref *(h as ptr<ba.Batcher>), r) } }
+function FillRectF(unsigned long h, ba.FRect r) { unsafe { ba.FillRectF(ref *(h as ptr<ba.Batcher>), r) } }
+function DrawRect(unsigned long h, ba.Rect r) { unsafe { ba.DrawRect(ref *(h as ptr<ba.Batcher>), r) } }
+function FillRectsF(unsigned long h, ba.ColoredRect[] q) { unsafe { ba.FillRectsF(ref *(h as ptr<ba.Batcher>), q) } }
+function DrawLine(unsigned long h, int x0, int y0, int x1, int y1) {
+    unsafe { ba.DrawLine(ref *(h as ptr<ba.Batcher>), x0, y0, x1, y1) }
+}
+function DrawPoint(unsigned long h, int x, int y) { unsafe { ba.DrawPoint(ref *(h as ptr<ba.Batcher>), x, y) } }
+function Clip(unsigned long h, bool on, ba.Rect r) { unsafe { ba.SetClipRect(ref *(h as ptr<ba.Batcher>), on, r) } }
+function GetClip(unsigned long h, ref ba.Rect out) -> bool { unsafe { return ba.GetClipRect(*(h as ptr<ba.Batcher>), ref out) } }
+function Scale(unsigned long h, float s) { unsafe { ba.SetScale(ref *(h as ptr<ba.Batcher>), s) } }
+function Copy(unsigned long h, int entry, ref ba.CopyArgs a, ba.FRect d) {
+    unsafe { ba.Copy(ref *(h as ptr<ba.Batcher>), entry, a, d.x, d.y, d.w, d.h) }
+}
+function Geometry(unsigned long h, int entry, ba.Vertex[] v, int[] idx, bool hasIdx) {
+    unsafe { ba.Geometry(ref *(h as ptr<ba.Batcher>), entry, v, idx, hasIdx) }
+}
+function EventCount(unsigned long h) -> unsigned long { unsafe { return (*(h as ptr<ba.Batcher>)).events.Length() } }
+function GetEvent(unsigned long h, unsigned long i, ref ba.Event out) { unsafe { out = (*(h as ptr<ba.Batcher>)).events[i] } }
+function OutVertex(unsigned long h, unsigned long i, ref ba.Vertex out) {
+    unsafe { out = (*(h as ptr<ba.Batcher>)).outVerts[i] }
+}
+function OutIndex(unsigned long h, unsigned long i) -> int { unsafe { return (*(h as ptr<ba.Batcher>)).outIdx[i] } }
+
+export "C" "okay_ui_batch_" {
+    create = Create
+    destroy = Destroy
+    load_image = LoadImage
+    color_mod = ColorMod
+    alpha_mod = AlphaMod
+    image_filter = ImageFilter
+    flush = Flush
+    draw_color = DrawColor
+    fill_rect = FillRect
+    fill_rect_f = FillRectF
+    draw_rect = DrawRect
+    fill_rects_f = FillRectsF
+    draw_line = DrawLine
+    draw_point = DrawPoint
+    clip = Clip
+    get_clip = GetClip
+    scale = Scale
+    copy = Copy
+    geometry = Geometry
+    event_count = EventCount
+    event = GetEvent
+    out_vertex = OutVertex
+    out_index = OutIndex
+}

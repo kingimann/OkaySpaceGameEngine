@@ -1,0 +1,84 @@
+# Move 8 of the editor/main.cpp split (docs/engine/modularization_plan.md Part B): section 38, the UI overlay and UI
+# widget editing in the Scene view (TTF and bitmap text, anchor pips and handles, the loading-screen preview,
+# DrawUIOverlay, the world-space UI projector, align / distribute, EditUIWidgets) -> editor/SceneUIEdit.hpp/.cpp.
+# Check it with (the parent of the move 8 commit):
+#   python3 scripts/check_pure_move.py --base <move 8 commit>~1 --head <move 8 commit> --source editor/main.cpp \
+#       --dest editor/SceneUIEdit.hpp --dest editor/SceneUIEdit.cpp --dest editor/MainShared.hpp \
+#       --rules docs/editor/main_split/08_scene_ui_edit.rules
+
+# Names main.cpp uses: `static` dropped (external linkage), declared in SceneUIEdit.hpp; default arguments move to
+# the declarations (C++ allows them in one place only).
+# (the two middle lines of DrawBitmapText's head: the checker pairs the unchanged copies in the header with the
+# removed lines, so the edited definition lines are listed as additions)
+add: ^ +float px, ImU32 col, float letterSp, float lineSp,$
+add: ^ +bool italic, bool gradient, ImU32 col2,$
+change: okay::TtfFont* ttf = nullptr) { ==> okay::TtfFont* ttf) {
+change: static void UIHandlePositions(ImVec2 a, ImVec2 b, ImVec2 out[8]) { ==> void UIHandlePositions(ImVec2 a, ImVec2 b, ImVec2 out[8]) {
+change: static Camera* SceneCamera(Scene& s) { ==> Camera* SceneCamera(Scene& s) {
+change: static void DrawLoadingScreenCmds(ImDrawList* dl, const okay::LoadingScreen& ls, ImVec2 pos, ImVec2 size, ==> void DrawLoadingScreenCmds(ImDrawList* dl, const okay::LoadingScreen& ls, ImVec2 pos, ImVec2 size,
+change: static void SetEditorWorldUIProjector(EditorState& ed, ImVec2 canvasSize, ==> void SetEditorWorldUIProjector(EditorState& ed, ImVec2 canvasSize,
+change: static void AlignUISelection(EditorState& ed, int mode, float W, float H) { ==> void AlignUISelection(EditorState& ed, int mode, float W, float H) {
+change: static void DistributeUISelection(EditorState& ed, bool horiz, float W, float H) { ==> void DistributeUISelection(EditorState& ed, bool horiz, float W, float H) {
+change: bool hovered, ImGuiIO& io, bool uiOnly = false) { ==> bool hovered, ImGuiIO& io, bool uiOnly) {
+# main.cpp's forward declaration of DrawLoadingScreenCmds (with its default argument) becomes the declaration in
+# SceneUIEdit.hpp; struct SceneUIRects moved into the header whole.
+drop: ^ +float previewTime = -1\.0f\);$
+add: ^ +float previewTime = -1\.0f\);$
+change: static void DrawLoadingScreenCmds(ImDrawList* dl, const okay::LoadingScreen& ls, ImVec2 pos, ImVec2 size, ==> void DrawLoadingScreenCmds(ImDrawList* dl, const okay::LoadingScreen& ls, ImVec2 pos, ImVec2 size,
+add: ^void DrawBitmapText\(ImDrawList\* dl, const std::string& text, float ox, float oy,$
+add: ^ +float px, ImU32 col, float letterSp = 0\.0f, float lineSp = 0\.0f,$
+add: ^ +bool italic = false, bool gradient = false, ImU32 col2 = 0,$
+add: ^ +okay::TtfFont\* ttf = nullptr\);$
+add: ^void UIHandlePositions\(ImVec2 a, ImVec2 b, ImVec2 out\[8\]\);$
+add: ^okay::Camera\* SceneCamera\(okay::Scene& s\);$
+add: ^extern SceneUIRects g_sceneUIRects;$
+add: ^extern SceneUIRects g_gameUIRects;$
+add: ^void DrawUIOverlay\(okay::editor::EditorState& ed, ImDrawList\* dl, ImVec2 canvasPos,$
+add: ^ +ImVec2 canvasSize, bool gameView\);$
+add: ^void SetEditorWorldUIProjector\(okay::editor::EditorState& ed, ImVec2 canvasSize,$
+add: ^ +bool view3D, bool gameView\);$
+add: ^void AlignUISelection\(okay::editor::EditorState& ed, int mode, float W, float H\);$
+add: ^void DistributeUISelection\(okay::editor::EditorState& ed, bool horiz, float W, float H\);$
+add: ^void EditUIWidgets\(okay::editor::EditorState& ed, ImVec2 canvasPos, ImVec2 canvasSize,$
+add: ^ +bool hovered, ImGuiIO& io, bool uiOnly = false\);$
+add: ^namespace okay \{ class TtfFont; class LoadingScreen; class Camera; class Scene; \}$
+
+# What the moved code still uses from main.cpp, declared in MainShared.hpp: the UI editor's state (already external),
+# the painter, the near clip, and three item helpers that lose `static` (DrawItemTipIm's default arguments move to
+# its declaration). The `inline` ApplyUIEditZoom moved into MainShared.hpp whole (both files call it).
+drop: ^static okay::ui2d::Tex ItemThumb\(const std::string& path\) \{ return path\.empty\(\) \? nullptr : GetThumb\(path\); \}$
+add: ^okay::ui2d::Tex ItemThumb\(const std::string& path\) \{ return path\.empty\(\) \? nullptr : GetThumb\(path\); \}$
+drop: ^static void DrawItemIconIm\(ImDrawList\* dl, ImVec2 p0, ImVec2 p1, const std::string& folder, const std::string& item\) \{$
+add: ^void DrawItemIconIm\(ImDrawList\* dl, ImVec2 p0, ImVec2 p1, const std::string& folder, const std::string& item\) \{$
+drop: ^static void DrawItemTipIm\(ImDrawList\* dl, ImVec2 origin, okay::Vec2 m, const okay::ItemTip& tip,$
+add: ^void DrawItemTipIm\(ImDrawList\* dl, ImVec2 origin, okay::Vec2 m, const okay::ItemTip& tip,$
+drop: ^ +ImU32 bg, ImU32 text, float viewW = 0\.0f, float viewH = 0\.0f\) \{$
+add: ^ +ImU32 bg, ImU32 text, float viewW, float viewH\) \{$
+add: ^ +ImU32 bg, ImU32 text, float viewW = 0\.0f, float viewH = 0\.0f\);$
+add: ^okay::ui2d::Tex ItemThumb\(const std::string& path\);$
+add: ^void DrawItemIconIm\(ImDrawList\* dl, ImVec2 p0, ImVec2 p1, const std::string& folder, const std::string& item\);$
+add: ^void DrawItemTipIm\(ImDrawList\* dl, ImVec2 origin, okay::Vec2 m, const okay::ItemTip& tip,$
+add: ^extern okay::pb::Renderer\* g_sdlRenderer;$
+add: ^extern float g_editorNear;$
+add: ^extern bool g_uiSmartSnap;$
+add: ^extern bool g_uiShowSubdiv;$
+add: ^extern int  g_uiSubdivX;$
+add: ^extern int  g_uiSubdivY;$
+add: ^extern int   g_uiGrid;$
+add: ^extern float g_uiSnapDist;$
+add: ^extern float g_uiEditZoom;$
+add: ^extern ImVec2 g_uiEditPan;$
+add: ^extern float g_uiGuideX;$
+add: ^extern float g_uiGuideY;$
+add: ^extern bool  g_uiDragRawValid;$
+add: ^extern bool  g_uiResizeRawValid;$
+add: ^extern float g_uiResizeRaw\[4\];$
+add: ^extern okay::Vec2  g_uiDragRaw;$
+add: ^extern okay::GameObject\* g_uiDragTarget;$
+add: ^extern std::string g_uiDragTargetGuid;$
+add: ^extern bool  g_uiHandled;$
+add: ^extern int   g_uiResizeHandle;$
+add: ^extern bool   g_uiMarquee;$
+add: ^extern bool   g_uiMarqueeAdd;$
+add: ^extern ImVec2 g_uiMarqueeA, g_uiMarqueeB;$
+add: ^namespace okay \{ struct ItemTip; class TtfFont; \}$

@@ -1,0 +1,1 @@
+bad/const_generic_not_type.okay:6:9: error OS2002: `N` is a number (a `const` type parameter, here 2), not a type (in Fixed<int, 2>.Wrong, used at bad/const_generic_not_type.okay:13:13)

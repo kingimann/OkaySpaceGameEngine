@@ -1,0 +1,141 @@
+# OkayVS graph (edited in the Visual Script editor)
+#ob 1 ids 26 s 4
+decl score Number scene "1"
+node 1 OnUpdate
+pos 1 1224 82
+entry OnUpdate 1
+node 2 Key "right exact"
+pos 2 64 82
+node 3 Key "right exact"
+pos 3 64 226
+node 4 Or
+pos 4 354 82
+node 5 Key "left exact"
+pos 5 64 370
+node 6 Key "left exact"
+pos 6 64 514
+node 7 Or
+pos 7 354 222
+node 8 Sub
+pos 8 644 82
+node 9 Mul
+default 9 1 5
+pos 9 934 82
+node 10 FrameTime
+pos 10 934 222
+node 11 Mul
+pos 11 1224 196
+node 12 Key "up exact"
+pos 12 64 658
+node 13 Key "up exact"
+pos 13 64 802
+node 14 Or
+pos 14 354 362
+node 15 Key "down exact"
+pos 15 64 946
+node 16 Key "down exact"
+pos 16 64 1090
+node 17 Or
+pos 17 354 502
+node 18 Sub
+pos 18 644 222
+node 19 Mul
+default 19 1 5
+pos 19 934 336
+node 20 Mul
+pos 20 1224 336
+node 21 MoveByXYZ
+default 21 2 0
+pos 21 1514 82
+node 22 OnOverlapBegin
+pos 22 64 1428
+entry OnOverlapBegin 22
+node 23 AddSceneVar score
+default 23 0 3
+pos 23 354 1428
+node 24 SetOn self
+default 24 0 0
+pos 24 934 1428
+node 25 PlaySound
+pos 25 644 1428
+exec 1 0 21
+exec 22 0 23
+exec 23 0 25
+exec 25 0 24
+data 4 0 2 0
+data 4 1 3 0
+data 7 0 5 0
+data 7 1 6 0
+data 8 0 4 0
+data 8 1 7 0
+data 9 0 8 0
+data 11 0 9 0
+data 11 1 10 0
+data 14 0 12 0
+data 14 1 13 0
+data 17 0 15 0
+data 17 1 16 0
+data 18 0 14 0
+data 18 1 17 0
+data 19 0 18 0
+data 20 0 19 0
+data 20 1 10 0
+data 21 0 11 0
+data 21 1 20 0
+comment 40 40 1728 1266 1 "Move with keys: arrows, 5 steps a second"
+comment 40 1386 1148 236 1 "Collect: gives 3 point(s), then hides"
+#ob section s1 okay.core/move.keys 1 "axes=all;keys=arrows;speed=5" parts -
+#ob node 1 s1 u OnUpdate live "" ""
+#ob node 2 s1 ra Key live "right exact" ""
+#ob node 3 s1 rb Key live "right exact" ""
+#ob node 4 s1 ro Or live "" ""
+#ob node 5 s1 la Key live "left exact" ""
+#ob node 6 s1 lb Key live "left exact" ""
+#ob node 7 s1 lo Or live "" ""
+#ob node 8 s1 c Sub live "" ""
+#ob node 9 s1 d Mul live "" "B=5"
+#ob node 10 s1 e FrameTime live "" ""
+#ob node 11 s1 f Mul live "" ""
+#ob node 12 s1 ua Key live "up exact" ""
+#ob node 13 s1 ub Key live "up exact" ""
+#ob node 14 s1 uo Or live "" ""
+#ob node 15 s1 da Key live "down exact" ""
+#ob node 16 s1 db Key live "down exact" ""
+#ob node 17 s1 do Or live "" ""
+#ob node 18 s1 i Sub live "" ""
+#ob node 19 s1 j Mul live "" "B=5"
+#ob node 20 s1 k Mul live "" ""
+#ob node 21 s1 t MoveByXYZ live "" "Z=0"
+#ob wire s1 w ro 0 ra 0 live
+#ob wire s1 w ro 1 rb 0 live
+#ob wire s1 w lo 0 la 0 live
+#ob wire s1 w lo 1 lb 0 live
+#ob wire s1 w c 0 ro 0 live
+#ob wire s1 w c 1 lo 0 live
+#ob wire s1 w d 0 c 0 live
+#ob wire s1 w f 0 d 0 live
+#ob wire s1 w f 1 e 0 live
+#ob wire s1 w uo 0 ua 0 live
+#ob wire s1 w uo 1 ub 0 live
+#ob wire s1 w do 0 da 0 live
+#ob wire s1 w do 1 db 0 live
+#ob wire s1 w i 0 uo 0 live
+#ob wire s1 w i 1 do 0 live
+#ob wire s1 w j 0 i 0 live
+#ob wire s1 w k 0 j 0 live
+#ob wire s1 w k 1 e 0 live
+#ob wire s1 w t 0 f 0 live
+#ob wire s1 w t 1 k 0 live
+#ob wire s1 x u 0 t live
+#ob frame s1 0 40 40 1728 1266 "Move with keys: arrows, 5 steps a second" fe67
+#ob section s2 okay.core/score.keep 1 "start=1" parts -
+#ob section s3 okay.core/pickup.score 1 "points=3;sound=yes;who=anything" parts Trigger,Audio
+#ob node 22 s3 touch OnOverlapBegin live "" ""
+#ob node 23 s3 add AddSceneVar live "{slot:score.total}" "Amount=3"
+#ob node 24 s3 hide SetOn live "self" "On=0"
+#ob node 25 s3 play PlaySound live "" ""
+#ob wire s3 x touch 0 add live
+#ob wire s3 x add 0 play live
+#ob wire s3 x play 0 hide live
+#ob frame s3 1 40 1386 1148 236 "Collect: gives 3 point(s), then hides" 64c8
+#ob var score.total scene score s2,s3 "1"

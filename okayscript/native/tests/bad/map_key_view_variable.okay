@@ -1,0 +1,9 @@
+module map_key_view_variable
+
+// Only a text literal is made into a `Map<string, V>`'s `string` key (design note 215): a string_view variable is
+// refused (OS2002); write string(k), or use a `Map<string_view, V>`.
+function main() {
+    Map<string, long> m = {"a": 1}
+    string_view k = "a"
+    print(m.Has(k))
+}

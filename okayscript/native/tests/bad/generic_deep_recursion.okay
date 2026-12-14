@@ -1,0 +1,16 @@
+module bad
+
+struct W<T> {
+    public T inner
+}
+
+function Deep<T>(T value, int n) -> int {
+    if (n == 0) {
+        return 0
+    }
+    return Deep(W<T> { inner = value }, n - 1)
+}
+
+function main() {
+    print(Deep(1, 3))
+}

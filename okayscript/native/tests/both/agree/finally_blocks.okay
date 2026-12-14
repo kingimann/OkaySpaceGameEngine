@@ -1,0 +1,52 @@
+// `finally` (S-103, design note 212): its block runs however the `try` block is left: at its end, by an error a
+// `catch` takes, by an error that goes on, by `return` and by `break`. Natively it is a `defer` of the block.
+enum E {
+    Fail,
+}
+
+function Step(long n) -> long throws E {
+    if (n == 2) {
+        throw E.Fail
+    }
+    return n
+}
+
+function Run(long n) -> long throws E {
+    try {
+        print($"step {try Step(n)}")
+    } finally {
+        print($"cleanup {n}")
+    }
+    return n
+}
+
+function Early(long n) -> long {
+    try {
+        if (n > 0) {
+            return n * 10
+        }
+    } finally {
+        print("left early")
+    }
+    return 0
+}
+
+for (long i = 1; i <= 3; i++) {
+    try {
+        print(try Run(i))
+    } catch (E e) {
+        print("caught")
+    } finally {
+        print($"round {i}")
+    }
+}
+print(Early(4))
+for (long k = 0; k < 5; k++) {
+    try {
+        if (k == 1) {
+            break
+        }
+    } finally {
+        print($"loop {k}")
+    }
+}

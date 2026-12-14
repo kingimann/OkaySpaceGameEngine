@@ -1,0 +1,149 @@
+module engine.okayinput.gestures_c
+import okay.mem
+import engine.okayinput.gestures as g
+
+// The C interface of gestures.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. A recogniser
+// is a handle (0 is none); Settings, Event and V2 have the C layouts the comments in gestures.okay give.
+//   uint64_t okay_input_gesture_create()                        a recogniser with the default settings
+//   void     okay_input_gesture_destroy(uint64_t h)              (0 does nothing)
+//   void     okay_input_gesture_reset(uint64_t h)
+//   void     okay_input_gesture_set_settings(uint64_t h, Settings s)
+//   uint64_t okay_input_gesture_feed(uint64_t h, int64_t id, int32_t phase, float x, float y, double time,
+//                                    Event* out, uint64_t room)  the gestures made: all counted, at most `room` written
+//   uint64_t okay_input_gesture_advance(uint64_t h, double time, Event* out, uint64_t room)
+//   bool     okay_input_gesture_tracking(uint64_t h, int64_t id)
+//   void     okay_input_gesture_cancel(uint64_t h, int64_t id)
+//   void     okay_input_gesture_drop_except(uint64_t h, const int64_t* live, uint64_t n)
+//   float    okay_input_gesture_pinch_scale / twist (uint64_t h);   bool okay_input_gesture_pinching(uint64_t h)
+//   int32_t  okay_input_gesture_name_index(const uint8_t* name, uint64_t n)
+//   uint64_t okay_input_gesture_name_key / name_label(int32_t index, uint8_t* out, uint64_t room)  the whole length
+//   bool     okay_input_gesture_matches(int32_t kind, int32_t dirName, int32_t name)
+//   V2       okay_input_fling_track(V2 velocity, V2 moved, float dt)
+//   V2       okay_input_fling_step(V2* velocity, float friction, float dt)
+//   V2       okay_input_touch_target_reach(V2 drawn, float minSize)
+// Our own code.
+
+function Create() -> unsigned long {
+    unsafe {
+        ptr<g.Recognizer> h = mem.Alloc(SizeOf<g.Recognizer>()) as ptr<g.Recognizer>
+        *h = g.New()
+        return h as unsigned long
+    }
+}
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<g.Recognizer> p = h as ptr<g.Recognizer>
+        g.Recognizer r = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<g.Recognizer>())
+    }
+}
+function Reset(unsigned long h) {
+    unsafe {
+        ptr<g.Recognizer> p = h as ptr<g.Recognizer>
+        g.Reset(ref *p)
+    }
+}
+function SetSettings(unsigned long h, g.Settings s) {
+    unsafe {
+        ptr<g.Recognizer> p = h as ptr<g.Recognizer>
+        (*p).settings = s
+    }
+}
+function CopyOut(List<g.Event> ev, g.Event[] out) -> unsigned long {
+    for (unsigned long i = 0; i < ev.Length() && i < out.length; i++) { out[i] = ev[i] }
+    return ev.Length()
+}
+function Feed(unsigned long h, long id, int phase, float x, float y, double time, g.Event[] out) -> unsigned long {
+    List<g.Event> ev = List<g.Event>()
+    unsafe {
+        ptr<g.Recognizer> p = h as ptr<g.Recognizer>
+        g.Feed(ref *p, g.Sample { id = id, phase = phase, x = x, y = y, time = time }, ref ev)
+    }
+    return CopyOut(ev, out)
+}
+function Advance(unsigned long h, double time, g.Event[] out) -> unsigned long {
+    List<g.Event> ev = List<g.Event>()
+    unsafe {
+        ptr<g.Recognizer> p = h as ptr<g.Recognizer>
+        g.Advance(ref *p, time, ref ev)
+    }
+    return CopyOut(ev, out)
+}
+function Tracking(unsigned long h, long id) -> bool {
+    unsafe {
+        ptr<g.Recognizer> p = h as ptr<g.Recognizer>
+        return g.Tracking(*p, id)
+    }
+}
+function Cancel(unsigned long h, long id) {
+    unsafe {
+        ptr<g.Recognizer> p = h as ptr<g.Recognizer>
+        g.Cancel(ref *p, id)
+    }
+}
+function DropExcept(unsigned long h, long[] live) {
+    unsafe {
+        ptr<g.Recognizer> p = h as ptr<g.Recognizer>
+        g.DropExcept(ref *p, live)
+    }
+}
+function PinchScale(unsigned long h) -> float {
+    unsafe {
+        ptr<g.Recognizer> p = h as ptr<g.Recognizer>
+        return (*p).pinchScale
+    }
+}
+function Twist(unsigned long h) -> float {
+    unsafe {
+        ptr<g.Recognizer> p = h as ptr<g.Recognizer>
+        return (*p).twist
+    }
+}
+function Pinching(unsigned long h) -> bool {
+    unsafe {
+        ptr<g.Recognizer> p = h as ptr<g.Recognizer>
+        return (*p).pinching
+    }
+}
+function NameIndex(unsigned char[] name) -> int {
+    string s = string()
+    for (unsigned long i = 0; i < name.length; i++) { s.PushByte(name[i]) }
+    return g.NameIndex(s)
+}
+function TextOut(string_view t, unsigned char[] out) -> unsigned long {
+    for (unsigned long i = 0; i < t.length && i < out.length; i++) { out[i] = t[i] }
+    return t.length
+}
+function NameKey(int index, unsigned char[] out) -> unsigned long { return TextOut(g.NameKey(index), out) }
+function NameLabel(int index, unsigned char[] out) -> unsigned long { return TextOut(g.NameLabel(index), out) }
+function Matches(int kind, int dirName, int name) -> bool { return g.Matches(kind, dirName, name) }
+
+export "C" "okay_input_gesture_" {
+    create = Create
+    destroy = Destroy
+    reset = Reset
+    set_settings = SetSettings
+    feed = Feed
+    advance = Advance
+    tracking = Tracking
+    cancel = Cancel
+    drop_except = DropExcept
+    pinch_scale = PinchScale
+    twist = Twist
+    pinching = Pinching
+    name_index = NameIndex
+    name_key = NameKey
+    name_label = NameLabel
+    matches = Matches
+}
+
+function FlingTrack(g.V2 velocity, g.V2 moved, float dt) -> g.V2 { return g.FlingTrack(velocity, moved, dt) }
+function FlingStep(ref g.V2 velocity, float friction, float dt) -> g.V2 { return g.FlingStep(ref velocity, friction, dt) }
+function TouchTargetReach(g.V2 drawn, float minSize) -> g.V2 { return g.TouchTargetReach(drawn, minSize) }
+
+export "C" "okay_input_" {
+    fling_track = FlingTrack
+    fling_step = FlingStep
+    touch_target_reach = TouchTargetReach
+}

@@ -1,0 +1,3 @@
+// `None` with nothing to say which `T?` (OS2053, design note 138).
+var z = None
+print(1)

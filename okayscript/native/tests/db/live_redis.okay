@@ -1,0 +1,243 @@
+module live_redis
+import okay.db
+import okay.db.redis as redis
+import okay.os
+
+// okay.db.redis against a real Redis server (live_redis.sh starts one on a free port in a temp folder and gives the
+// port in REDIS_PORT). What is printed does not depend on timing or on the server's own ordering (set members are
+// sorted; error replies show their kind, the first word, only).
+
+function Opt(string? v) -> string {
+    match (v) {
+        Has(t) => return $"\"{t}\""
+        None => return string("None")
+    }
+}
+
+function Code(db.DbError e) -> string {
+    match (e) {
+        Query(code, m) => return $"Query {code}"
+        _ => return db.Describe(e)
+    }
+}
+
+function Joined(List<string> items) -> string {
+    string out = string("[")
+    for (unsigned long i = 0; i < items.Length(); i++) {
+        if (i > 0) {
+            out.Append(", ")
+        }
+        out.Append(items.Get(i).AsStr())
+    }
+    out.Append("]")
+    return out
+}
+
+function Run(unsigned short port) throws db.DbError {
+    redis.Client c = try redis.Connect("127.0.0.1", port, 5000)
+    print($"PING: {try c.Ping()}")
+    try c.Select(3)
+    try c.Call(["FLUSHDB"])
+
+    // strings
+    try c.Set("greeting", "hello")
+    print($"GET greeting: {Opt(try c.Get("greeting"))}")
+    print($"GET missing: {Opt(try c.Get("missing"))}")
+    string binary = string("a\r\n*1\r\n$8\r\nFLUSHALL\r\n")
+    binary.PushByte(0)
+    binary.PushByte(255)
+    try c.Set("bin", binary.AsStr())
+    string? back = try c.Get("bin")
+    print($"binary value with CR LF, a command, 0 and 255 back the same: {(back ?? string("")).AsStr() == binary.AsStr()}")
+    print($"greeting still there (no FLUSHALL ran): {try c.Exists("greeting")}")
+    string big = string("")
+    for (unsigned long i = 0; i < 1000000; i++) {
+        big.PushByte((33 + i % 90) as unsigned char)
+    }
+    try c.Set("big", big.AsStr())
+    string? bigBack = try c.Get("big")
+    print($"1 MB value back the same: {(bigBack ?? string("")).AsStr() == big.AsStr()}")
+    try c.Set("temp", "x", 100)
+    long ttl = try c.Ttl("temp")
+    print($"SET EX 100, TTL in 1..100: {ttl > 0 && ttl <= 100}")
+    print($"TTL greeting (no expiry): {try c.Ttl("greeting")}, TTL missing: {try c.Ttl("missing")}")
+    print($"EXPIRE greeting 50: {try c.Expire("greeting", 50)}, EXPIRE missing: {try c.Expire("missing", 50)}")
+    print($"INCR n: {try c.Incr("n")}, INCRBY n 41: {try c.IncrBy("n", 41)}, INCRBY n -2: {try c.IncrBy("n", -2)}")
+    print($"DEL n: {try c.Del("n")}, DEL n again: {try c.Del("n")}, EXISTS n: {try c.Exists("n")}")
+
+    // hashes, lists, sets
+    print($"HSET h name ann: {try c.HSet("h", "name", "ann")}, HSET h name bea: {try c.HSet("h", "name", "bea")}")
+    try c.HSet("h", "age", "7")
+    print($"HGET h name: {Opt(try c.HGet("h", "name"))}, HGET h none: {Opt(try c.HGet("h", "none"))}")
+    List<redis.Field> fields = try c.HGetAll("h")
+    for (unsigned long i = 0; i < fields.Length(); i++) {
+        print($"  {fields.Get(i).name} = {fields.Get(i).value}")
+    }
+    print($"RPUSH l b: {try c.RPush("l", "b")}, RPUSH l c: {try c.RPush("l", "c")}, LPUSH l a: {try c.LPush("l", "a")}")
+    print($"LRANGE l 0 -1: {Joined(try c.LRange("l", 0, -1))}, LRANGE l -2 -1: {Joined(try c.LRange("l", -2, -1))}")
+    print($"LPOP l: {Opt(try c.LPop("l"))}, RPOP l: {Opt(try c.RPop("l"))}, RPOP l: {Opt(try c.RPop("l"))}, RPOP l: {Opt(try c.RPop("l"))}")
+    print($"SADD s x: {try c.SAdd("s", "x")}, SADD s y: {try c.SAdd("s", "y")}, SADD s x: {try c.SAdd("s", "x")}")
+    List<string> members = try c.SMembers("s")
+    members.Sort()
+    print($"SMEMBERS s (sorted): {Joined(members)}, SISMEMBER s y: {try c.SIsMember("s", "y")}, z: {try c.SIsMember("s", "z")}")
+
+    // errors
+    try {
+        try c.LPush("greeting", "x")
+    } catch (db.DbError e) {
+        print($"LPUSH on a string: {Code(e)}")
+    }
+    try {
+        try c.Call(["NOSUCHCOMMAND", "a"])
+    } catch (db.DbError e) {
+        print($"an unknown command: {Code(e)}")
+    }
+    try {
+        try c.Incr("greeting")
+    } catch (db.DbError e) {
+        print($"INCR on text: {Code(e)}")
+    }
+    print($"still usable after errors: {try c.Ping()}")
+
+    // a pipeline of 100 commands and one that fails
+    redis.Pipeline p = redis.Pipeline()
+    for (int i = 0; i < 100; i++) {
+        p.Add(["INCR", "counter"])
+    }
+    p.Add(["LPOP", "counter"])
+    List<redis.Reply> replies = try c.Run(ref p)
+    print($"pipeline: {replies.Length()} replies, the 100th {redis.Show(replies.Get(99))}, the last {redis.Show(replies.Get(100)).StartsWith("-WRONGTYPE")}")
+
+    // transactions
+    try c.Multi()
+    try c.Call(["SET", "t", "10"])
+    try c.Call(["INCRBY", "t", "5"])
+    try c.Call(["GET", "t"])
+    List<redis.Reply>? ran = try c.Exec()
+    match (ran) {
+        Has(items) => {
+            string line = string("")
+            for (unsigned long i = 0; i < items.Length(); i++) {
+                line.Append(" ")
+                line.Append(redis.Show(items.Get(i)).AsStr())
+            }
+            print($"MULTI SET INCRBY GET EXEC:{line}")
+        }
+        None => print("EXEC aborted")
+    }
+    redis.Client other = try redis.Connect("127.0.0.1", port, 5000)
+    try other.Select(3)
+    try c.Watch(["t"])
+    try other.Set("t", "changed")
+    try c.Multi()
+    try c.Call(["INCR", "t"])
+    List<redis.Reply>? aborted = try c.Exec()
+    print($"EXEC after another client changed a watched key: {if (aborted is None) "aborted" else "ran"}, t = {Opt(try c.Get("t"))}")
+    try c.Multi()
+    try c.Call(["SET", "t", "never"])
+    try c.Discard()
+    print($"after DISCARD t = {Opt(try c.Get("t"))}")
+    try c.Multi()
+    try {
+        try c.Call(["SET", "onlyone"])
+    } catch (db.DbError e) {
+        print($"a wrong command inside MULTI: {Code(e)}")
+    }
+    try {
+        try c.Exec()
+    } catch (db.DbError e) {
+        print($"EXEC: {Code(e)}")
+    }
+
+    // databases
+    try other.Select(4)
+    print($"GET greeting in database 4: {Opt(try other.Get("greeting"))}")
+
+    // publish and subscribe, RESP2
+    redis.Client sub = try redis.Connect("127.0.0.1", port, 5000)
+    try sub.Subscribe(["news", "sport"])
+    try sub.PSubscribe(["weather.*"])
+    print($"subscribed: {sub.Subscriptions()}")
+    print($"PUBLISH news: {try c.Publish("news", "first")} receiver, PUBLISH weather.rain: {try c.Publish("weather.rain", "wet")}")
+    for (int i = 0; i < 2; i++) {
+        redis.Message? m = try sub.NextMessage(2000)
+        match (m) {
+            Has(x) => print($"  {x.kind} {x.pattern} {x.channel} {x.payload}")
+            None => print("  no message")
+        }
+    }
+    redis.Message? none = try sub.NextMessage(100)
+    print($"nothing within 100 ms: {none is None}")
+    try sub.UnsubscribeAll()
+    print($"after UNSUBSCRIBE: {sub.Subscriptions()}")
+    try sub.PUnsubscribeAll()
+    print($"after PUNSUBSCRIBE: {sub.Subscriptions()}, PING: {try sub.Ping()}")
+
+    // RESP3
+    redis.Client c3 = try redis.Connect("127.0.0.1", port, 5000)
+    redis.Reply hello = try c3.Hello(3)
+    bool proto3 = false
+    match (hello) {
+        Map(pairs) => {
+            for (unsigned long i = 0; i + 1 < pairs.Length(); i = i + 2) {
+                if (redis.Show(pairs.Get(i)).AsStr() == "\"proto\"" && redis.Show(pairs.Get(i + 1)).AsStr() == ":3") {
+                    proto3 = true
+                }
+            }
+        }
+        _ => {}
+    }
+    print($"HELLO 3: a map with proto 3: {proto3}, protocol {c3.Protocol()}")
+    try c3.Select(3)
+    List<redis.Field> f3 = try c3.HGetAll("h")
+    print($"HGETALL h over RESP3: {f3.Length()} fields")
+    print($"SMEMBERS over RESP3: {redis.Show(try c3.Call(["SMEMBERS", "missing"]))}")
+    try c3.Call(["ZADD", "z", "1.5", "m"])
+    print($"ZSCORE (a double): {redis.Show(try c3.Call(["ZSCORE", "z", "m"]))}")
+    print($"GET missing (RESP3 null): {redis.Show(try c3.Call(["GET", "missing"]))}")
+    redis.Client sub3 = try redis.Connect("127.0.0.1", port, 5000)
+    try sub3.Hello(3)
+    try sub3.Subscribe(["live"])
+    print($"RESP3 subscriber, PING while subscribed: {try sub3.Ping()}")
+    print($"PUBLISH live: {try c.Publish("live", "pushed")}")
+    redis.Message? m3 = try sub3.NextMessage(2000)
+    match (m3) {
+        Has(x) => print($"  {x.kind} {x.channel} {x.payload}")
+        None => print("  no message")
+    }
+
+    // a password
+    try c.Call(["CONFIG", "SET", "requirepass", "s3cret"])
+    redis.Client locked = try redis.Connect("127.0.0.1", port, 5000)
+    try {
+        try locked.Ping()
+    } catch (db.DbError e) {
+        print($"PING without AUTH: {Code(e)}")
+    }
+    try {
+        try locked.Auth("wrong")
+    } catch (db.DbError e) {
+        print($"AUTH wrong: {Code(e)}")
+    }
+    try locked.Auth("s3cret")
+    print($"AUTH right, PING: {try locked.Ping()}")
+    try locked.AuthUser("default", "s3cret")
+    print("AUTH default s3cret: OK")
+    try locked.Call(["CONFIG", "SET", "requirepass", ""])
+    try c.Call(["FLUSHDB"])
+}
+
+function main() {
+    string text = string("")
+    if (!os.Env("REDIS_PORT", ref text)) {
+        print("REDIS_PORT is not set")
+        return
+    }
+    long port = 0
+    ParseI64(text.AsStr(), ref port)
+    try {
+        try Run(port as unsigned short)
+    } catch (db.DbError e) {
+        print($"unexpected: {db.Describe(e)}")
+    }
+}

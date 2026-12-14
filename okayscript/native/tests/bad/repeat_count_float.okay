@@ -1,0 +1,8 @@
+module bad
+
+function main() {
+    double x = 2.5
+    repeat x {
+        print(1)
+    }
+}

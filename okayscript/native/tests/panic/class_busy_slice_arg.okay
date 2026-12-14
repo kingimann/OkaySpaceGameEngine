@@ -1,0 +1,25 @@
+module class_busy_slice_arg
+
+// UH-1 (design note 30.6): a slice argument made from a List inside an object; the call replaces the List through
+// another reference to the object while it walks the slice: the program stops instead of reading freed items.
+class Bag {
+    public List<long> items
+    public constructor() {
+        items = List<long>()
+        for (long i = 0; i < 64; i++) { items.Push(7) }
+    }
+}
+
+function Sum(long[] s, Bag b) -> long {
+    b.items = List<long>()
+    long t = 0
+    foreach (x in s) { t += x }
+    return t
+}
+
+function main() {
+    var b = Bag()
+    var alias = b
+    print(b.items.Length())
+    print(Sum(b.items.Items(), alias))
+}

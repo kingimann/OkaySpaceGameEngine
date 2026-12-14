@@ -1,0 +1,42 @@
+module bit_not_vector
+
+// design note 112: `~v` on an integer SIMD vector turns every bit of every lane around, the same as v.Not() (design
+// note 61); the result has v's type. Each line below was worked out lane by lane: ~x is -x - 1 for a signed lane and
+// MAX - x for an unsigned one.
+
+function main() {
+    i32x4 a = i32x4(0, 1, -1, 2147483647)
+    i32x4 na = ~a
+    print(na[0])
+    print(na[1])
+    print(na[2])
+    print(na[3])
+    u8x16 b = u8x16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 254, 255)
+    u8x16 nb = ~b
+    print(nb[0])
+    print(nb[13])
+    print(nb[14])
+    print(nb[15])
+    i16x8 c = i16x8(-32768, 32767, 0, 5, -5, 100, -100, 1)
+    print((~c)[0])
+    print((~c)[1])
+    u64x2 d = u64x2(0, 18446744073709551615)
+    print((~d)[0])
+    print((~d)[1])
+    // the same bits as Not() for every integer vector type, and ~~v is v
+    i8x16 e = i8x16(1, -2, 3, -4, 5, -6, 7, -8, 9, -10, 11, -12, 13, -14, 127, -128)
+    u16x8 f = u16x8(0, 1, 65535, 32768, 7, 8, 9, 10)
+    u32x4 g = u32x4(0, 1, 4294967295, 2147483648)
+    i64x2 h = i64x2(-9223372036854775808, 9223372036854775807)
+    print(~a == a.Not() && ~b == b.Not() && ~c == c.Not() && ~d == d.Not())
+    print(~e == e.Not() && ~f == f.Not() && ~g == g.Not() && ~h == h.Not())
+    print(~~a == a && ~~e == e && ~~h == h)
+    // with the other bit operators: ~m & v keeps v's lanes where the mask m is 0
+    i32x4 m = i32x4(-1, 0, -1, 0)
+    i32x4 v = i32x4(10, 20, 30, 40)
+    i32x4 kept = ~m & v
+    print(kept[0])
+    print(kept[1])
+    print(kept[2])
+    print(kept[3])
+}

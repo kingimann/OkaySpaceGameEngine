@@ -1,0 +1,1 @@
+bad/number_two_dots_decl.okay:4:16: error OS1001: '1.2.3' is not a number (more than one '.')

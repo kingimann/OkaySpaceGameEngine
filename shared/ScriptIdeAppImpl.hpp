@@ -9,7 +9,10 @@
 #include "okay/UI/OkayUIDesign.hpp"
 #include "ScriptIdeApp.hpp"
 #include "ChildProcess.hpp"   // Run of a program: `okayscript run`, its output read while it runs
+#include "ScriptIdeLanguageServer.hpp"   // compiled OkayScript's errors, completion and hover from `okayscript lsp`
 #include "OkayUIAppKit.hpp"   // the colours, the dialog box, the tab strip
+#include "ScriptIdeRows.hpp"  // IdeSizes, FitFindBar: the fixed sizes at the host's UI scale (UI round 11)
+#include "HierarchyPanelModel.hpp"   // okaypanels::HierEllipsize: text cut to a width, never inside a character
 #include "okay/UI/OkayUI.hpp"
 
 #include <algorithm>
@@ -21,6 +24,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <map>
 #include <set>
 #include <sstream>
@@ -31,6 +35,7 @@ namespace fs = std::filesystem;
 namespace UI = OkayUI;
 
 std::string EngineLanguageOf(const std::string& path);   // ScriptIdeApp.cpp
+std::string LanguageTitle(const std::string& language);  // ScriptIdeAppScene.cpp: "OkayScript (.okay)" for "okayscript"
 
 namespace appdetail {
 // The colours, the dialog box and the tab strip are the OkayUI apps' shared ones (OkayUIAppKit.hpp); the colours follow the design in
@@ -69,12 +74,14 @@ inline bool WriteText(const std::string& path, const std::string& text) {
     return true;
 }
 
+/// `text` cut to `maxW` pixels of the UI font, with "..." (the shared helper: whole characters only, so a name with an accented or
+/// non-Latin letter never ends in a broken one; a binary search, not one measurement per byte dropped).
 inline std::string Fit(const std::string& text, float maxW) {
-    if (UI::CalcTextWidth(text.c_str()) <= maxW) return text;
-    std::string t = text;
-    while (!t.empty() && UI::CalcTextWidth((t + "...").c_str()) > maxW) t.pop_back();
-    return t + "...";
+    // a name cut right after its dot ("Enemy." and "...") would read as four dots: the name's own dot is left out there
+    return okayscriptide::TidyCutName(okaypanels::HierEllipsize(text, maxW, [](const std::string& t) { return UI::CalcTextWidth(t.c_str()); }, "...", -1.0e30f));
 }
+
+using okayscriptide::TipLines;   // a long text broken into lines for a tooltip (ScriptIdeRows.hpp)
 
 inline std::string TimeText(std::int64_t ms) {
     const std::time_t t = (std::time_t)(ms / 1000);
@@ -116,10 +123,71 @@ struct ScriptIdeApp::Impl {
         std::vector<Symbol> outline;    // the file's symbols, for the sticky header and the breadcrumb
         std::string shownFind;          // what the widget highlights (the find bar's text; "" none)
         bool shownFindCase = false;
+        // compiled OkayScript and the language server (ScriptIdeAppCompiled.cpp)
+        std::string lspUri;             // what the server knows it as ("" = not sent)
+        unsigned lspSent = ~0u;         // the text version last sent
+        std::string lspText;            // that text (the diagnostics' columns are counted in it)
+        std::vector<Diagnostic> lspProblems;   // its diagnostics for the text sent last
+        bool lspChecked = false;        // they came at least once
+        bool hoverOwned = false;        // the widget's hover asks the server's answers (set every frame while it does)
+        mutable unsigned kindVersion = ~0u;   // Auto's answer (DetectRunKind) for this text version and language, worked out once
+        mutable std::string kindLanguage;
+        mutable RunKind kindDetected = RunKind::GameScript;
     };
 
     Config cfg;
     AppSettings settings;
+    // The host's UI scale (SetUiScale; the editor's, UI round 11, audit item 42): the fixed sizes below are written for 100% and
+    // follow it. The standalone Script Editor leaves it at 1, so its sizes are the old numbers exactly.
+    float uiScale = 1.0f;
+    okayscriptide::IdeSizes sz;
+    okayscriptide::FindBarRows fbRows;
+    float px(float v) const { return okayscriptide::IdePx(v, uiScale); }
+    // UI round 19: the app's rectangle this frame (the boxes beside the caret stay inside it), where the run of drawn tabs starts
+    // when they do not all fit, and what the Run toolbar shows in this row.
+    float appX = 0.0f, appY = 0.0f, appW = 0.0f, appH = 0.0f;
+    int tabFirst = 0;
+    okayscriptide::RunToolbarFit runFit;
+    // UI round 20: the rows of the bars and the bottom panel are laid out from measured widths (ScriptIdeRows.hpp: FitFindBarRow,
+    // FitFindFilesRow, FitNoticeBar, FitWorkRow, FitDebugColumns). The widths OkayUI gives its controls: a button is its text and
+    // 12 px on each side, a small button 6 px, a check box its square, 8 px and its text. The square's size is learned from the
+    // last check box drawn (a text line and 6 px until then, which is its size unless a host changes the frame padding).
+    float checkBoxW = 0.0f;
+    static float textW(const char* label) {   // the part of a label that is shown (before "##")
+        const char* cut = label ? std::strstr(label, "##") : nullptr;
+        return !label ? 0.0f : cut ? UI::CalcTextWidth(std::string(label, cut).c_str()) : UI::CalcTextWidth(label);
+    }
+    static float buttonW(const char* label) { return textW(label) + 24.0f; }
+    static float smallButtonW(const char* label) { return textW(label) + 12.0f; }
+    float checkW(const char* label) const { return (checkBoxW > 0.0f ? checkBoxW : UI::GetTextLineHeight() + 6.0f) + 8.0f + textW(label); }
+    /// The pointer is over this rectangle of the window being drawn (for a tooltip on text drawn by hand).
+    static bool hoverRect(float x, float y, float w, float h) {
+        return w > 0.0f && h > 0.0f && UI::IsWindowHovered() && UI::IsMouseHoveringRect(UI::Vec2(x, y), UI::Vec2(x + w, y + h));
+    }
+    /// `text` drawn at (x, y) cut to `maxW` with "..."; when it had to be cut, the whole text shows in a tooltip over it.
+    void fittedText(float x, float y, float maxW, UI::Color32 col, const std::string& text) const {
+        if (!(maxW > 0.0f) || text.empty()) return;
+        const std::string shown = Fit(text, maxW);
+        UI::GetWindowDrawList()->AddText(UI::Vec2(x, y), col, shown.c_str());
+        if (shown != text && hoverRect(x, y, maxW, UI::GetTextLineHeight())) UI::SetTooltip("%s", TipLines(text).c_str());
+    }
+    /// UI round 21: a line of text in the layout, cut to `maxW` with "..."; over a cut line the tooltip is the whole text, and
+    /// `tip` (when given) is shown under the pointer either way (after the whole text when the line was cut).
+    void fittedLine(const std::string& text, float maxW, const std::string& tip = std::string(), bool dim = false) const {
+        const std::string shown = Fit(text, std::max(0.0f, maxW));
+        if (dim) UI::TextDisabled(shown.c_str()); else UI::TextUnformatted(shown.c_str());
+        if (!UI::IsItemHovered() || (shown == text && tip.empty())) return;
+        const std::string all = shown == text ? tip : tip.empty() ? text : text + "\n" + tip;
+        UI::SetTooltip("%s", TipLines(all, 60).c_str());   // lines of 60 letters: it stays inside a narrow window at 150% too
+    }
+    // The three find options, drawn by one helper in the find bar, the sidebar's Search page and Find in Files (ScriptIdeAppNav.cpp).
+    void findOptionWidths(float longW[3], float shortW[3]) const;
+    void drawFindOption(int which, const char* idTail, FindOptions& opt, bool shortWords, float x, float y);
+    okayscriptide::FindBarFit fbFit;       // the find bar's rows for this frame's width (fitFindBar)
+    okayscriptide::ReplaceRowFit fbReplace;   // and its Replace row's (fitFindBar)
+    okayscriptide::NoticeBarFit cfFit;     // the "changed on disk" bar's (conflictHeight)
+    float fbToggleW = 0.0f;                // the Replace toggle's width: the wider of its two labels, so it does not move
+    okayscriptide::FindBarFit fitFindBar(float W);
     std::string settingsWritten;
     std::string folder;
     std::vector<std::string> scripts;
@@ -163,6 +231,11 @@ struct ScriptIdeApp::Impl {
     bool newOpen = false, newFocus = false, newAttach = false;
     char newName[96] = "NewScript";
     int newLang = 0, newTpl = 0;
+    okayscriptide::AskOnce newExists;   // "is the file this box would make there already?", asked from the disk when the name changes
+    bool newFileExists(const std::string& language);                                           // ScriptIdeAppScene.cpp, UI round 21
+    float newFieldWidth(float inner, std::initializer_list<const char*> labels) const;
+    void newPathLine(const std::string& path, bool exists, float inner, float bx);
+    bool newCreateButton(const char* label);
     // "Save changes?" (closing a changed tab, or quitting with changed tabs)
     bool promptOpen = false, promptQuit = false;
     std::string promptKey;
@@ -198,6 +271,7 @@ struct ScriptIdeApp::Impl {
 
     // ---- edits (ScriptIdeAppEdit.cpp) ----
     bool renameOpen = false, renameFocus = false, renameAll = true;
+    float renameBelow = 0.0f;   // UI round 12: how far the Rename box's buttons ran past its padding last frame (kept; 0 at 100%)
     char renameBuf[128] = "";
     std::string renameFrom;
     RenamePlan renamePlan;
@@ -236,7 +310,7 @@ struct ScriptIdeApp::Impl {
     void drawOverlays(Doc& d);
     float minimapWidth() const { return settings.showMinimap ? 72.0f : 0.0f; }
     void drawMinimap(Doc& d, float X, float Y, float W, float H, bool modal);
-    float conflictHeight() const { const Doc* d = activeDoc(); return d && d->conflict ? 34.0f : 0.0f; }
+    float conflictHeight(float W);   // works out cfFit for a bar W wide; 0 when the open tab has no conflict
     void drawConflict(float X, float Y, float W, float h, bool modal);
     void drawQuickReference(float X, float Y, float W, float H);
     void drawInsertMenu(Doc* d);
@@ -255,11 +329,18 @@ struct ScriptIdeApp::Impl {
     double runStarted = 0;                          // runSeconds() when the running program started
     bool outputFollow = true;                       // the Output list keeps its end in view while lines come in
     bool outputToEnd = false;                       // a run just ended while following: the list scrolls to its last line once
+    // The Output list wraps its lines (BreakOutputLine): how many rows each line takes at the list's width, worked out once per line
+    // (with the line's length, to see that it is still the same line) and again when the width or the shown run changes.
+    struct OutputRows { std::size_t length = 0; int rows = 1; };
+    std::vector<OutputRows> outputRows;
+    float outputRowsWidth = -1.0f;
+    const RunRecord* outputRowsRun = nullptr;
     char runArgsBuf[512] = "", runFolderBuf[1024] = "", compilerBuf[1024] = "";
     bool runBufsLoaded = false;
     bool runActive();
+    bool buildActive();
     bool runGameScript(Doc& d);
-    bool runProgram(Doc& d, RunKind kind);
+    bool runProgram(Doc& d, RunKind kind, CompilerAction action = CompilerAction::Run);
     void stopRun();
     bool pumpRun();
     void addRunLine(RunRecord& r, int stream, const std::string& text);
@@ -271,9 +352,39 @@ struct ScriptIdeApp::Impl {
     bool openOutputLine(const RunOutputLine& l);
     void drawOutputPanel(float X, float Y, float W, float H, bool modal);
     void drawRunToolbar(float X, float Y, float W, float h, bool modal);
-    float runToolbarWidth() const;
+    std::string runAsPreview(const Doc& d) const;
     void drawRunPage(float X, float Y, float W, float H, bool modal);
+    float runPageScrollMax = 0.0f;   // how far the Run page could be scrolled when it was last drawn (0: all of it showed)
     void loadRunBufs();
+
+    // ---- compiled OkayScript: the language server (ScriptIdeAppCompiled.cpp) ----
+    std::unique_ptr<LanguageServerClient> lsp;      // started when the first program or module file is open
+    bool lspMissingSaid = false;                    // the status line said once that no compiler was found
+    double lspNextLook = 0.0;                       // when to look for the compiler again (it may be chosen or installed meanwhile)
+    std::string lspStatus;                          // CompiledChecksStatus
+    std::set<std::string> lspOpenUris;              // the documents the server was told about
+    int acRequest = 0;                              // the completion asked of the server (its id; 0 none)
+    std::string acReqKey;                           // ...for this document, on this line, asked with Ctrl+Space or not
+    int acReqLine = -1;
+    bool acReqAsked = false;
+    int hoverRequest = 0;                           // the hover asked of the server
+    std::string hoverAsked, hoverReqDoc, hoverReqWord;   // what was asked ("<doc>\n<line>\n<start>\n<version>"), for which doc and word
+    std::string hoverDoc, hoverWord, hoverText;     // the last answer: for this document and word
+    double hoverRestAt = 0.0;                       // when the pointer last moved over the code
+    float hoverMx = -1.0f, hoverMy = -1.0f;
+    int newKind = (int)RunKind::GameScript;         // the New Script box: what it makes (Program and Module: compiled files)
+    bool compiledDoc(const Doc& d) const;           // an OkayScript program or module file
+    bool compiledChecks() const;                    // the server checks such files now (or is on its way)
+    void pumpLanguageServer();                      // every frame: start it, send the texts, take its answers
+    void lspSync(Doc& d, bool now);                 // send the doc's text when it changed (`now`: even while typing)
+    std::string uriFor(const Doc& d) const;
+    void askCompletion(Doc& d, int line0, int col, bool asked);
+    void takeCompletion(const okay::json::Value& result);
+    void hoverCompiled(Doc& d, bool modal);         // after the code is drawn: ask the server what the word under the pointer is
+    bool createCompiled(const std::string& typed, RunKind kind, std::string* outPath);   // New OkayScript Program / Module
+    void drawNewCompiled(float X, float Y, float W, float H);   // their box
+    bool checkCompiled(Doc& d);                     // check() for a program or module (false: the script checker's checks)
+    std::vector<std::unique_ptr<LanguageServerClient>> lspRetired;   // servers put aside (a changed compiler), shutting down on their own
 
     // ---- the sidebar (ScriptIdeAppSide.cpp) ----
     std::string treeSel;                            // the Files page's selected row (a file or a folder)
@@ -294,6 +405,11 @@ struct ScriptIdeApp::Impl {
     void drawFindResults(const std::string& id, float X, float W, float bottom, bool modal);
     void drawExamplesPage(float X, float Y, float W, float H, bool modal);
     void drawFileOp(float X, float Y, float W, float H);
+    /// One row of the Problems list, Find results or Uses (ScriptIdeAppSide.cpp): true when it was clicked.
+    bool drawListRow(const std::string& id, const okayscriptide::ListRowWords& w, bool selected = false);
+    /// In a narrow list of places in several files: `file` (its path in the project) on a dim line of its own when it is not the
+    /// file of the row before (`last`); the rows under it show their line number alone.
+    void drawListFile(const std::string& file, std::string& last);
     void treeRowMenu(const TreeRow& r);
     void openFileOp(int op, const std::string& path);
     std::vector<std::string> outlineRows(std::vector<int>* lines);
@@ -314,7 +430,7 @@ struct ScriptIdeApp::Impl {
     int replaceAllInDoc();
     std::size_t replaceInFiles(const std::string& needle, const std::string& with, const FindOptions& opt);
     void drawFindBar(float X, float Y, float W, float h, bool modal);
-    float findBarHeight() const { return barOpen ? (barReplace ? 66.0f : 36.0f) : 0.0f; }
+    float findBarHeight() const { return barOpen ? okayscriptide::FindBarHeight(fbRows, fbFit.lines + (barReplace && fbReplace.below ? 1 : 0), barReplace) : 0.0f; }   // after fitFindBar
     std::string wordAt(const Doc& d, UI::CodePos p) const;
     SymbolIndex buildIndex() const;
     bool jumpTo(const std::string& keyOrPath, int line, bool record = true);
@@ -368,7 +484,10 @@ struct ScriptIdeApp::Impl {
     void cancelWork(const std::string& title);
     void pumpWork(double budgetMs);
     std::vector<WorkProgress> work() const;
-    float workHeight() const { return work().empty() ? 0.0f : 28.0f * (float)work().size(); }
+    float workHeight() const {   // a row each, a field's height and 6 px (okayscriptide::FitWorkRow)
+        const std::size_t n = work().size();
+        return n == 0 ? 0.0f : okayscriptide::FitWorkRow(0.0f, UI::GetFrameHeight(), 0.0f, uiScale).rowH * (float)n;
+    }
     void drawWork(float X, float Y, float W, float H);
 
     explicit Impl(Config c) : cfg(std::move(c)) {
@@ -401,6 +520,12 @@ struct ScriptIdeApp::Impl {
 
     Doc* activeDoc() { return active >= 0 && active < (int)docs.size() ? docs[(std::size_t)active].get() : nullptr; }
     const Doc* activeDoc() const { return active >= 0 && active < (int)docs.size() ? docs[(std::size_t)active].get() : nullptr; }
+    // F11 and Shift+F11 are Step Into and Step Out right now (the open script is paused in the debugger), not the bookmark keys.
+    bool stepKeysNow() const { const Doc* d = activeDoc(); return cfg.debug && d && d->execLine > 0; }
+    // The keys shown beside "Toggle Bookmark" and "Bookmarks..." (the Go menu and the command list): the ones that work right now.
+    // F9 toggles the same mark on the caret's line at all times, so it is the key shown while F11 steps; `list` is null then.
+    struct BookmarkKeys { const char* toggle; const char* list; };
+    BookmarkKeys bookmarkKeys() const { return stepKeysNow() ? BookmarkKeys{"F9", nullptr} : BookmarkKeys{"F11", "Shift+F11"}; }
 
     std::string relative(const std::string& path) const {
         if (!folder.empty() && path.size() > folder.size() + 1 && path.compare(0, folder.size(), folder) == 0 && path[folder.size()] == '/')
@@ -440,7 +565,7 @@ struct ScriptIdeApp::Impl {
         d.code.SetAutoClose(settings.autoClose);
         static const float kSpacing[3] = {1.3f, 1.55f, 1.85f};   // compact, comfortable, spacious
         d.code.SetLineSpacing(kSpacing[std::min(std::max(settings.density, 0), 2)]);
-        if (cfg.useCodeFont) d.code.UseCodeFont(settings.codeFontPx);
+        if (cfg.useCodeFont) d.code.UseCodeFont(okayscriptide::FitIdeSizes(uiScale, settings.codeFontPx).codeFontPx);   // at the host's UI scale
     }
 
     bool openFile(const std::string& rawPath, int line) {
@@ -599,9 +724,15 @@ struct ScriptIdeApp::Impl {
     }
 
     void check(Doc& d) {
+        if (compiledDoc(d) && checkCompiled(d)) return;   // the compiler's own checks (ScriptIdeAppCompiled.cpp)
         const std::string text = d.code.Edit().GetText();
         d.problems = cfg.check ? cfg.check(d.language, d.path, text) : CheckScript(d.language, text);
         if (cfg.moreProblems) d.problems = cfg.moreProblems(d.language, d.path, text, std::move(d.problems));
+        showProblems(d);
+    }
+
+    // The problems' marks on the lines (and the paused line over them).
+    void showProblems(Doc& d) {
         d.checkedVersion = d.code.Edit().Version();
         std::map<int, std::string> marks;   // one per line, an error over a warning
         for (const Diagnostic& p : d.problems) {
@@ -695,14 +826,20 @@ struct ScriptIdeApp::Impl {
         }
         acItems = cfg.complete ? cfg.complete(d.language, text, c.line + 1, c.col, prefix)
                                : DefaultCompletions(wordsFor(d.language), text, prefix);
-        // items taken before come first, in the order the provider gave
-        std::stable_sort(acItems.begin(), acItems.end(), [this](const CompletionItem& x, const CompletionItem& y) {
-            const auto ix = taken.find(x.label), iy = taken.find(y.label);
-            return (ix == taken.end() ? 0 : ix->second) > (iy == taken.end() ? 0 : iy->second);
-        });
+        // a program or module: the compiler's list replaces this one when it comes (ScriptIdeAppCompiled.cpp)
+        if (compiledDoc(d)) askCompletion(d, c.line, c.col, asked);
+        takenFirst(acItems);
         acPrefix = prefix;
         acSel = 0;
         acOpen = !acItems.empty();
+    }
+
+    // Items taken before come first, in the order the provider gave (the host's list, and the compiler's when it comes).
+    void takenFirst(std::vector<CompletionItem>& items) const {
+        std::stable_sort(items.begin(), items.end(), [this](const CompletionItem& x, const CompletionItem& y) {
+            const auto ix = taken.find(x.label), iy = taken.find(y.label);
+            return (ix == taken.end() ? 0 : ix->second) > (iy == taken.end() ? 0 : iy->second);
+        });
     }
 
     // Replace the word before the caret with the item's text: one undo step.
@@ -745,6 +882,34 @@ struct ScriptIdeApp::Impl {
         fg->AddRect(UI::Vec2(x, y), UI::Vec2(x + w, y + h), kLine, 4.0f, 1.0f);
         return fg;
     }
+    // Where a box of (w, h) beside the caret of `e` goes: under the caret's line, or above it when it would leave the app's
+    // rectangle; never past the rectangle's right edge (okayscriptide::PlaceCaretPopup). `preferAbove`: signature help. A box above
+    // the line stops at the top of the code (it never covers the tabs or the menu row).
+    // `keep`: the side the box had last frame while it stays open (it stays there while it fits; okayscriptide::CaretSide).
+    okayscriptide::CaretPopup caretBox(UI::CodeEdit& e, float w, float h, bool preferAbove = false, float gap = 0.0f, int keep = 0) const {
+        const UI::Vec2 at = e.CaretScreenPosBelow();
+        const float top = std::min(appY + appH, std::max(appY, e.ViewRect().y));
+        return okayscriptide::PlaceCaretPopup(at.x, at.y, e.LineHeight(), w, h, appX, top, appW, appY + appH - top, preferAbove, gap, keep);
+    }
+    // A note beside the caret (signature help) while a list is open there too this frame (`caretList`): never on top of the list.
+    okayscriptide::CaretPopup caretNote(UI::CodeEdit& e, float w, float h, float gap) const {
+        if (!caretList.on) return caretBox(e, w, h, true, gap);
+        const UI::Vec2 at = e.CaretScreenPosBelow();
+        const float top = std::min(appY + appH, std::max(appY, e.ViewRect().y));
+        return okayscriptide::PlaceCaretNote(at.x, at.y, e.LineHeight(), w, h, appX, top, appW, appY + appH - top, gap, caretList.at, caretList.h);
+    }
+    // The list drawn at the caret this frame (the completion list or the quick fixes), for caretNote; cleared before each frame's boxes.
+    struct CaretList { bool on = false; okayscriptide::CaretPopup at; float h = 0.0f; } caretList;
+    int acSide = 0;   // the side of the caret's line the completion list is on while it stays open (okayscriptide::CaretSide; 0 closed)
+    // The row under the pointer in a list: a lighter fill than the chosen row's (which the keyboard moves).
+    static UI::Color32 RowHoverFill() { return (kHover & 0x00FFFFFFu) | (((kHover >> 24) / 2u) << 24); }   // half as solid
+    // A list that holds more rows than it shows: a thin bar at its right edge, its lit part the rows shown.
+    static void MoreRowsBar(const UI::DrawListHandle& dl, float x, float y, float trackH, int first, int shown, int total, float w) {
+        const okayscriptide::MoreRowsMark mk = okayscriptide::FitMoreRowsMark(first, shown, total, trackH, w * 4.0f);
+        if (mk.len <= 0.0f) return;
+        dl->AddRectFilled(UI::Vec2(x, y), UI::Vec2(x + w, y + trackH), kLine, w * 0.5f);
+        dl->AddRectFilled(UI::Vec2(x, y + mk.y0), UI::Vec2(x + w, y + mk.y0 + mk.len), kDim, w * 0.5f);
+    }
 
     static UI::Color32 KindColor(char k) {
         switch (k) {
@@ -758,15 +923,19 @@ struct ScriptIdeApp::Impl {
 
     // The list under the caret, each row with its kind letter and detail; the selected item's doc and example beside it.
     void drawCompletion(Doc& d) {
-        const UI::Vec2 at = d.code.Edit().CaretScreenPosBelow();
         const float lh = UI::GetTextLineHeight(), rowH = lh + 6.0f;
         const int shown = std::min((int)acItems.size(), 10);
         const int first = std::max(0, std::min(acSel - shown + 1, (int)acItems.size() - shown));
-        float w = 220.0f;
+        float w = px(220.0f);
         for (int i = first; i < first + shown; ++i)
             w = std::max(w, UI::CalcTextWidth(acItems[(std::size_t)i].label.c_str()) + UI::CalcTextWidth(acItems[(std::size_t)i].detail.c_str()) + 60.0f);
-        w = std::min(w, 520.0f);
+        w = std::min(w, std::max(px(220.0f), std::min(px(520.0f), appW)));
         const float h = rowH * (float)shown + 8.0f;
+        // under the caret; above it at the app's bottom edge. It keeps its side while it stays open: typing makes it shorter, and a
+        // list that then fits under the line must not jump there from above it
+        const okayscriptide::CaretPopup at = caretBox(d.code.Edit(), w, h, false, 0.0f, acSide);
+        acSide = at.above ? okayscriptide::CaretSide_Above : okayscriptide::CaretSide_Under;
+        caretList.on = true; caretList.at = at; caretList.h = h;
         const auto& fg = PopupBox(at.x, at.y, w, h);
         const UI::Vec2 m = UI::GetMousePos();
         int click = -1;
@@ -775,6 +944,7 @@ struct ScriptIdeApp::Impl {
             const float ry = at.y + 4.0f + rowH * (float)(i - first);
             const bool hover = m.x >= at.x && m.x < at.x + w && m.y >= ry && m.y < ry + rowH;
             if (i == acSel) fg->AddRectFilled(UI::Vec2(at.x + 3, ry), UI::Vec2(at.x + w - 3, ry + rowH), kHover, 3.0f);
+            else if (hover) fg->AddRectFilled(UI::Vec2(at.x + 3, ry), UI::Vec2(at.x + w - 3, ry + rowH), RowHoverFill(), 3.0f);
             float tx = at.x + 10;
             if (it.kind) {
                 const char letter[2] = {it.kind, 0};
@@ -788,13 +958,14 @@ struct ScriptIdeApp::Impl {
             }
             if (hover && UI::IsMouseClicked(0)) click = i;
         }
+        MoreRowsBar(fg, at.x + w - 5.0f, at.y + 4.0f, h - 8.0f, first, shown, (int)acItems.size(), 2.0f);
         // the details pane
         if (acSel >= 0 && acSel < (int)acItems.size()) {
             const CompletionItem& it = acItems[(std::size_t)acSel];
             if (!it.doc.empty() || !it.example.empty()) {
-                const float pw = 340.0f, dispW = UI::GetFrameInput().displayW;
-                float px = at.x + w + 6;
-                if (dispW > 0 && px + pw > dispW) px = at.x - pw - 6 >= 0 ? at.x - pw - 6 : std::max(0.0f, dispW - pw);   // keep it on screen
+                const float pw = px(340.0f), dispW = UI::GetFrameInput().displayW;
+                float paneX = at.x + w + 6;
+                if (dispW > 0 && paneX + pw > dispW) paneX = at.x - pw - 6 >= 0 ? at.x - pw - 6 : std::max(0.0f, dispW - pw);   // keep it on screen
                 std::vector<std::string> lines;   // the doc wrapped to the pane, then the example's lines
                 auto wrap = [&](const std::string& text) {
                     std::istringstream in(text);
@@ -816,14 +987,16 @@ struct ScriptIdeApp::Impl {
                 std::vector<std::string> ex;
                 if (!it.example.empty()) { std::istringstream in(it.example); std::string l; while (std::getline(in, l)) ex.push_back(l); }
                 const float ph = 12 + rowH * (float)(docLines + (ex.empty() ? 0 : ex.size() + 1));
-                PopupBox(px, at.y, pw, ph);
-                float y = at.y + 6;
-                for (std::size_t i = 0; i < docLines; ++i, y += rowH) fg->AddText(UI::Vec2(px + 10, y), i == 0 ? kText : kDim, lines[i].c_str());
+                const float dispH = UI::GetFrameInput().displayH;
+                const float paneY = dispH > 0 && at.y + ph > dispH ? std::max(0.0f, dispH - ph) : at.y;   // and not off its bottom
+                PopupBox(paneX, paneY, pw, ph);
+                float y = paneY + 6;
+                for (std::size_t i = 0; i < docLines; ++i, y += rowH) fg->AddText(UI::Vec2(paneX + 10, y), i == 0 ? kText : kDim, lines[i].c_str());
                 if (!ex.empty()) {
-                    fg->AddText(UI::Vec2(px + 10, y), kDim, "Example");
+                    fg->AddText(UI::Vec2(paneX + 10, y), kDim, "Example");
                     y += rowH;
-                    fg->AddRectFilled(UI::Vec2(px + 8, y - 2), UI::Vec2(px + pw - 8, y + rowH * (float)ex.size()), kBack, 3.0f);
-                    for (const std::string& l : ex) { fg->AddText(UI::Vec2(px + 14, y), Rgb(206, 214, 160), l.c_str()); y += rowH; }
+                    fg->AddRectFilled(UI::Vec2(paneX + 8, y - 2), UI::Vec2(paneX + pw - 8, y + rowH * (float)ex.size()), kBack, 3.0f);
+                    for (const std::string& l : ex) { fg->AddText(UI::Vec2(paneX + 14, y), Rgb(206, 214, 160), l.c_str()); y += rowH; }
                 }
             }
         }

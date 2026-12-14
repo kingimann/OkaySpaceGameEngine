@@ -1,0 +1,484 @@
+module engine.net.channels
+import engine.net.packet as pk
+
+// The engine's per-channel delivery on top of the UDP transport (engine/src/Net/NetChannels.cpp and
+// engine/include/okay/Net/NetChannels.hpp: okay::net::ChannelNameOk, OrderedEnd, SequencedTx, SequencedRx and the
+// packet builders BuildChanRel, BuildChanRelAck, BuildChanSeq) in OkayScript, a comparative port
+// (docs/status/okayscript_migration.md, "Networking, backend and web browser"). The C++ stays the engine's code.
+//   * reliable ordered: one sequence per channel, held until the gap before it is filled, resent every 0.25 s until a
+//     cumulative ack; at most 32 in flight, then up to 4,096 messages (8 MiB) wait in order behind the window
+//   * unreliable sequenced: a newer sequence replaces an older one; older or repeated ones are dropped (serial-number
+//     comparison: seq - last as a signed 32-bit number), nothing is resent
+// Written from our own C++: the same limits, the same packets byte for byte (packet.okay), the same answers. The one
+// difference: the C++ keeps its channels in std::unordered_map, so the order in which CollectResend and Unacked walk
+// the channels is the hash table's; here it is the order the channels were first used. Within a channel the order is
+// the same (by sequence, then the waiting messages), so a caller sees the same packets; Unacked's shared budget can cut
+// a different channel when several have messages (the C++ order is not specified either). No outside source. Our own
+// code. tests/okayscript_compare/interop/net_compare.cpp checks it against the C++.
+
+public const unsigned char CHAN_REL = 30       // kChanRel: reliable ordered payload
+public const unsigned char CHAN_REL_ACK = 31   // kChanRelAck: cumulative ack for one channel
+public const unsigned char CHAN_SEQ = 32       // kChanSeq: unreliable sequenced payload
+public const unsigned int CHAN_BROADCAST = 4294967295
+
+public const unsigned long CHANNEL_NAME_MAX = 64
+public const unsigned long CHANNEL_PAYLOAD_MAX = 49152           // 48 KiB
+public const unsigned int ORDERED_WINDOW = 32                    // in flight, and the reorder depth
+public const unsigned long ORDERED_BACKLOG_MAX = 4096            // waiting behind a full window, per channel
+public const unsigned long ORDERED_BACKLOG_BYTES = 8388608       // and their payload bytes
+public const unsigned long MAX_CHANNELS = 64
+public const unsigned long MAX_SEQ_KEYS = 256                    // sender/channel pairs remembered
+public const float CHANNEL_RESEND = 0.25
+
+const unsigned int LAST_SEQ = 4294967295
+
+// Not empty, at most 64 bytes, no newline and no zero byte.
+public function ChannelNameOk(string_view channel) -> bool {
+    if (channel.length == 0 || channel.length > CHANNEL_NAME_MAX) {
+        return false
+    }
+    for (unsigned long i = 0; i < channel.length; i++) {
+        if (channel[i] == 10 || channel[i] == 0) {
+            return false
+        }
+    }
+    return true
+}
+
+// The session cookie after a message, low half first; 0 writes nothing.
+function WriteCookie(ref pk.Packet p, unsigned long cookie) {
+    if (cookie == 0) {
+        return
+    }
+    p.WriteU32((cookie & 4294967295) as unsigned int)
+    p.WriteU32((cookie >> 32) as unsigned int)
+}
+
+// [30][u32 seq][channel][data][cookie]
+public function BuildChanRel(unsigned int seq, string_view channel, string_view data, unsigned long cookie) -> string {
+    pk.Packet p = pk.OfType(CHAN_REL)
+    p.WriteU32(seq)
+    p.WriteString(channel)
+    p.WriteString(data)
+    WriteCookie(ref p, cookie)
+    return p.data.Copy()
+}
+
+// [31][channel][u32 ack][cookie]
+public function BuildChanRelAck(string_view channel, unsigned int ack, unsigned long cookie) -> string {
+    pk.Packet p = pk.OfType(CHAN_REL_ACK)
+    p.WriteString(channel)
+    p.WriteU32(ack)
+    WriteCookie(ref p, cookie)
+    return p.data.Copy()
+}
+
+// [32][u32 sender][u32 seq][u32 target][channel][data][cookie]
+public function BuildChanSeq(unsigned int sender, unsigned int seq, unsigned int target, string_view channel,
+                             string_view data, unsigned long cookie) -> string {
+    pk.Packet p = pk.OfType(CHAN_SEQ)
+    p.WriteU32(sender)
+    p.WriteU32(seq)
+    p.WriteU32(target)
+    p.WriteString(channel)
+    p.WriteString(data)
+    WriteCookie(ref p, cookie)
+    return p.data.Copy()
+}
+
+// ChanMsg: one delivered message.
+public struct ChanMsg {
+    public unsigned int from
+    public string channel
+    public string data
+}
+
+// A sent message not yet acked (OrderedEnd::Slot with its sequence).
+struct Slot {
+    internal unsigned int seq
+    internal string bytes
+    internal float age
+}
+
+// A message waiting for window room (OrderedEnd::Queued).
+struct Queued {
+    internal string data
+    internal unsigned long cookie
+}
+
+// OutStream: `pending` sorted by sequence (numbers are given in order, acks take from the front, as the std::map);
+// `backlog` from `head` on (the std::deque).
+struct OutStream {
+    internal string name
+    internal unsigned int next
+    internal List<Slot> pending
+    internal List<Queued> backlog
+    internal unsigned long head
+    internal unsigned long backlogBytes
+}
+
+struct Held {
+    internal unsigned int seq
+    internal string data
+    internal bool deliver
+}
+
+// InStream: `ahead` sorted by sequence (the std::map).
+struct InStream {
+    internal unsigned int next
+    internal List<Held> ahead
+}
+
+function BacklogCount(OutStream st) -> unsigned long {
+    return st.backlog.Length() - st.head
+}
+
+// Take the first waiting message; the list is compacted once half of it is taken.
+function TakeQueued(ref OutStream st) -> Queued {
+    Queued q = Queued { data = st.backlog[st.head].data.Copy(), cookie = st.backlog[st.head].cookie }
+    st.head = st.head + 1
+    if (st.head == st.backlog.Length()) {
+        st.backlog.Clear()
+        st.head = 0
+    } else if (st.head >= 64 && st.head * 2 >= st.backlog.Length()) {
+        List<Queued> rest = List<Queued>()
+        for (unsigned long i = st.head; i < st.backlog.Length(); i++) {
+            rest.Push(Queued { data = st.backlog[i].data.Copy(), cookie = st.backlog[i].cookie })
+        }
+        st.backlog = rest
+        st.head = 0
+    }
+    return q
+}
+
+// The first index of `ahead` whose sequence is not below `seq`.
+function LowerHeld(List<Held> ahead, unsigned int seq) -> unsigned long {
+    unsigned long lo = 0
+    unsigned long hi = ahead.Length()
+    while (lo < hi) {
+        unsigned long mid = lo + (hi - lo) / 2
+        if (ahead[mid].seq < seq) { lo = mid + 1 } else { hi = mid }
+    }
+    return lo
+}
+
+// One peer's reliable-ordered streams, both directions (OrderedEnd).
+public struct OrderedEnd {
+    internal List<OutStream> outs
+    internal Map<string, unsigned long> outIndex
+    internal List<InStream> ins
+    internal Map<string, unsigned long> inIndex
+
+    // The packet to send now; empty when nothing goes out this call: the message waits behind a full window (sent by
+    // CollectResend as acks free room, in order) or was refused (bad channel, too big, or the backlog is full).
+    // Backlog tells the two apart. `cookie` (client sessions) is added after the message; 0 leaves it out.
+    public function Push(ref this, string_view channel, string_view data, unsigned long cookie) -> string {
+        if (!ChannelNameOk(channel) || data.length > CHANNEL_PAYLOAD_MAX) {
+            return string()
+        }
+        string key = string(channel)
+        if (!outIndex.Has(key)) {
+            if (outIndex.Length() >= MAX_CHANNELS) {
+                return string()
+            }
+            outIndex.Set(key.Copy(), outs.Length())
+            outs.Push(OutStream {
+                name = key.Copy(), next = 1, pending = List<Slot>(), backlog = List<Queued>(), head = 0, backlogBytes = 0
+            })
+        }
+        ref OutStream st = outs.At(outIndex.Get(key))
+        if (BacklogCount(st) != 0 || st.pending.Length() >= (ORDERED_WINDOW as unsigned long)) {
+            // the window is full: keep the message behind any already waiting, so the order holds
+            if (BacklogCount(st) >= ORDERED_BACKLOG_MAX || st.backlogBytes + data.length > ORDERED_BACKLOG_BYTES) {
+                return string()
+            }
+            st.backlog.Push(Queued { data = string(data), cookie = cookie })
+            st.backlogBytes = st.backlogBytes + data.length
+            return string()
+        }
+        if (st.next == LAST_SEQ) {
+            return string()
+        }
+        unsigned int seq = st.next
+        st.next = st.next + 1
+        string bytes = BuildChanRel(seq, channel, data, cookie)
+        st.pending.Push(Slot { seq = seq, bytes = bytes.Copy(), age = 0.0 })
+        return bytes
+    }
+
+    // Age every unacked message by `dt`; those at the resend time go into `due` again. Then number and send what was
+    // waiting for the room acks have freed.
+    public function CollectResend(ref this, float dt, ref List<string> due) {
+        for (unsigned long c = 0; c < outs.Length(); c++) {
+            ref OutStream st = outs.At(c)
+            for (unsigned long i = 0; i < st.pending.Length(); i++) {
+                float age = st.pending[i].age + dt
+                if (age >= CHANNEL_RESEND) {
+                    age = 0.0
+                    due.Push(st.pending[i].bytes.Copy())
+                }
+                st.pending.At(i).age = age
+            }
+            while (BacklogCount(st) != 0 && st.pending.Length() < (ORDERED_WINDOW as unsigned long) && st.next != LAST_SEQ) {
+                Queued q = TakeQueued(ref st)
+                st.backlogBytes = st.backlogBytes - q.data.Length()
+                unsigned int seq = st.next
+                st.next = st.next + 1
+                string bytes = BuildChanRel(seq, st.name, q.data, q.cookie)
+                due.Push(bytes.Copy())
+                st.pending.Push(Slot { seq = seq, bytes = bytes, age = 0.0 })
+            }
+        }
+    }
+
+    // A cumulative ack: every unacked message up to `ack` is done.
+    public function Ack(ref this, string_view channel, unsigned int ack) {
+        string key = string(channel)
+        if (!outIndex.Has(key)) {
+            return
+        }
+        ref OutStream st = outs.At(outIndex.Get(key))
+        unsigned long n = 0
+        while (n < st.pending.Length() && st.pending[n].seq <= ack) {
+            n++
+        }
+        if (n == 0) {
+            return
+        }
+        List<Slot> rest = List<Slot>()
+        for (unsigned long i = n; i < st.pending.Length(); i++) {
+            rest.Push(Slot { seq = st.pending[i].seq, bytes = st.pending[i].bytes.Copy(), age = st.pending[i].age })
+        }
+        st.pending = rest
+    }
+
+    // True if `seq` was delivered already or is held in the reorder buffer.
+    public function Seen(this, string_view channel, unsigned int seq) -> bool {
+        string key = string(channel)
+        if (!inIndex.Has(key) || seq == 0) {
+            return false
+        }
+        unsigned long k = inIndex.Get(key)
+        if (seq < ins[k].next) {
+            return true
+        }
+        unsigned long at = LowerHeld(ins[k].ahead, seq)
+        return at < ins[k].ahead.Length() && ins[k].ahead[at].seq == seq
+    }
+
+    // Fold `seq` into the channel. Messages that are now in order go to `out` (those received with `deliver`). On
+    // true, `ack` is the highest sequence received without a gap (0 while the first gap is open); false: ignore it.
+    public function Receive(ref this, string_view channel, unsigned int seq, string_view data, bool deliver,
+                            unsigned int from, ref List<ChanMsg> out, ref unsigned int ack) -> bool {
+        ack = 0
+        if (seq == 0 || !ChannelNameOk(channel)) {
+            return false
+        }
+        string key = string(channel)
+        if (!inIndex.Has(key)) {
+            if (inIndex.Length() >= MAX_CHANNELS) {
+                return false
+            }
+            inIndex.Set(key.Copy(), ins.Length())
+            ins.Push(InStream { next = 1, ahead = List<Held>() })
+        }
+        ref InStream st = ins.At(inIndex.Get(key))
+        if (seq > st.next && seq - st.next >= ORDERED_WINDOW) {
+            return false
+        }
+        if (seq < st.next) {
+            ack = st.next - 1
+            return true
+        }
+        if (seq > st.next) {
+            unsigned long at = LowerHeld(st.ahead, seq)
+            if (at == st.ahead.Length() || st.ahead[at].seq != seq) {  // as std::map::emplace: a repeat changes nothing
+                st.ahead.Insert(at, Held { seq = seq, data = string(data), deliver = deliver })
+            }
+            while (st.ahead.Length() > (ORDERED_WINDOW as unsigned long)) {
+                st.ahead.Pop()
+            }
+            if (st.next > 1) {
+                ack = st.next - 1
+            }
+            return ack != 0
+        }
+        if (deliver) {
+            out.Push(ChanMsg { from = from, channel = key.Copy(), data = string(data) })
+        }
+        st.next = st.next + 1
+        unsigned long taken = 0
+        while (taken < st.ahead.Length() && st.ahead[taken].seq == st.next) {
+            if (st.ahead[taken].deliver) {
+                out.Push(ChanMsg { from = from, channel = key.Copy(), data = st.ahead[taken].data.Copy() })
+            }
+            taken++
+            st.next = st.next + 1
+        }
+        if (taken != 0) {
+            List<Held> rest = List<Held>()
+            for (unsigned long i = taken; i < st.ahead.Length(); i++) {
+                rest.Push(Held { seq = st.ahead[i].seq, data = st.ahead[i].data.Copy(), deliver = st.ahead[i].deliver })
+            }
+            st.ahead = rest
+        }
+        ack = st.next - 1
+        return true
+    }
+
+    // Messages waiting on `channel` for window room.
+    public function Backlog(this, string_view channel) -> unsigned long {
+        string key = string(channel)
+        if (!outIndex.Has(key)) {
+            return 0
+        }
+        return BacklogCount(outs[outIndex.Get(key)])
+    }
+
+    // Every message sent and not acked, then every one still waiting, as (channel, data) pairs into `channels` and
+    // `datas`, in send order per channel; a channel is cut at the first message past `maxMessages` or `maxBytes` (what
+    // is kept is a prefix of its order). How many were left out.
+    public function Unacked(this, ref List<string> channels, ref List<string> datas, unsigned long maxMessages,
+                            unsigned long maxBytes) -> unsigned long {
+        unsigned long left = 0
+        unsigned long bytes = 0
+        unsigned long taken = 0
+        for (unsigned long c = 0; c < outs.Length(); c++) {
+            ref OutStream st = outs.Get(c)
+            bool full = false
+            for (unsigned long i = 0; i < st.pending.Length(); i++) {
+                pk.Packet p = pk.Of(st.pending[i].bytes)   // [type][u32 seq][channel][data][cookie]
+                p.ReadU8()
+                p.ReadU32()
+                p.ReadString()
+                string data = p.ReadString()
+                if (p.Ok()) {
+                    if (full || taken >= maxMessages || bytes + data.Length() > maxBytes) {
+                        full = true
+                        left++
+                    } else {
+                        channels.Push(st.name.Copy())
+                        bytes = bytes + data.Length()
+                        datas.Push(data)
+                        taken++
+                    }
+                }
+            }
+            for (unsigned long i = st.head; i < st.backlog.Length(); i++) {
+                unsigned long n = st.backlog[i].data.Length()
+                if (full || taken >= maxMessages || bytes + n > maxBytes) {
+                    full = true
+                    left++
+                } else {
+                    channels.Push(st.name.Copy())
+                    datas.Push(st.backlog[i].data.Copy())
+                    bytes = bytes + n
+                    taken++
+                }
+            }
+        }
+        return left
+    }
+
+    public function Clear(ref this) {
+        outs = List<OutStream>()
+        outIndex = Map<string, unsigned long>()
+        ins = List<InStream>()
+        inIndex = Map<string, unsigned long>()
+    }
+}
+
+public function NewOrderedEnd() -> OrderedEnd {
+    return OrderedEnd {
+        outs = List<OutStream>(), outIndex = Map<string, unsigned long>(), ins = List<InStream>(),
+        inIndex = Map<string, unsigned long>()
+    }
+}
+
+// Outgoing unreliable-sequenced numbers, one per channel (SequencedTx).
+public struct SequencedTx {
+    internal Map<string, unsigned int> next
+
+    // The next number of `channel` (1, 2, ...); 0 when refused (a bad name, too many channels, or all used).
+    public function Next(ref this, string_view channel) -> unsigned int {
+        if (!ChannelNameOk(channel)) {
+            return 0
+        }
+        string key = string(channel)
+        if (!next.Has(key)) {
+            if (next.Length() >= MAX_CHANNELS) {
+                return 0
+            }
+            next.Set(key.Copy(), 0)
+        }
+        ref unsigned int n = next.At(key)
+        if (n == LAST_SEQ) {
+            return 0
+        }
+        n = if (n == 0) 1 else n + 1
+        return n
+    }
+    public function Clear(ref this) {
+        next = Map<string, unsigned int>()
+    }
+}
+
+public function NewSequencedTx() -> SequencedTx {
+    return SequencedTx { next = Map<string, unsigned int>() }
+}
+
+// "from\nchannel" (std::to_string of the sender, a newline, the channel).
+function Key(unsigned int from, string_view channel) -> string {
+    string k = string()
+    k.AppendU64(from as unsigned long)
+    k.PushByte(10)
+    k.Append(channel)
+    return k
+}
+
+// Is `seq` not after the last one: (seq - last) as a signed 32-bit number is 0 or less.
+function NotAfter(unsigned int seq, unsigned int last) -> bool {
+    return ((seq -% last) as int) <= 0
+}
+
+// Incoming unreliable-sequenced filter, by sender and channel (SequencedRx).
+public struct SequencedRx {
+    internal Map<string, unsigned int> last
+
+    public function IsStale(this, unsigned int from, string_view channel, unsigned int seq) -> bool {
+        if (seq == 0 || !ChannelNameOk(channel)) {
+            return true
+        }
+        string key = Key(from, channel)
+        if (!last.Has(key)) {
+            return false
+        }
+        return NotAfter(seq, last.Get(key))
+    }
+    public function Accept(ref this, unsigned int from, string_view channel, unsigned int seq) -> bool {
+        if (seq == 0 || !ChannelNameOk(channel)) {
+            return false
+        }
+        string key = Key(from, channel)
+        if (!last.Has(key)) {
+            if (last.Length() >= MAX_SEQ_KEYS) {
+                return false
+            }
+            last.Set(key, seq)
+            return true
+        }
+        ref unsigned int l = last.At(key)
+        if (NotAfter(seq, l)) {
+            return false
+        }
+        l = seq
+        return true
+    }
+    public function Clear(ref this) {
+        last = Map<string, unsigned int>()
+    }
+}
+
+public function NewSequencedRx() -> SequencedRx {
+    return SequencedRx { last = Map<string, unsigned int>() }
+}

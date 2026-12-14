@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build editor/VisualScriptNodeDocs.inc from the node registry, pin table and help text.
+"""Build editor/VisualScriptNodeDocs.inc from the engine's block table, the editor's titles and the help text.
 
 The .inc file is what the editor and the coverage test compile. Re-run this after
 adding a hand-written node, then rebuild. Engine-API nodes are documented from
@@ -45,80 +45,107 @@ def read_inc(path):
         return inc.read_text() if inc.exists() else m.group(0)
     return re.sub(r'#include "((?:generated|okay/VisualScript)/[\w.]+\.inc)"', sub, text)
 
+# The pin words the help sentences were written with, before the pins were renamed (2026-11; the new labels are the engine block
+# table's own since OkayBuilder Stage 2). The sentences are built with the old word and the label shown is the new one.
+HISTORICAL_PIN_WORDS = {
+    'Branch': {'Cond': 'Condition'}, 'Sequence': {'0': 'First', '1': 'Second'}, 'OrbitAround': {'Centre': 'Center'},
+    'TweenColor': {'R': 'Red', 'G': 'Green', 'B': 'Blue', 'A': 'Opacity'}, 'Lever': {'On': 'Opened', 'Off': 'Closed'},
+    'Proximity': {'Near': 'Nearby'}, 'Shoot': {'Max Dist': 'Distance'}, 'Ammo': {'Left': 'Remaining'}, 'CanSee': {'Seen': 'Visible'},
+    'Zoom': {'Delta': 'Amount'}, 'GetMoveAxis': {'Move': 'Direction'}, 'ListMin': {'Min': 'Smallest'}, 'ListMax': {'Max': 'Largest'},
+    'FlipFlop': {'A': 'First', 'B': 'Second'}, 'SwitchInt': {'0': 'Zero', '1': 'One', '2': 'Two'},
+    'SwitchString': {'Case 1': 'Case One', 'Case 2': 'Case Two', 'Case 3': 'Case Three', 'Case 4': 'Case Four'},
+    'SwitchCases': {'Case 1': 'Case One', 'Case 2': 'Case Two', 'Case 3': 'Case Three', 'Case 4': 'Case Four'},
+    'EveryN': {'N': 'Times'}, 'While': {'Cond': 'Condition'}, 'OnVarChanged': {'Old': 'Previous'},
+    'OnSceneVarChanged': {'Old': 'Previous'}, 'OnGlobalVarChanged': {'Old': 'Previous'},
+    'CallMethod': {'A': 'First', 'B': 'Second', 'C': 'Third', 'D': 'Fourth'}, 'GetComponent': {'Has': 'Found'},
+}
+
+# One row of the engine's block table (engine/src/VisualScript/VsTypes.cpp and its generated .inc files).
+TABLE_ROW = re.compile(
+    r'\{"([^"]+)",\s*"((?:\\.|[^"\\])*)",\s*(CAT_\w+),\s*(true|false),\s*"((?:\\.|[^"\\])*)",\s*"((?:\\.|[^"\\])*)",'
+    r'\s*"((?:\\.|[^"\\])*)",\s*(\d+),\s*(nullptr|"(?:\\.|[^"\\])*")(?:,\s*(?:true|false))?\}')
+
+def table_rows():
+    text = read_inc(ROOT / "engine/src/VisualScript/VsTypes.cpp")
+    a = text.find("const Row kRows[] = {")
+    b = text.find("\n};", a)
+    return TABLE_ROW.findall(text[a:b])
+
+def split_pins(text):
+    """[(letter, label)] from "L!:label;L:label;"."""
+    out = []
+    for piece in [p for p in text.split(";")][:-1] if text else []:
+        letter, label = piece[0], piece[piece.index(":") + 1:]
+        out.append((letter, label))
+    return out
+
+def split_exits(text):
+    return text.split(";")[:-1] if text else []
+
+def old_words(typ, labels):
+    back = {new: old for old, new in HISTORICAL_PIN_WORDS.get(typ, {}).items()}
+    return [back.get(l, l) for l in labels]
+
 def load_nodes():
+    nodes = []
+    for typ, title, cat, exin, exits, ins, outs, param, hint in table_rows():
+        nodes.append({
+            "type": typ, "title": title.replace('\\"', '"'), "cat": cat,
+            "execIn": exin == "true",
+            "execOut": old_words(typ, split_exits(exits)),
+            "dataIn": old_words(typ, [l for _, l in split_pins(ins)]),
+            "dataOut": old_words(typ, [l for _, l in split_pins(outs)]),
+            "param": int(param),
+            "hint": None if hint == "nullptr" else hint[1:-1],
+        })
+    # Hand nodes added next to the text-script builtins (Get Property, Call Method ...): still in the editor's list.
     text = read_inc(ROOT / "editor/VisualScriptModel.hpp")
-    a = text.find("VsWithTargetPins({")
-    b = text.find("}));", a)
-    body = mask_quoted_braces(text[a:b])
-    # Hand nodes added next to the text-script builtins (Get Property, Call Method ...).
     c = text.find("inline std::vector<VsDef> VsWithBuiltinDefs")
     if c >= 0:
         d = text.find("return defs;", c)
-        body += "\n" + mask_quoted_braces(text[c:d].replace("defs.push_back(", "").replace("});", "},"))
-    pat = re.compile(
-        r'\{\s*"([^"]+)"\s*,\s*"((?:\\.|[^"\\])*)"\s*,\s*(CAT_\w+)\s*,\s*(true|false)\s*,'
-        r'\s*\{([^}]*)\}\s*,\s*\{([^}]*)\}\s*,\s*\{([^}]*)\}\s*,\s*(\d+)\s*,\s*(nullptr|"[^"]*")',
-        re.S)
-    nodes = []
-    for typ, title, cat, exin, exout, din, dout, param, hint in pat.findall(body):
-        nodes.append({
-            "type": typ, "title": unmask(title).replace('\\"', '"'), "cat": cat,
-            "execIn": exin == "true",
-            "execOut": [unmask(p) for p in pins_of(exout)],
-            "dataIn": [unmask(p) for p in pins_of(din)],
-            "dataOut": [unmask(p) for p in pins_of(dout)],
-            "param": int(param),
-            "hint": None if hint == "nullptr" else unmask(hint[1:-1]),
-        })
+        body = mask_quoted_braces(text[c:d].replace("defs.push_back(", "").replace("});", "},"))
+        pat = re.compile(
+            r'\{\s*"([^"]+)"\s*,\s*"((?:\\.|[^"\\])*)"\s*,\s*(CAT_\w+)\s*,\s*(true|false)\s*,'
+            r'\s*\{([^}]*)\}\s*,\s*\{([^}]*)\}\s*,\s*\{([^}]*)\}\s*,\s*(\d+)\s*,\s*(nullptr|"[^"]*")',
+            re.S)
+        for typ, title, cat, exin, exout, din, dout, param, hint in pat.findall(body):
+            nodes.append({
+                "type": typ, "title": unmask(title).replace('\\"', '"'), "cat": cat,
+                "execIn": exin == "true",
+                "execOut": old_words(typ, [unmask(p) for p in pins_of(exout)]),
+                "dataIn": old_words(typ, [unmask(p) for p in pins_of(din)]),
+                "dataOut": old_words(typ, [unmask(p) for p in pins_of(dout)]),
+                "param": int(param),
+                "hint": None if hint == "nullptr" else unmask(hint[1:-1]),
+            })
     return nodes
 
 def load_friendly():
-    """Plain-English titles and pin names from editor/VisualScriptNames.hpp.
-
-    The registry text keeps the old tokens; the editor renames them at start-up
-    (ApplyFriendlyNames), so the docs have to use the renamed pins.
-    """
+    """Plain-English titles from editor/VisualScriptNames.hpp (pin labels are the block table's own)."""
     text = read_inc(ROOT / "editor/VisualScriptNames.hpp")
-    arrays = {n: pins_of(b) for n, b in
-              re.findall(r'inline const char\* const (\w+)\[\]\s*=\s*\{([^}]*)\};', text)}
     out = {}
-    for typ, title, cat_unused, extra_unused, inp, inc, outp, outc in re.findall(
-            r'\{"(\w+)",\s*VsNameKind::\w+,\s*"((?:\\.|[^"\\])*)",\s*"((?:\\.|[^"\\])*)",\s*"((?:\\.|[^"\\])*)",'
-            r'\s*(\w+),\s*(\d+),\s*(\w+),\s*(\d+)\}', text):
-        out[typ] = {
-            "title": title,
-            "in": arrays.get(inp, [])[:int(inc)],
-            "out": arrays.get(outp, [])[:int(outc)],
-            "exec": [],
-        }
-    a = text.find("kVsExecLabels[]")
-    b = text.find("};", a)
-    for typ, arr, _n in re.findall(r'\{"(\w+)",\s*(\w+),\s*(\d+)\}', text[a:b]):
-        out.setdefault(typ, {"title": "", "in": [], "out": [], "exec": []})["exec"] = arrays.get(arr, [])
+    for typ, title, old_unused, extra_unused in re.findall(
+            r'\{"(\w+)",\s*VsNameKind::\w+,\s*"((?:\\.|[^"\\])*)",\s*"((?:\\.|[^"\\])*)",\s*"((?:\\.|[^"\\])*)"\}', text):
+        out[typ] = {"title": title}
     return out
 
 def apply_friendly(nodes, friendly):
-    """Rename titles and pins in place. node["renames"] maps old pin name to new."""
+    """Titles in place. node["renames"] maps the old pin word to the label shown."""
     for n in nodes:
         f = friendly.get(n["type"])
-        n["renames"] = {}
-        if not f:
-            continue
-        if f["title"]:
+        n["renames"] = dict(HISTORICAL_PIN_WORDS.get(n["type"], {}))
+        if f and f["title"]:
             n["title"] = f["title"]
-        for key, pins in (("dataIn", f["in"]), ("dataOut", f["out"]), ("execOut", f["exec"])):
-            for i, new in enumerate(pins):
-                if new and i < len(n[key]) and n[key][i] != new:
-                    n["renames"][n[key][i]] = new
 
 def load_help():
     text = read_inc(ROOT / "editor/VisualScriptNodeHelp.hpp")
     return dict(re.findall(r'\{\s*"([^"]+)"\s*,\s*"((?:\\.|[^"\\])*)"\s*\}', text))
 
 def load_rows():
+    rows = {}
+    for typ, title, cat, exin, exits, ins, outs, param, hint in table_rows():
+        rows[typ] = (exin == "true", "".join(l for l, _ in split_pins(ins)), "".join(l for l, _ in split_pins(outs)))
     text = read_inc(ROOT / "engine/src/VisualScript/VsTypes.cpp")
-    rows = {t: (e == "true", i, o) for t, e, i, o in
-            re.findall(r'\{"([^"]+)",\s*(true|false),\s*"([^"]*)",\s*"([^"]*)"\}', text)}
     # Escape-hatch nodes have their signature in code, not in the table.
     for t, e, i, o in re.findall(
             r'type == "(\w+)"\)\s*\{\s*static const NodeSignature s\{(true|false),\s*"([^"]*)",\s*"([^"]*)"\}', text):
@@ -149,7 +176,7 @@ FALLBACK = {
     ("SmoothStep", "Edge1"): "1",
     ("Vec3Scale", "Scale"): "1 (unchanged length)",
     ("MoveTowards", "Speed"): "2 units per second",
-    ("SetActive", "On"): "true (turned on)",
+    ("SetOn", "On"): "true (turned on)",
     ("SetWeather", "Intensity"): "leave the scene's current intensity",
     ("SetFog", "On"): "true (fog on)",
     ("SetFog", "Start"): "leave the scene's fog start",
@@ -289,7 +316,12 @@ KEYS = {
     "OnKey": "keyboard, press, input",
     "Key": "keyboard, held, input",
     "Print": "log, debug, console",
-    "Translate": "move, motion, position",
+    "MoveByXYZ": "move, motion, position, translate",
+    "SetOn": "show, hide, active, enable, disable",
+    "FrameTime": "delta time, dt, seconds",
+    "OnOverlapBegin": "trigger, enter, area, overlap",
+    "OnOverlapContinue": "trigger, stay, area, overlap",
+    "OnOverlapEnd": "trigger, exit, area, overlap",
     "Raycast3D": "trace, hit, linecast, physics",
     "Raycast": "trace, hit, linecast, 2d",
     "BoxCast2D": "sweep, boxcast, 2d, physics",
@@ -312,12 +344,12 @@ KEYS = {
 
 RELATED = {
     "OnStart": "On Enable, On Update, Print",
-    "OnUpdate": "On Late Update, On Fixed Update, Delta Time",
+    "OnUpdate": "On Late Update, On Fixed Update, Frame Time",
     "Branch": "Compare, Check, Gate, Select",
     "GetVar": "Set Var, Has Var, On Var Changed",
     "SetVar": "Get Var, Add Var, Toggle Var",
     "Add": "Sub, Mul, Add Var",
-    "Translate": "Move By, Set Position, Axis X",
+    "MoveByXYZ": "Move By, Set Position, Axis X",
     "Raycast3D": "Sphere Cast, Raycast All 3D, Overlap Sphere",
     "BoxCast2D": "Capsule Cast, Overlap Rectangle",
     "AddExplosionForce": "Add Force, Add Impulse",
@@ -559,7 +591,7 @@ def example(node):
     if node["type"] in ("OnStart",):
         return "Wire On Start into Print, and type a sentence into Print, to log it when the scene loads."
     if node["type"] == "OnUpdate":
-        return "Wire On Update into Translate, and Axis X times Delta Time into Translate's X, to slide left and right."
+        return "Wire On Update into Move By X Y Z, and Axis X times Frame Time into its X, to slide left and right."
     if node["type"] == "Branch":
         return "Wire a Key Held into Cond. Wire the True pin into the step that should run while the key is down."
     if node["execIn"] and node["dataIn"]:

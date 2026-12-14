@@ -1,0 +1,110 @@
+module engine.core.json_c
+import engine.core.json as js
+
+// The C interface of json.okay (docs/scripting/okayscript_systems_design.md section 87; an `export "C"` list), in its own
+// file so a windows-x64 program that imports json.okay holds no `export "C"` (OS2040). `out` is a buffer and its room:
+// each function writes as much of its text as fits and returns the whole length.
+//   uint64_t okay_json_read(const uint8_t* p, uint64_t n, int32_t maxDepth, bool keepNumberText, int32_t indent,
+//                           uint8_t* out, uint64_t room)
+//       "E" and the error text, or "D", the value's dump (Dump below), a newline and Write(value, indent)
+//   uint64_t okay_json_write_number(double v, uint8_t* out, uint64_t room)
+//   uint64_t okay_json_escape(const uint8_t* p, uint64_t n, uint8_t* out, uint64_t room)
+//   bool     okay_json_as_index(double v, uint64_t* out)
+// Our own code.
+
+function Give(string s, unsigned char[] out) -> unsigned long {
+    unsigned long n = s.Length()
+    unsigned long fits = n
+    if (fits > out.length) { fits = out.length }
+    if (fits > 0) {
+        unsafe {
+            CopyBytes(out.Data(), s.AsStr().Data(), fits)
+        }
+    }
+    return n
+}
+
+// A text as its length, ':' and its bytes.
+function DumpText(string s, ref string out) {
+    out.AppendU64(s.Length())
+    out.PushByte(58)
+    out.Append(s.AsStr())
+}
+
+// Every part of a value: n, b0/b1, #<the double's bits in hex>:<number text>, s<text>, [..], {key value ..}.
+function Dump(js.Value v, ref string out) {
+    if (v.type == js.NULL) {
+        out.PushByte(110)
+    } else if (v.type == js.BOOL) {
+        if (v.boolean) { out.Append("b1") } else { out.Append("b0") }
+    } else if (v.type == js.NUMBER) {
+        double x = v.number
+        unsigned long bits = 0
+        unsafe {
+            bits = (&x as ptr<unsigned long>)[0]
+        }
+        out.PushByte(35)
+        out.AppendHex(bits)
+        out.PushByte(58)
+        DumpText(v.text, ref out)
+    } else if (v.type == js.STRING) {
+        out.PushByte(115)
+        DumpText(v.text, ref out)
+    } else if (v.type == js.ARRAY) {
+        out.PushByte(91)
+        for k in 0..v.array.Length() { Dump(v.array.Get(k), ref out) }
+        out.PushByte(93)
+    } else {
+        out.PushByte(123)
+        for k in 0..v.object.Length() {
+            DumpText(v.object.Get(k).key, ref out)
+            Dump(v.object.Get(k).value, ref out)
+        }
+        out.PushByte(125)
+    }
+}
+
+function Read(unsigned char[] text, int maxDepth, bool keepNumberText, int indent, unsigned char[] out) -> unsigned long {
+    js.Limits lim = js.DefaultLimits()
+    lim.maxDepth = maxDepth
+    lim.keepNumberText = keepNumberText
+    js.Value v = js.Null()
+    string error = string()
+    string all = string()
+    if (!js.Parse(text, ref v, ref error, lim)) {
+        all.PushByte(69)
+        all.Append(error.AsStr())
+        return Give(all, out)
+    }
+    all.PushByte(68)
+    Dump(v, ref all)
+    all.PushByte(10)
+    js.Write(v, ref all, 0, indent)
+    return Give(all, out)
+}
+
+function WriteNumber(double v, unsigned char[] out) -> unsigned long {
+    string s = string()
+    js.WriteNumber(v, ref s)
+    return Give(s, out)
+}
+
+function Escape(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    string s = string()
+    js.Escape(text, ref s)
+    return Give(s, out)
+}
+
+function AsIndex(double v, ref unsigned long out) -> bool {
+    js.Value x = js.Null()
+    x.type = js.NUMBER
+    x.number = v
+    return js.AsIndex(x, ref out)
+}
+
+export "C" "okay_json_" {
+    read = Read
+    write_number = WriteNumber
+    escape = Escape
+    as_index = AsIndex
+}

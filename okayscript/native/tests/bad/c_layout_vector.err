@@ -1,0 +1,1 @@
+bad/c_layout_vector.okay:5:11: error OS2130: `lanes` of the @c_layout struct V cannot be a f32x4: a SIMD vector has no type in C itself (only compilers' own extensions); use an array of 4 floats

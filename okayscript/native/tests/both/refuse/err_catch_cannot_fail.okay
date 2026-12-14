@@ -1,0 +1,6 @@
+// `catch` after a call that cannot fail (OS2094, S-99).
+function Get() -> int {
+    return 1
+}
+
+print(Get() catch 0)

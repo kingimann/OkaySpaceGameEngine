@@ -79,7 +79,9 @@ file       = program | module
 program    = { import } { item | stmt }                          // no `module` line: the stmts are main's body
 module     = "module" path NEWLINE { import } { item }           // declarations only
 import     = "import" path [ "as" ident ]                       // okay.math, geo, okay.arch.linux_x64 as sys
-item       = [ vis ] ( func | struct | class | enum | interface | const | global )
+item       = [ vis ] ( func | struct | class | enum | interface | const | global | alias | assert )
+assert     = "const" "assert" "(" expr [ "," string ] ")"       // checked while compiling (OS2262); also a stmt
+alias      = "type" ident [ "<" ident { "," ident } ">" ] "=" type   // another name for a type, not a new type
 vis        = "public" | "internal" | "private"                  // members: private by default; top level: the module
            | extend | when
            | "extern" "\"C\"" "{" { signature } "}"             // only with --emit obj
@@ -119,7 +121,7 @@ prim       = "signed" "char" | "short" | "int" | "long"                  // 1, 2
            | "float" | "double" | "bool" | "char" | "string_view" | "string"  // char: 4 bytes, one Unicode scalar
                                     // anything else (i32, u8, f64, str, String, signed, long long...) is OS2100
 stmt       = ( type | "var" ) ident [ "=" expr ]
-           | place ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr  // no &= |= ^= <<= >>=: write x = x & m
+           | place ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) expr
            | place "++" | place "--"
            | "if" "(" expr ")" stmt [ "else" stmt ]
            | "if" "(" expr "is" ident ident ")" stmt             // look inside an interface value
@@ -135,7 +137,8 @@ stmt       = ( type | "var" ) ident [ "=" expr ]
            | "var" "(" ident { "," ident } ")" "=" expr            // round E6: take a tuple apart
            | "switch" "(" expr ")" "{" { "case" expr ":" { stmt } } [ "default" ":" { stmt } ] "}"
            | "match" "(" expr ")" "{" { pattern [ "if" expr ] "=>" ( stmt | block ) } "}"
-           | "break" | "continue" | "return" [ expr ] | "throw" expr
+           | "break" [ ident ] | "continue" [ ident ] | "return" [ expr ] | "throw" expr
+           | ident ":" stmt                     // a loop's name: `rows: for ..`, then `break rows` / `continue rows`
            | "try" block "catch" "(" type ident ")" block
            | "unsafe" block | block | call
 pattern    = literal | "_" | [ Enum "." ] Case [ "(" ident|"_" { "," ident|"_" } ")" ] | "Has" "(" ident ")" | "None"
@@ -153,7 +156,7 @@ literal    = 123 | 0xFF | 0b1010 | 1.5 | 1e3 | 'c' | '\n' | '\u{1F600}' | "text"
 
 Lexical facts: statements end at a newline or `;`; an expression continues over a line break inside brackets or when
 the next line starts with a binary operator (not `*`); comments are `//` and `/* */`; no `_` in number literals;
-string escapes `\n \t \" \\ \u{...}`.
+string escapes `\n \t \r \0 \" \' \\ \u{...} \xHH` (`\xHH` is one byte; above `\x7F` only in strings).
 
 ## Semantics you must know
 
@@ -168,7 +171,7 @@ string escapes `\n \t \" \\ \u{...}`.
 | Overflow | `+ - *` and unary `-` panic in a debug build, wrap with `--release`; the operators `+%`, `-%`, `*%` (and `+%=` ..) always wrap (`math.WrappingAdd/Sub/Mul` are OS2109) |
 | Division | truncates toward zero (`-7 / 2` is `-3`, `-7 % 3` is `-1`); by zero panics; `>>` on signed is arithmetic |
 | Floats | IEEE 754; `print` shows the shortest round-trip text with `.0` for whole numbers (`1000.0`) |
-| `print` | exactly one argument (integer, float, bool, char, `string_view`; since round E3 also a `string`, an enum, an array, a `List`, a `Map`, a `T?` and a struct that lists `Text`) and a newline; `print()` prints only the newline |
+| `print` | one argument (integer, float, bool, char, `string_view`; since round E3 also a `string`, an enum, an array, a `List`, a `Map`, a `T?` and a struct that lists `Text`) and a newline; `print()` prints only the newline; since 2026-12-10 several arguments are written with a space between them, as `print($"{a} {b}")` (the same in the script VM) |
 | `string_view` | a borrowed view: pointer and length, UTF-8; `s.length`, `s[i]` is an `unsigned char`, `s[a..b]` a sub-view; `foreach (c in s)` gives `char`s |
 | `string` | owned, growable text; `string("x")`, `Append`, `Push(char)`, `AsStr()`, `Length()`; build text with interpolation: `line.Append($"hp={hp} at {x},{y}")` (the same code as the appends by hand), `string t = $"{a:x8} {t:.2}"` (round E5). A `string` is read as its `string_view` where one is wanted |
 | Text tools | `s.Find`, `Contains`, `StartsWith`, `EndsWith`, `Trim`, `Split(",")` and `Lines()` in `foreach` (views, no heap), `Replace`, `Repeat`, `ToUpper`, `ParseLong() catch ..` (okay.text, methods of `string_view` and `string`); `list.Join(", ")`; `hash.Fnv1a` (okay.hash) |
@@ -376,7 +379,7 @@ used outside its type: add `public` before it, or `internal` for its module; OS2
 not a `char` (OS2002 "expected char, found unsigned char"): use `foreach (c in s)` for characters. **12. A data race**: a module
 variable used from a `spawn`ed function without a lock or atomic (OS2084). **13. A plain class sent to another
 thread** (OS2082: write `shareable class`). **14. `extern "C"` in an executable** (OS2040: build an object with
-`--emit obj`). **15. More than one argument to `print`** (OS2005). **16. A statement that does nothing**, such as
+`--emit obj`, or load the library with okay.dylib). **15. (gone: `print(a, b)` writes both values since 2026-12-10)**. **16. A statement that does nothing**, such as
 `x + 1` (OS2013). **17. An array over 1 MiB** (OS2021: use `List<T>`). **18. A raw system call the target lacks**
 (OS2031). **19. A lambda that borrows and is kept too long** (OS2064: write `own (..) => ..`). **20. Lending one
 variable twice to be changed in one call** (OS2049). **21. A wrapping operator (`+%`, `-%`, `*%`) with only number literals on both sides** types them as `int`
@@ -397,8 +400,6 @@ for a message in the compiler: `grep -n '"OS2059"' okayscript/native/src/*.cpp`.
 ## Idioms that work
 
 ```okayscript run
-import okay.math
-
 enum ParseError { Empty, Bad }
 
 // Typed error: parse a whole number.
@@ -491,7 +492,7 @@ Writing these gives an error; the compiler names a later stage for some of them.
   interfaces exist since 2026-12-03; `extend List<T>`, interfaces with several bases and methods with their own type
   parameters since round E6.)
 - Function overloading, inheritance of fields or code, `virtual`, namespaces (modules instead), macros.
-- `const` generic parameters (`<const unsigned long N>`), template specialization.
+- Template specialization. (`const` generic parameters, `<const unsigned long N>`, exist since 2026-12-10.)
 - Throwing from a constructor, a destructor, `export "C"`/`extern "C"` functions, C function pointers or a function started with
   `spawn` (OS2095). (`main`, interface methods, lambdas and function values may throw when their declaration or type
   says `throws E`.)

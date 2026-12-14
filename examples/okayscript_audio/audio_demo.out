@@ -1,0 +1,14 @@
+WAV: result 0 (0 is success), 1 channel, 8000 Hz, 16 bit, 8 samples
+  samples: 0.0000 0.5000 1.0000 0.5000 0.0000 -0.5000 -1.0000 -0.2500
+  back to 16 bit: 0 16384 32767 16384 0 -16384 -32768 -8192
+Cut file: result 4 (fmt chunk too short)
+Reverb Hall: decay 3.92 s, delay lines (samples): 1061 1163 1277 1381 1511 1657 1801 1973
+  loudest echo 0.01286 at sample 1575; after 2 s the tail is -0.00000378; silent: false
+Doppler, source coming at 30 m/s: pitch x1.0958
+Distance low-pass at 5, 15, 25 m (range 2..25, far 1500 Hz): 21651 15451 1500 Hz
+Behind a wall: volume 0.40, cutoff 900 Hz
+Fade at 10 m (range 1..25): linear 0.6250, inverse 0.1000, logarithmic 0.2847
+Pan 0.5 right: left 0.50, right 1.00
+Group "MUSIC" is number 1 (Music)
+Half speed: 0.0000 0.2500 0.5000 0.7500 1.0000 0.7500 0.5000 0.2500 0.0000 -0.2500 -0.5000 -0.7500
+  still playing: true, at frame 6.0

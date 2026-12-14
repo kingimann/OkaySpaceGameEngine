@@ -1,0 +1,8 @@
+module b
+
+@c_layout
+struct Nothing {
+}
+
+function main() {
+}

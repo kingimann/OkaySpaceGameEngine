@@ -1,0 +1,81 @@
+module xml_basic
+import okay.xml
+
+// design note 185: okay.xml, read as XML 1.0 (Fifth Edition) says a well-formed document is, without a DTD. The
+// documents below and what each must give were worked out by hand from the specification's productions: the tree
+// (names, attributes, text with references, CDATA and line ends), then documents that are not well-formed, each with
+// its line and column.
+
+function Show(xml.Document d, long node, string_view indent) {
+    if (d.IsText(node)) {
+        print($"{indent}text [{d.Text(node)}]")
+        return
+    }
+    string attrs = string()
+    foreach (a in d.AttributeNames(node)) {
+        attrs.Append($" {a}=[{d.Attribute(node, a)}]")
+    }
+    print($"{indent}<{d.Name(node)}>{attrs}")
+    string deeper = string(indent)
+    deeper.Append("  ")
+    foreach (c in d.Children(node)) {
+        Show(d, c, deeper)
+    }
+}
+
+function Try(string_view text) {
+    try {
+        xml.Document d = try xml.Read(text)
+        Show(d, d.Root(), "")
+    } catch (xml.ReadError e) {
+        print(xml.Describe(e))
+    }
+}
+
+function main() {
+    // the tree
+    Try("<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\r\n<!-- before -->\n<?game skip this?>\n<a x=\"1\" y='two words'>t1<b/>t2&lt;&#x263A;&#9786;<c z=\"&quot;q&apos; &amp;\">\r\ninner\rend</c><![CDATA[<raw> & ]]]><!-- in --><d></d ></a>\n<!-- after -->\n")
+    Try("\u{FEFF}<root a=\"line\nbreak\ttab\r\nend\"/>")
+    Try("<r><日本 語=\"値\">テキスト</日本></r>")
+    Try("<r:x xmlns:r=\"urn:a\"><r:y/></r:x>")
+    // finding things
+    try {
+        xml.Document d = try xml.Read("<inv><item id=\"1\">sword</item><item id=\"2\">shield</item><gold>12</gold></inv>")
+        long root = d.Root()
+        List<long> items = d.Elements(root, "item")
+        print($"{items.Length()} {d.Elements(root).Length()} {d.Text(items[1])} {d.Attribute(items[0], "id")}")
+        print($"{d.Text(d.First(root, "gold"))} {d.First(root, "none")} {d.Parent(items[0]) == root} {d.Parent(root)}")
+        print($"{d.HasAttribute(items[0], "id")} {d.HasAttribute(items[0], "ID")} [{d.Attribute(items[0], "x", "none")}] {d.Text(root)}")
+        print($"{d.Count()} {d.IsElement(root)} {d.Name(d.Children(items[0])[0])}|")
+    } catch (xml.ReadError e) {
+        print("unexpected")
+    }
+    // not well-formed: each with its place
+    Try("")
+    Try("  just text")
+    Try("<a>")
+    Try("<a></b>")
+    Try("<a><b></a>")
+    Try("<a x=\"1\" x=\"2\"/>")
+    Try("<a x=1/>")
+    Try("<a x=\"1\"y=\"2\"/>")
+    Try("<a x=\"<\"/>")
+    Try("<a>&nbsp;</a>")
+    Try("<a>&#0;</a>")
+    Try("<a>&#xD800;</a>")
+    Try("<a>&#65</a>")
+    Try("<a>]]></a>")
+    Try("<a><!-- a -- b --></a>")
+    Try("<a/><b/>")
+    Try("<a/>text")
+    Try("<!DOCTYPE a><a/>")
+    Try("<a><?xml version=\"1.0\"?></a>")
+    Try("<?xml version=\"2.0\"?><a/>")
+    Try("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a/>")
+    Try(" <?xml version=\"1.0\"?><a/>")
+    Try("<1a/>")
+    Try("<a>\n\u{1}</a>")
+    Try("<a>\n<![CDATA[open</a>")
+    Try("<a><!ENTITY x \"y\"></a>")
+    Try("<a\n  b=\"1\"\n  b=\"2\"/>")
+}

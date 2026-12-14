@@ -23,7 +23,7 @@ gameobject 1 "Lake"
   uvanim 0.025 0.018 0
   groundshadow 0 0 0.5
   water 96 80 0.6 14 1 0.15686275 0.43137255 0.64705884 0.72 0.55 0.85 80 0.025 0.018 8 1 4 ""
-  waterwaves style=1 dir=20 steep=0.35 count=4 seed=11 curx=0 cury=0
+  waterwaves style=1 dir=20 steep=0.35 count=4 seed=11 curx=0 cury=0 spk=1 wind=10 fetch=200 patch=120 chop=1 spsc=1
   comporder "Water" "MeshRenderer"
 end
 gameobject 2 "Lake Floor"

@@ -1,0 +1,3 @@
+panic: id 12 is over the limit 10
+  at panic_text.Check (panic/panic_text.okay:6:9)
+  at main (panic/panic_text.okay:13:5)

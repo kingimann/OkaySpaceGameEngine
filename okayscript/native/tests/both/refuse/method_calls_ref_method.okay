@@ -1,0 +1,11 @@
+// A struct method without `ref this` cannot call one that changes the struct (OS2006, design note 134).
+struct P {
+    public long x
+    public function Bump(ref this) { x = x + 1 }
+    public function Twice() {
+        Bump()
+    }
+}
+var a = P { x = 1 }
+a.Twice()
+print(a.x)

@@ -1,0 +1,8 @@
+module generic_value_infer_unknown
+// design note 156: the function type a generic goes to tells only the type parameters its parameters and result name
+function Count<T>(long n) -> long {
+    return n
+}
+function main() {
+    (long) => long f = Count
+}

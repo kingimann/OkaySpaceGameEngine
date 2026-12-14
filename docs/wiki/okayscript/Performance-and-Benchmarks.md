@@ -17,7 +17,9 @@ is done, is [Faster Than C++](Faster-Than-Cpp).
 - [okay.math against the C library](#okaymath-against-the-c-library)
 - [Other measurements](#other-measurements)
 - [Debug builds and release builds](#debug-builds-and-release-builds)
+- [Compile time](#compile-time)
 - [Writing fast OkayScript](#writing-fast-okayscript)
+- [WebAssembly (wasm32)](#webassembly-wasm32)
 - [What is still slow, and why](#what-is-still-slow-and-why)
 - [How to run the measurements](#how-to-run-the-measurements)
 - [Sources](#sources)
@@ -67,6 +69,7 @@ the executed instructions (arm64) fell 46.5% and 53.7%.
 |---|---|
 | `crc_bench` | CRC-32 over a buffer, table driven |
 | `dispatch_bench` | calls through function values and a `switch` dispatch |
+| `float_bench` | int-to-float, float-to-double and double-to-float conversions and a float square root in a hot loop (added 2026-12-12) |
 | `lexer_bench` | the OkayScript lexer's byte classification over 2 MB of text |
 | `list_bench` | `List<T>`: push, index, sort with a comparator |
 | `map_bench` | `Map<K, V>`: one million inserts, lookups, removals |
@@ -208,6 +211,15 @@ for their last bit, and the copies of two-address SSE code.
 | The self-hosted lexer against the C++ lexer | 11 to 23 times slower | design note 27, 2026-12-03 |
 | A program with no threads, after threads were added | not slower (the thread support costs nothing until used) | design note 30.4 |
 | Typed errors on the path that works | no measurable cost (the error comes back in a register) | design note 35.5 |
+| Float conversions in a loop (2026-12-12, in review on `claude/okayscript-codegen-float`) | `float_bench`: 1.76x of `g++ -O2` before, 1.22x after (0.130 s to 0.090 s); a loop of `int` to `float`, `float` to `double`, a `double` product and back to `float`: 4.6 to 1.2 ns a step. The same output bits before and after | measured 2026-12-12, best of 5 (compare) and of 7, CPU seconds, machine loaded |
+
+The float change (2026-12-12): CVTSS2SD, CVTSD2SS and SQRTSS/SQRTSD, like CVTSI2SS/SD, write only the low lanes of
+their xmm register and keep the rest, so the CPU makes them wait for the register's previous value; in a loop that
+chained each step's conversion onto the last step's sum. OkayCodegen now clears the destination first with XORPS of
+the register with itself (the zeroing idiom, which waits on nothing), unless the operand is already in that register.
+Only the unused upper lanes change, so every result is the same bits. Plain float loops (`acc = acc + x`, `x = x * k`)
+and `math.Log` on a float were measured too and were already as fast as their `double` versions; earlier reports of
+float loops 2.7x slower came from values near the float range's end, not from the code.
 
 The fib program (it prints the 30th Fibonacci number):
 
@@ -236,7 +248,47 @@ The ratios above are for `--release`. A debug build (the default) is slower beca
 - every class object carries an extra word for the leak report.
 
 The okay.math run of 2026-12-04 shows the gap: Pow 45 ns debug against 30 ns release, Hypot 44 against 20,
-IsFinite 17 against 2. Measure with `--release`.
+IsFinite 17 against 2. Measure with `--release`. `-O` (since 2026-12-08) gives the optimizer of `--release` with the
+overflow checks of a debug build, so only the checks cost extra.
+
+## Compile time
+
+Measured 2026-12-08 on the shared machine (other builds running, so about 20% noise; best of 3 wall-clock runs, peak
+memory of the compiler, size of the program written), main before the change against the branch
+`claude/okayscript-compile-speed` (design note 115). The chain files are a function calling the next, 7 lines each;
+the fan-out file is 300 small functions each called from 4 big ones (both written by
+`okayscript/native/tests/compile_time/gen_stress.py`).
+
+| Program | Build | Before | After |
+|---|---|---|---|
+| hello world (1 line) | default | 0.20 s, 0.32 MB program | 0.07 s, 0.09 MB |
+| hello world | `--release` | 0.94 s, 0.35 MB | 0.09 s, 0.05 MB |
+| json_bench (52 lines) | default | 0.31 s | 0.19 s |
+| json_bench | `--release` | 2.92 s, 93 MB | 1.21 s, 67 MB |
+| chain, 250 deep (1,750 lines) | `--release` | 1.80 s, 126 MB, 1.58 MB program | 0.23 s, 44 MB, 0.31 MB |
+| chain, 500 deep | `--release` | 2.97 s, 241 MB, 3.11 MB | 0.23 s, 48 MB, 0.38 MB |
+| chain, 2,000 deep (14,000 lines) | `--release` | 10.65 s, 925 MB, 12.31 MB | 0.32 s, 67 MB, 0.80 MB |
+| fan-out, 300 (3,000 lines) | default | 2.42 s, 263 MB | 1.14 s, 159 MB |
+| fan-out, 300 | `--release` | 2.74 s, 369 MB | 1.02 s, 114 MB |
+| fan-out, 300 | `-O` | (no `-O` before) | 3.2 s, 160 MB |
+
+The audit on main 2877ea1ca measured the 2,000-deep chain at 354 s and 1.1 GB on a busier machine; the size and
+memory match these runs. What changed:
+
+- **Unreachable functions are left out before optimizing.** Every program carried the whole standard library it
+  imports through the optimizer and into the file; now only what `main` reaches is optimized and written. This is
+  where a small program's `--release` time went.
+- **Inlining has a total for the whole program**: three times the program's size, at least 40,000 instructions. The
+  per-caller limit (1,200 per pass) stays; without a total, a program of many small functions calling each other grew
+  by that much in every function. No benchmark comes near the total (json_typed uses 17,372 of 40,000).
+- **The optimizer's slow parts on big functions**: the constant propagation walks a block again only when what flows
+  into it changed; the redundancy pass moves its table to a block's last child instead of copying it; a cut block gives
+  back its room after inlining. All three give exactly the same code (checked: the same `--ir`, function by function,
+  for the 19 benchmarks and 414 test programs, default and `--release`).
+
+`okayscript/native/tests/compile_time/run_compile_time.py` (in `build.sh --test`) builds the 2,000-deep chain and
+the fan-out with `--no-opt`, `-O` and `--release` and fails a build that takes over 30 s, uses over 300 MB, or
+writes a program over 3 times the `--no-opt` one. `OKAYCODEGEN_TIME=1` prints each phase's time and peak memory.
 
 ## Writing fast OkayScript
 
@@ -250,7 +302,14 @@ These follow from how the compiler works today ([Compiler Architecture](Compiler
   address is only used for fixed offsets.
 - **Keep hot functions small** (under about 80 IR instructions for a leaf called in a loop): they are inlined in
   `--release`. `return if (c) a else b` and an `if` with a `return` on each side compile to the same code (the
-  compiler's tests check it, `okayscript/native/tests/same_code/`), so write whichever reads better.
+  compiler's tests check it, `okayscript/native/tests/same_code/`), so write whichever reads better. A leaf called in
+  a loop is inlined only up to 24 blocks: `okay.core.Utf8Decode` checks each byte in turn without a loop for this
+  reason.
+- **Fewer values alive at once in the hottest loop.** Values that do not fit the 11 general registers wait in memory;
+  `engine/core/base64.okay` joins four table values into one number as it reads them (a value outside the alphabet
+  is -1, which keeps the sum negative) instead of keeping all four; its lenient decoder went from 1.6x to 0.85x the
+  C++ time on its author's machine (re-measured on another, busier one on 2026-12-05: 1.2-1.3x after two groups a turn, so the engine keeps the
+  C++ lenient decoder for now).
 - **`switch` on close-together values** becomes a jump table (one compare and one jump).
 - **Function values and interfaces:** a function value passed to a function that calls it is inlined when the callee is
   inlined (round I1), and an interface call with one or two implementations becomes a tested direct call. A call through
@@ -339,6 +398,44 @@ thread handle's destructor, which has a path without a call, is now inlined insi
 one. The goal of 0.90x against fully optimized C++ is **not reached** by this round (geometric mean about 1.05 in
 these runs); see [What is still slow](#what-is-still-slow-and-why).
 
+## WebAssembly (wasm32)
+
+The same benchmarks built with `okayscript build --release --target wasm32` and run in headless Chromium, against the
+native linux-x64 program (`okayscript/native/tests/wasm/measure.sh`; 2026-12-12, one run each on the shared machine,
+so single numbers move by 10 to 30%). Every output is byte for byte the native one. **Geometric mean: 1.27x native**
+(was 2.06x the same day, before the two changes below). The native speed rule (rule 2b) is for native code; wasm32 has no
+target of its own yet.
+
+| Benchmark | wasm ms | native ms | wasm / native |
+|---|---|---|---|
+| crc_bench | 134 | 93 | 1.45 |
+| derive_bench | 190 | 174 | 1.09 |
+| dispatch_bench | 65 | 52 | 1.23 |
+| float_bench | 110 | 97 | 1.13 |
+| json_bench | 172 | 130 | 1.32 |
+| json_typed_bench | 142 | 92 | 1.54 |
+| lexer_bench | 90 | 71 | 1.27 |
+| list_bench | 100 | 89 | 1.12 |
+| map_bench | 213 | 194 | 1.10 |
+| matmul_bench | 117 | 65 | 1.80 |
+| noise_bench | 125 | 95 | 1.31 |
+| particles_bench | 81 | 62 | 1.31 |
+| query_bench | 786 | 672 | 1.17 |
+| raster_bench | 1066 | 1050 | 1.02 |
+| scene_bench | 90 | 68 | 1.32 |
+| string_bench | 39 | 26 | 1.52 |
+| text_bench | 134 | 100 | 1.34 |
+| vec3_bench | 25 | 24 | 1.05 |
+
+Why it was slower, and what changed: V8 runs a WebAssembly function first with its quick baseline compiler and uses
+its optimizing compiler only from the function's next call; a loop that is already running keeps its code. The loops
+of `main` (called once) therefore never ran optimized. Since 2026-12-12 the wasm32 back end moves the outer loops of
+functions that run once into functions of their own that give control back now and then, so they are called again
+and run optimized (matmul 326 to 129 ms, dispatch 143 to 71, map 498 to 268). Design and checks:
+`docs/design/okayscript_wasm.md` section 7.1. Then a compare that only feeds the branch after it is tested by the branch directly, not widened to a
+64-bit 0 or 1 and kept in a local (matmul about 117 to 90 ms in Node). Writing advice: hot work in a function that is called many times is
+optimized soonest in a browser.
+
 ## What is still slow, and why
 
 From design note 32.3, 34.4 and 39 and the [Faster Than C++](Faster-Than-Cpp) plan:
@@ -352,8 +449,6 @@ From design note 32.3, 34.4 and 39 and the [Faster Than C++](Faster-Than-Cpp) pl
 - **list, dispatch**: a call through a function value per element; specializing a generic function for a known
   function value would inline it.
 
-- **matmul**: two bounds checks stay in the inner loop (`c[i*n+j]`, `b[k*n+j]`). Loop versioning (one check of the
-  whole range before the loop) would remove them.
 - **dispatch**: three `Shape` implementations, so the interface calls stay indirect (round I1 tests at most two
   targets; three measured slower than the call).
 - **lexer**: byte classification goes through `string.At` with its bounds check.

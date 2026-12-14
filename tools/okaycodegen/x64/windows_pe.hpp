@@ -43,8 +43,17 @@ struct PeOptions {
     // The DLL of an import that is not from kernel32.dll (for example "ws2_32.dll" for Winsock's functions); every
     // import not listed here is kernel32.dll's. The adapters are the same whatever the DLL.
     std::map<std::string, std::string> importDlls;
+    // Debug information for Microsoft's debuggers (obj/pdb.hpp), with the overload below that returns the PDB: the
+    // .exe's debug directory names `pdbPath` (where the PDB will be; a debugger looks there, then beside the .exe) and
+    // the PDB holds the functions, line rows, variables and types. `pdbSourceDir`: put in front of the module's
+    // relative source paths (Module::files) in the PDB, so a debugger finds the files; empty leaves them as they are.
+    std::string pdbPath;
+    std::string pdbSourceDir;
 };
 std::vector<unsigned char> peExecutable(const Module& m, std::string& error, const PeOptions& options);
+// The same, and with options.pdbPath set (systemVInside only) the PDB in `pdb`. Empty, with the reason, as above.
+std::vector<unsigned char> peExecutable(const Module& m, std::string& error, const PeOptions& options,
+                                        std::vector<unsigned char>& pdb);
 
 // A test of that path on Linux: the same code, adapters, start code and trace table as peExecutable with systemVInside
 // makes, written as a static Linux ELF executable in which each import is a stand-in that checks the Microsoft x64

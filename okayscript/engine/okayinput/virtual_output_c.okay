@@ -1,0 +1,153 @@
+module engine.okayinput.virtual_output_c
+import okay.mem
+import engine.okayinput.pad_remap as pr
+import engine.okayinput.virtual_output as vo
+import okay.text as tx
+import engine.okayinput.text_bytes as tb
+
+// The C interface of virtual_output.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. Text in
+// is a pointer and a count, text out a buffer and its room (the whole length returned). WinKey, OutEvent, WinInput,
+// HookKey and Counts have the C++ layouts (vout::WinKey, OutEvent, WinInput, HookKey, HookCounts). Keyboard rules come
+// as pairs of bytes (from, to), as a profile's KeyboardRule list. A controller is a handle.
+//   okay_input_vout_canon(key) -> uint8_t, win_key(key, WinKey*) -> bool, key_from_win(vk, scan, extended) -> uint8_t,
+//   describe(const OutEvent*, out), to_win(const OutEvent*, WinInput*) -> bool,
+//   requested(args (one per line), hasEnv, env, out) -> bool (out: why), rules(pairs, out): each named key as
+//   "key block mapTo\n"
+//   new(hasSink, sinkName, hasLog) -> uint64_t, free(h), enable(h, reason) -> bool, disable(h, reason) -> bool,
+//   set_rules(h, pairs, name), apply(h, keys, mouseButtons, moveX, moveY), wheel(h, n), pump(h), release_all(h, why),
+//   panic(h), hook_key(h, const HookKey*) -> int32_t, hook_mouse(h, injected, extraInfo) -> int32_t,
+//   held(h, key) -> int32_t, mouse_down(h) -> uint32_t, key_down(h, key) -> bool, any_held(h) -> bool,
+//   would_swallow(h, key) -> bool, enabled(h) -> bool, counts(h, Counts*), emergency(h), close(h),
+//   take(h, out): what the sink and the log received since the last take (the trace), then forgotten
+// Our own code.
+
+function Canon(unsigned char k) -> unsigned char { return vo.Canon(k) }
+function WinKeyC(unsigned char k, ref vo.WinKey out) -> bool { return vo.WinKeyFor(k, ref out) }
+function KeyFromWin(unsigned short vk, unsigned short scan, bool ext) -> unsigned char { return vo.KeyFromWin(vk, scan, ext) }
+function DescribeC(ref vo.OutEvent e, unsigned char[] out) -> unsigned long {
+    string s = string()
+    vo.Describe(e, ref s)
+    return tb.ToC(s, out)
+}
+function ToWin(ref vo.OutEvent e, ref vo.WinInput out) -> bool { return vo.ToWinInput(e, ref out) }
+function Requested(unsigned char[] args, bool hasEnv, unsigned char[] env, unsigned char[] out) -> bool {
+    List<string> list = List<string>()
+    string a = tb.FromC(args)
+    unsigned long start = 0
+    for (unsigned long i = 0; i <= a.Length(); i++) {
+        if (i == a.Length() || a.AsStr()[i] == 10) {
+            if (i > start || i < a.Length()) { list.Push(string(tx.ByteRange(a, start, i))) }
+            start = i + 1
+        }
+    }
+    string why = string()
+    bool on = vo.OutputRequested(list, hasEnv, tb.FromC(env), ref why)
+    tb.ToC(why, out)
+    return on
+}
+function Rules(unsigned char[] pairs) -> List<pr.KeyRule> {
+    List<pr.KeyRule> list = List<pr.KeyRule>()
+    for (unsigned long i = 0; i + 1 < pairs.length; i += 2) { list.Push(pr.KeyRule { from = pairs[i], to = pairs[i + 1] }) }
+    return list
+}
+function RulesC(unsigned char[] pairs, unsigned char[] out) -> unsigned long {
+    vo.KeyboardRules r = vo.RulesFrom(Rules(pairs))
+    string s = string()
+    for (int k = 0; k < 256; k++) {
+        if (!r.block[k] && r.mapTo[k] == 0) { continue }
+        s.AppendI64(k as long)
+        s.PushByte(if (r.block[k]) 49 else 48)   // directly after the number, as the test writes it
+        s.PushByte(32)
+        s.AppendI64(r.mapTo[k] as long)
+        s.PushByte(10)
+    }
+    s.Append(if (vo.AnyRule(r)) "any" else "none")
+    return tb.ToC(s, out)
+}
+
+export "C" "okay_input_vout_" {
+    canon = Canon
+    win_key = WinKeyC
+    key_from_win = KeyFromWin
+    describe = DescribeC
+    to_win = ToWin
+    requested = Requested
+    rules = RulesC
+}
+
+// ---- the controller
+
+function New(bool hasSink, unsigned char[] name, bool hasLog) -> unsigned long {
+    unsafe {
+        ptr<vo.Controller> h = mem.Alloc(SizeOf<vo.Controller>()) as ptr<vo.Controller>
+        *h = vo.NewController(hasSink, tb.FromC(name), hasLog)
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<vo.Controller> p = h as ptr<vo.Controller>
+        vo.Controller c = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<vo.Controller>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<vo.Controller> { return h as ptr<vo.Controller> }
+
+function Enable(unsigned long h, unsigned char[] why) -> bool { unsafe { return vo.Enable(ref *P(h), tb.FromC(why)) } }
+function Disable(unsigned long h, unsigned char[] why) -> bool { unsafe { return vo.Disable(ref *P(h), tb.FromC(why)) } }
+function SetRules(unsigned long h, unsigned char[] pairs, unsigned char[] name) {
+    unsafe { vo.SetRules(ref *P(h), vo.RulesFrom(Rules(pairs)), tb.FromC(name)) }
+}
+function Apply(unsigned long h, unsigned char[] keys, unsigned int mouse, float mx, float my) {
+    unsafe { vo.ApplyPadFrame(ref *P(h), keys, mouse, pr.V2 { x = mx, y = my }) }
+}
+function WheelC(unsigned long h, int n) { unsafe { vo.Wheel(ref *P(h), n) } }
+function Pump(unsigned long h) { unsafe { vo.Pump(ref *P(h)) } }
+function ReleaseAll(unsigned long h, unsigned char[] why) { unsafe { vo.ReleaseAll(ref *P(h), tb.FromC(why)) } }
+function Panic(unsigned long h) { unsafe { vo.Panic(ref *P(h)) } }
+function HookKey(unsigned long h, ref vo.HookKey k) -> int { unsafe { return vo.OnHookKey(ref *P(h), k) } }
+function HookMouse(unsigned long h, bool injected, unsigned long extra) -> int {
+    unsafe { return vo.OnHookMouse(ref *P(h), injected, extra) }
+}
+function Held(unsigned long h, unsigned char key) -> int { unsafe { return vo.HeldCount(*P(h), key) } }
+function MouseDown(unsigned long h) -> unsigned int { unsafe { return (*P(h)).sentMouse } }
+function KeyDown(unsigned long h, unsigned char key) -> bool { unsafe { return (*P(h)).sentKey[key as int] } }
+function AnyHeld(unsigned long h) -> bool { unsafe { return vo.AnyHeld(*P(h)) } }
+function WouldSwallow(unsigned long h, unsigned char key) -> bool { unsafe { return vo.WouldSwallow(*P(h), key) } }
+function Enabled(unsigned long h) -> bool { unsafe { return (*P(h)).enabled } }
+function CountsC(unsigned long h, ref vo.Counts out) { unsafe { out = (*P(h)).counts } }
+function Emergency(unsigned long h) { unsafe { vo.EmergencyRelease(ref *P(h)) } }
+function Close(unsigned long h) { unsafe { vo.Close(ref *P(h)) } }
+function Take(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe {
+        unsigned long n = tb.ToC((*P(h)).trace, out)
+        if (out.length >= n) { (*P(h)).trace = string() }
+        return n
+    }
+}
+
+export "C" "okay_input_vout_" {
+    new = New
+    free = Free
+    enable = Enable
+    disable = Disable
+    set_rules = SetRules
+    apply = Apply
+    wheel = WheelC
+    pump = Pump
+    release_all = ReleaseAll
+    panic = Panic
+    hook_key = HookKey
+    hook_mouse = HookMouse
+    held = Held
+    mouse_down = MouseDown
+    key_down = KeyDown
+    any_held = AnyHeld
+    would_swallow = WouldSwallow
+    enabled = Enabled
+    counts = CountsC
+    emergency = Emergency
+    close = Close
+    take = Take
+}

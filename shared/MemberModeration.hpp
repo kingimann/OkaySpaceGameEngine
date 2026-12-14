@@ -8,6 +8,7 @@
 //
 // Roles: owner (3) > admin (2) > member (1). Nobody may act on an equal or
 // higher role, nobody on themselves, and an owner can never be removed.
+#include <cstdint>
 #include "okay/Platform/Servers.hpp"
 #include <string>
 #include <vector>
@@ -80,32 +81,32 @@ inline std::string CleanReason(const std::string& in) {
 }
 
 namespace detail {
-inline std::string Common(Scope sc, long cid, const std::string& uid) {
+inline std::string Common(Scope sc, std::int64_t cid, const std::string& uid) {
     return "{\"p_scope\":\"" + std::string(ScopeName(sc)) + "\",\"p_container\":" + std::to_string(cid) +
            ",\"p_target\":" + okay::Servers::JStr(uid);
 }
 inline Request Rpc(const char* fn, const std::string& body) { return Request{"POST", std::string("/rest/v1/rpc/") + fn, body}; }
 }
 
-inline Request KickRequest(Scope sc, long cid, const std::string& uid) {
+inline Request KickRequest(Scope sc, std::int64_t cid, const std::string& uid) {
     if (cid <= 0 || !LooksLikeUuid(uid)) return {};
     return detail::Rpc("kick_member", detail::Common(sc, cid, uid) + "}");
 }
 // seconds <= 0 means permanent. The server computes the end time (no client clock).
-inline Request BanRequest(Scope sc, long cid, const std::string& uid, const std::string& reason, long seconds) {
+inline Request BanRequest(Scope sc, std::int64_t cid, const std::string& uid, const std::string& reason, std::int64_t seconds) {
     if (cid <= 0 || !LooksLikeUuid(uid)) return {};
     return detail::Rpc("ban_member", detail::Common(sc, cid, uid) + ",\"p_reason\":" + okay::Servers::JStr(CleanReason(reason)) +
                        ",\"p_seconds\":" + (seconds > 0 ? std::to_string(seconds) : std::string("null")) + "}");
 }
-inline Request UnbanRequest(Scope sc, long cid, const std::string& uid) {
+inline Request UnbanRequest(Scope sc, std::int64_t cid, const std::string& uid) {
     if (cid <= 0 || !LooksLikeUuid(uid)) return {};
     return detail::Rpc("unban_member", detail::Common(sc, cid, uid) + "}");
 }
-inline Request SetRoleRequest(Scope sc, long cid, const std::string& uid, Role newRole) {
+inline Request SetRoleRequest(Scope sc, std::int64_t cid, const std::string& uid, Role newRole) {
     if (cid <= 0 || !LooksLikeUuid(uid) || (newRole != Role::Admin && newRole != Role::Member)) return {};
     return detail::Rpc("set_member_role", detail::Common(sc, cid, uid) + ",\"p_role\":\"" + RoleName(newRole) + "\"}");
 }
-inline Request BansListRequest(Scope sc, long cid) {
+inline Request BansListRequest(Scope sc, std::int64_t cid) {
     if (cid <= 0) return {};
     return Request{"GET", "/rest/v1/community_bans?scope=eq." + std::string(ScopeName(sc)) + "&container_id=eq." + std::to_string(cid) +
                           "&select=user_id,reason,until,created_at&order=created_at.desc", ""};
@@ -121,7 +122,7 @@ inline bool Contains(const std::string& h, const char* n) { return h.find(n) != 
 inline std::string ErrorMessage(const std::string& body) { return okay::Servers::Field(body, "message"); }
 
 // What an answer means. `ok`/`reached`/`status`/`body` are okay::account::ApiResponse's fields.
-inline Outcome MapResponse(bool ok, bool reached, long status, const std::string& body, const std::string& what = "Action") {
+inline Outcome MapResponse(bool ok, bool reached, std::int64_t status, const std::string& body, const std::string& what = "Action") {
     Outcome o;
     if (ok) { o.status = Status::Accepted; o.message = what + " done."; return o; }
     if (!reached) { o.status = Status::Offline; o.message = "Couldn't reach the server. Nothing was changed."; return o; }
@@ -153,21 +154,21 @@ Outcome Execute(ApiFn&& api, const Request& req, const std::string& what = "Acti
 }
 
 // ---- Banned list -------------------------------------------------------------
-struct BanEntry { std::string uid, name, reason; long until = 0; long since = 0; };   // until 0 = permanent
+struct BanEntry { std::string uid, name, reason; std::int64_t until = 0; std::int64_t since = 0; };   // until 0 = permanent
 
-inline long ParseIsoUtc(const std::string& ls) {
+inline std::int64_t ParseIsoUtc(const std::string& ls) {
     if (ls.size() < 19) return 0;
     std::tm tm{};
     if (std::sscanf(ls.c_str(), "%d-%d-%dT%d:%d:%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min, &tm.tm_sec) != 6) return 0;
     tm.tm_year -= 1900; tm.tm_mon -= 1;
 #if defined(_WIN32)
-    return (long)_mkgmtime(&tm);
+    return (std::int64_t)_mkgmtime(&tm);
 #else
-    return (long)timegm(&tm);
+    return (std::int64_t)timegm(&tm);
 #endif
 }
 // Active bans only: a ban whose end time has passed is hidden (the database ignores it too).
-inline std::vector<BanEntry> ParseBans(const std::string& body, long now) {
+inline std::vector<BanEntry> ParseBans(const std::string& body, std::int64_t now) {
     std::vector<BanEntry> out;
     for (const auto& o : okay::Servers::SplitObjects(body)) {
         BanEntry b; b.uid = okay::Servers::Field(o, "user_id");
@@ -182,7 +183,7 @@ inline std::vector<BanEntry> ParseBans(const std::string& body, long now) {
 }
 
 // Ban length choices for the dialog (seconds; 0 = permanent).
-struct Duration { const char* label; long seconds; };
+struct Duration { const char* label; std::int64_t seconds; };
 inline const std::vector<Duration>& Durations() {
     static const std::vector<Duration> d = {{"1 hour", 3600}, {"1 day", 86400}, {"7 days", 7 * 86400}, {"30 days", 30 * 86400}, {"Permanent", 0}};
     return d;

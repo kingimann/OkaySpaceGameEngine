@@ -1,0 +1,5 @@
+// The name of `for x in xs` is lent to be read, as a `foreach` name is (design note 191): natively OS2006.
+List<long> xs = [1, 2]
+for x in xs {
+    x = 5
+}

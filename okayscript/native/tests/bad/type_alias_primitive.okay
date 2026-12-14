@@ -1,0 +1,6 @@
+module bad
+
+type int = long
+
+function main() {
+}

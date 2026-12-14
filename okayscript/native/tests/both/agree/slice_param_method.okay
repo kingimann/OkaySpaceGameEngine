@@ -1,0 +1,14 @@
+// An array given to a method's slice parameter is lent (design note 212): the method changes the caller's items.
+struct Painter {
+    public long color
+    public function Paint(this, long[] xs) {
+        for (long i = 0; i < xs.length as long; i++) {
+            xs[i] = color
+        }
+    }
+}
+
+long[3] a = [0, 0, 0]
+var p = Painter { color = 7 }
+p.Paint(a)
+print(a[0] + a[2])

@@ -224,7 +224,7 @@ int okay_account_set_showcase(okay_account* a, const char* const* ids, int count
         std::vector<std::string> pins;
         for (int i = 0; i < count; ++i) if (ids[i] && *ids[i]) pins.push_back(ids[i]);
         const bool mine = a->person.found && a->person.isMe;
-        const std::vector<long> games = mine ? a->person.p.showcaseGames : std::vector<long>();
+        const std::vector<std::int64_t> games = mine ? a->person.p.showcaseGames : std::vector<std::int64_t>();
         if (!okay::Profiles(*a->svc).SaveShowcase(pins, games, mine ? a->person.p.bannerAccent : -1))
             return a->Say(OKAY_ERR, "Your showcase could not be saved (the server may not have docs/sql/profile_showcase.sql yet).");
         okay::capi::PinnedAchievements() = pins;
@@ -278,9 +278,9 @@ int okay_account_set_showcase_games(okay_account* a, const int64_t* ids, int cou
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         if (count > 4) return a->Say(OKAY_ERR_ARGUMENT, "At most 4 games fit on your profile.");
         if (!MineOpen(a)) return a->Say(OKAY_ERR, "Your profile could not be read. Try again.");
-        std::vector<long> games;
+        std::vector<std::int64_t> games;
         for (int i = 0; i < count; ++i)
-            if (ids[i] > 0 && std::find(games.begin(), games.end(), (long)ids[i]) == games.end()) games.push_back((long)ids[i]);
+            if (ids[i] > 0 && std::find(games.begin(), games.end(), (std::int64_t)ids[i]) == games.end()) games.push_back((std::int64_t)ids[i]);
         if (!okay::Profiles(*a->svc).SaveShowcase(a->person.p.showcaseAch, games, a->person.p.bannerAccent))
             return a->Say(OKAY_ERR, "Your games could not be saved (the server may not have docs/sql/profile_showcase.sql yet).");
         a->person.p.showcaseGames = games;

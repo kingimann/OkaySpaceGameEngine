@@ -1,0 +1,46 @@
+// Sort, SortBy, StableSort, StableSortBy, PartialSortBy and a struct Sort with ties: the same places on both sides (L-55, design note 226).
+List<long> xs = [5, -2, 9, 0, 9223372036854775807, -9223372036854775807]
+xs.Sort()
+print(xs)
+List<string_view> ws = ["pear", "Apple", "apple", "", "b"]
+ws.Sort()
+print(ws)
+List<double> ds = [2.5, -0.0, 0.0, -1.5, 1e300]
+ds.Sort()
+print(ds)
+List<long> st = [31, 12, 22, 11, 32]
+st.StableSortBy((a, b) => a / 10 < b / 10)
+print(st)
+List<long> ps = [9, 3, 7, 1, 8]
+ps.PartialSort(2)
+print(ps[0], ps[1])
+List<long> s2 = [31, 12, 22, 11, 32]
+s2.StableSort()
+print(s2)
+List<long> s3 = [31, 12, 22, 11, 32]
+s3.SortBy((a, b) => a % 10 < b % 10)
+print(s3)
+st.StableSortBy((a, b) => a % 10 < b % 10)
+print(st)
+List<long> big = List<long>()
+for i in 0..200 { big.Add((i * 7919) % 101) }
+big.SortBy((a, b) => a / 10 < b / 10)
+print(big)
+List<long> pk = List<long>()
+for i in 0..60 { pk.Add((i * 31) % 17) }
+pk.PartialSortBy(100, (a, b) => a / 4 < b / 4)
+print(pk)
+struct Ver : Ordered, Text {
+    public long major
+    public long minor
+    public function Compare(this, Ver other) -> int {
+        if (major != other.major) { return if (major < other.major) -1 else 1 }
+        return 0
+    }
+}
+List<Ver> vs = List<Ver>()
+for i in 0..40 { vs.Add(Ver { major = (i * 13) % 5, minor = i }) }
+vs.Sort()
+List<long> minors = List<long>()
+foreach (v in vs) { minors.Add(v.minor) }
+print(minors)

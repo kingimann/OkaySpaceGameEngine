@@ -1,0 +1,31 @@
+postgres://localhost/game -> host localhost port 5432 user  password  database game
+postgresql://ann:s%40cret%2Fx@db.example:6543/my%20db?sslmode=disable -> host db.example port 6543 user ann password s@cret/x database my db
+postgres://bob@[::1]:5433 -> host ::1 port 5433 user bob password  database 
+postgres:// -> host localhost port 5432 user  password  database 
+postgres://h:0/x -> cannot connect: the port in the address is not a number from 1 to 65535
+postgres://h:99999/x -> cannot connect: the port in the address is not a number from 1 to 65535
+postgres://[::1/x -> cannot connect: the address has a [ with no ]
+postgres://a%zz@h/x -> cannot connect: the user name in the address has a bad % escape
+mysql://h/x -> cannot connect: the address does not start with postgres:// or postgresql://
+SELECT * FROM t WHERE a = ? AND b = '?' AND c = "?" /* ? */ AND d = ? -> SELECT * FROM t WHERE a = $1 AND b = '?' AND c = "?" /* ? */ AND d = $2 (2 parameters; for SQLite 2)
+SELECT $1::int + $2 WHERE doc ? 'key' -> SELECT $1::int + $2 WHERE doc ? 'key' (2 parameters; for SQLite 1)
+SELECT a$1, $10 FROM t -> SELECT a$1, $10 FROM t (10 parameters; for SQLite 0)
+SELECT '$1' || ? -> SELECT '$1' || $1 (1 parameters; for SQLite 1)
+-42
+4294967295
+'12x'
+3.25
+-inf
+1
+0
+X'DEADBEEF'
+X'5C78616263'
+'2026-12-12 10:00:00+00'
+'{1,2}'
+constraint failed (23503): insert violates foreign key
+42601: syntax error (near here)
+db.example:6543 require true 7000 open war
+disable true
+cannot connect: connect_timeout in the address is not a whole number of seconds
+true
+false

@@ -1,0 +1,1 @@
+bad/c_layout_packed.okay:3:1: error OS2130: `@c_layout` and `@packed` do not go together: C has no packed structs (only compilers' own extensions do); leave one out

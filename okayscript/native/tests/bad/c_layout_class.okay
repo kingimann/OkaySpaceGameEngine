@@ -1,0 +1,9 @@
+module b
+
+@c_layout
+class Node {
+    int x
+}
+
+function main() {
+}

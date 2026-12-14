@@ -1,0 +1,1 @@
+bad/void_ptr_diff.okay:10:17: error OS2263: pointer arithmetic needs to know what the pointer points at, and a `ptr<void>` does not say: convert it first (`p as ptr<T>`)

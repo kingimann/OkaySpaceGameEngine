@@ -1,0 +1,5 @@
+// A `T?` is not a condition (OS2002, design note 146).
+bool? a = true
+if (a) {
+    print(1)
+}

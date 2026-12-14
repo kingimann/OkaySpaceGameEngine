@@ -1,0 +1,8 @@
+// A method's parameter may not hide a field (OS2004, design note 144).
+struct P {
+    public long x = 0
+    public function Get(long x) -> long {
+        return x
+    }
+}
+print(P().Get(1))

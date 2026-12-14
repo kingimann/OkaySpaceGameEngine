@@ -7,6 +7,9 @@
 #include "okay/Scene/UIGallery.hpp"
 #include "okay/Components/UIOwnerData.hpp"
 #include "okay/Scene/PropertyRegistry.hpp"
+#include "EditorWidgets.hpp"   // oked::UiPx, PushInspectorForm
+#include "InspectorPanel.hpp"   // oked::LeadLabel, AssetField: the Inspector's file field
+#include "okay/Graphics/TtfFont.hpp"   // okay::GetFont: is the chosen font file loaded
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -236,7 +239,7 @@ void DrawUIThemeWindowBody(EditorState& ed) {
     for (const auto& o : scene.Objects()) if (GetUIRect(o.get()).valid) ++widgets;
     const bool hasSel = ed.selected() != nullptr;
     ImGui::BeginDisabled(widgets == 0);
-    if (ImGui::Button("Apply to all UI", ImVec2(150, 0))) {
+    if (ImGui::Button("Apply to all UI", ImVec2(oked::UiPx(150), 0))) {
         ed.PushUndo();
         UITheme* th = UIGallery::EnsureTheme(scene, sel);
         if (sel == 0) { UIThemeFromText(*th, UIThemeToText(pv)); th->global = true; }   // a look loaded from a file: use its values, not a preset
@@ -249,7 +252,7 @@ void DrawUIThemeWindowBody(EditorState& ed) {
     if (widgets == 0 && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("This scene has no UI yet. Add some from GameObject > UI.");
     ImGui::SameLine();
     ImGui::BeginDisabled(!hasSel);
-    if (ImGui::Button("Apply to selected", ImVec2(150, 0))) {
+    if (ImGui::Button("Apply to selected", ImVec2(oked::UiPx(150), 0))) {
         ed.PushUndo();
         UITheme t; t.ApplyPreset(sel);
         if (sel == 0) UIThemeFromText(t, UIThemeToText(pv));   // a look loaded from a file
@@ -298,6 +301,33 @@ void DrawUIThemeWindowBody(EditorState& ed) {
             }
         if (any) ImGui::NewLine();
     }
+
+    // ---- The scene's own text settings (moved here from the Lighting window's "UI Font" section: they are about the game's UI,
+    // not its light). Saved with the scene as before (Scene::uiFont, Scene::uiQuality), so the exported game matches.
+    ImGui::Spacing();
+    ImGui::SeparatorText("Text in this scene");
+    PushInspectorForm();   // the Inspector's rows: the label in a column on the left, the field after it
+    {
+        std::string& uf = scene.uiFont;
+        const char* fontTip = "The font of every button, label and text that has no font of its own. Drop a .ttf or .otf file from the "
+                              "Project panel here. Empty = the built-in font (Roboto). Saved with the scene.";
+        const bool led = LeadLabel("Font", fontTip);
+        if (AssetField(led ? "##scenefont" : "Font##scenefont", uf, "font", ed.projectDir(), false, fontTip)) ed.dirty = true;
+        if (led) ImGui::PopItemWidth();
+        bool pixel = uf == "pixel";
+        if (ImGui::Checkbox("Pixel font", &pixel)) { uf = pixel ? "pixel" : ""; ed.dirty = true; }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Use the built-in blocky 8 x 8 pixel font instead (the classic look).");
+        if (uf.empty())             ImGui::TextDisabled("Using the built-in font (Roboto).");
+        else if (pixel)             ImGui::TextDisabled("Using the built-in 8 x 8 pixel font.");
+        else if (okay::GetFont(uf)) ImGui::TextColored(ImVec4(0.5f, 0.85f, 0.5f, 1.0f), "Font file loaded.");
+        else                        ImGui::TextColored(ImVec4(0.9f, 0.5f, 0.4f, 1.0f), "This font file was not found or could not be read.");
+        static const char* kQ[] = {"Fast", "Good (default)", "Best", "Old look (for comparison)"};
+        if (ImGui::Combo("UI quality##uiquality", &scene.uiQuality, kQ, 4)) ed.dirty = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How carefully the game's UI is drawn: sharper text, smooth shadows and filtered pictures.\n"
+                              "Saved with the scene, so the exported game matches.");
+    }
+    PopInspectorForm();
 }
 
 bool DrawRuntimeUIComponentInspector(Component* comp, EditorState& ed, Component** toRemove, const UIInspectorHooks& hooks) {
@@ -348,9 +378,9 @@ bool DrawRuntimeUIComponentInspector(Component* comp, EditorState& ed, Component
             int si = 2, di = 1;
             for (int i = 0; i < 5; ++i) if (sv->styleSize == sizes[i]) si = i;
             for (int i = 0; i < 4; ++i) if (sv->styleDensity == denss[i]) di = i;
-            ImGui::SetNextItemWidth(90.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(90.0f));
             if (ImGui::Combo("Size##uisv", &si, sizes, 5)) { ed.PushUndo(); sv->styleSize = sizes[si]; if (!sv->style.empty()) applyNow(); ed.dirty = true; }
-            ImGui::SameLine(); ImGui::SetNextItemWidth(130.0f);
+            ImGui::SameLine(); ImGui::SetNextItemWidth(oked::UiPx(130.0f));
             if (ImGui::Combo("Density##uisv", &di, denss, 4)) { ed.PushUndo(); sv->styleDensity = denss[di]; if (!sv->style.empty()) applyNow(); ed.dirty = true; }
             if (!sv->style.empty()) {
                 const S::StyleSpec sp = S::SpecOf(sv->style, sizes[si], denss[di]);
@@ -383,7 +413,7 @@ bool DrawRuntimeUIComponentInspector(Component* comp, EditorState& ed, Component
                 }
                 // Presets: the look and style as a small file (.okaylook) in Assets/UI, and an old .okaytheme used as a look.
                 static char presetName[48] = "My look";
-                ImGui::SetNextItemWidth(140.0f); ImGui::InputText("##presetname", presetName, sizeof presetName); ImGui::SameLine();
+                ImGui::SetNextItemWidth(oked::UiPx(140.0f)); ImGui::InputText("##presetname", presetName, sizeof presetName); ImGui::SameLine();
                 namespace fs = std::filesystem;
                 const fs::path dir = (ed.projectDir().empty() ? fs::path("Assets") : fs::path(ed.projectDir()) / "Assets") / "UI";
                 if (ImGui::Button("Save preset##uisv")) {

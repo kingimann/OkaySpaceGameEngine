@@ -1,0 +1,669 @@
+{
+ "category": "furniture",
+ "budget": 5000,
+ "about": "Furniture: the furniture template. Real sizes from general knowledge (a dining seat is about 0.45 m high, a desk top about 0.75 m), typed by hand. Reference outlines: each model's \"reference\" is a rough stand-in of the real thing in metres, facing +Z, built from the proportions in its \"from\" line (never from the model), and its front, side and top outlines are all drawn from it.",
+ "models": [
+  {
+   "id": "dining_chair",
+   "name": "Dining chair",
+   "object": "BenchChair",
+   "steps": [
+    {
+     "command": "model.recipe.make",
+     "args": {
+      "name": "BenchChair",
+      "recipe": {
+       "name": "Chair",
+       "kind": "chair",
+       "params": {
+        "seat_h": {
+         "default": 0.46,
+         "min": 0.4,
+         "max": 0.55
+        },
+        "width": 0.45,
+        "depth": 0.45,
+        "back_h": 0.46,
+        "seat_t": 0.04,
+        "leg": 0.035,
+        "taper": {
+         "default": 1.0,
+         "min": 0.3,
+         "max": 1.5
+        }
+       },
+       "vars": {
+        "leg_h": "seat_h - seat_t",
+        "inset": "0.025",
+        "span": "width - 2*inset - leg"
+       },
+       "parts": [
+        {
+         "name": "top",
+         "shape": "box",
+         "size": [
+          "width",
+          "seat_t",
+          "depth"
+         ],
+         "at": [
+          0,
+          "seat_h - seat_t/2",
+          0
+         ],
+         "color": "#8b5a2b"
+        },
+        {
+         "name": "leg",
+         "repeat": 4,
+         "shape": "box",
+         "size": [
+          "leg",
+          "leg_h",
+          "leg"
+         ],
+         "at": [
+          "(i%2*2-1)*(width/2 - inset)",
+          "leg_h/2",
+          "(floor(i/2)*2-1)*(depth/2 - inset)"
+         ],
+         "ops": [
+          {
+           "id": "taper",
+           "op": "taper",
+           "args": {
+            "axis": "y",
+            "end_scale": "=taper"
+           }
+          }
+         ],
+         "color": "#6b4423"
+        },
+        {
+         "name": "back_post",
+         "repeat": {
+          "values": [
+           -1,
+           1
+          ],
+          "as": "s"
+         },
+         "shape": "box",
+         "size": [
+          "leg",
+          "back_h",
+          "leg"
+         ],
+         "at": [
+          "s*(width/2 - inset)",
+          "seat_h + back_h/2",
+          "-(depth/2 - inset)"
+         ],
+         "color": "#6b4423"
+        },
+        {
+         "name": "back_rail",
+         "shape": "box",
+         "size": [
+          "span",
+          0.28,
+          0.022
+         ],
+         "at": [
+          0,
+          "seat_h + back_h - 0.15",
+          "-(depth/2 - inset)"
+         ],
+         "color": "#8b5a2b"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "command": "model.material",
+     "args": {
+      "object": "BenchChair/top",
+      "preset": "worn_wood",
+      "size": 128,
+      "colour": {
+       "r": 0.545,
+       "g": 0.353,
+       "b": 0.169
+      }
+     }
+    },
+    {
+     "command": "model.material",
+     "args": {
+      "object": "BenchChair/back_rail",
+      "preset": "worn_wood",
+      "size": 128,
+      "colour": {
+       "r": 0.545,
+       "g": 0.353,
+       "b": 0.169
+      }
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     0.8,
+     1.05
+    ],
+    "long": [
+     0.4,
+     0.6
+    ],
+    "short": [
+     0.4,
+     0.6
+    ]
+   },
+   "parts": [
+    {
+     "part": "top",
+     "measure": "top",
+     "range": [
+      0.42,
+      0.5
+     ]
+    }
+   ],
+   "reference": {
+    "from": "A dining chair: seat 0.45 m square at 0.46 m high, four legs 35 mm thick at the corners, back posts carrying a back rail up to 0.92 m.",
+    "shapes": [
+     {
+      "box": [
+       0,
+       0.44,
+       0,
+       0.45,
+       0.04,
+       0.45
+      ]
+     },
+     {
+      "box": [
+       0.2,
+       0.21,
+       0.2,
+       0.035,
+       0.42,
+       0.035
+      ],
+      "mirror": "x"
+     },
+     {
+      "box": [
+       0.2,
+       0.21,
+       -0.2,
+       0.035,
+       0.42,
+       0.035
+      ],
+      "mirror": "x"
+     },
+     {
+      "box": [
+       0.2,
+       0.69,
+       -0.2,
+       0.035,
+       0.46,
+       0.035
+      ],
+      "mirror": "x"
+     },
+     {
+      "box": [
+       0,
+       0.77,
+       -0.2,
+       0.4,
+       0.28,
+       0.025
+      ]
+     }
+    ]
+   },
+   "edit": {
+    "command": "model.recipe.edit",
+    "args": {
+     "object": "BenchChair",
+     "values": {
+      "taper": 0.7
+     }
+    },
+    "changes": [
+     "leg"
+    ]
+   }
+  },
+  {
+   "id": "armchair",
+   "name": "Armchair",
+   "object": "BenchArmchair",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "furniture",
+      "name": "BenchArmchair",
+      "start": "armchair"
+     }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchArmchair"
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     0.8,
+     1.1
+    ],
+    "long": [
+     0.7,
+     1.0
+    ],
+    "short": [
+     0.7,
+     0.95
+    ]
+   },
+   "parts": [
+    {
+     "part": "cushion",
+     "measure": "top",
+     "range": [
+      0.4,
+      0.55
+     ]
+    },
+    {
+     "part": "arm",
+     "measure": "top",
+     "range": [
+      0.55,
+      0.75
+     ]
+    }
+   ],
+   "reference": {
+    "from": "An upholstered armchair: 0.85 m wide and deep, 0.95 m high; seat cushion top at 0.45 m, arms 0.15 m wide with their tops at 0.63 m, a back 0.17 m thick, short feet.",
+    "shapes": [
+     {
+      "box": [
+       0,
+       0.22,
+       0,
+       0.85,
+       0.3,
+       0.85
+      ]
+     },
+     {
+      "box": [
+       0.38,
+       0.035,
+       0.38,
+       0.06,
+       0.07,
+       0.06
+      ],
+      "mirror": "x"
+     },
+     {
+      "box": [
+       0.38,
+       0.035,
+       -0.38,
+       0.06,
+       0.07,
+       0.06
+      ],
+      "mirror": "x"
+     },
+     {
+      "box": [
+       0,
+       0.41,
+       0.06,
+       0.55,
+       0.1,
+       0.65
+      ]
+     },
+     {
+      "box": [
+       0.35,
+       0.5,
+       0,
+       0.15,
+       0.26,
+       0.85
+      ],
+      "mirror": "x"
+     },
+     {
+      "box": [
+       0,
+       0.66,
+       -0.34,
+       0.85,
+       0.6,
+       0.17
+      ]
+     }
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchArmchair",
+     "edited": "discard",
+     "designs": {
+      "legs": "round"
+     }
+    },
+    "changes": [
+     "leg"
+    ]
+   }
+  },
+  {
+   "id": "desk_with_drawers",
+   "name": "Desk with drawers",
+   "object": "BenchDesk",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "furniture",
+      "name": "BenchDesk",
+      "start": "desk"
+     }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchDesk"
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     0.72,
+     0.8
+    ],
+    "long": [
+     1.1,
+     1.6
+    ],
+    "short": [
+     0.55,
+     0.8
+    ]
+   },
+   "parts": [
+    {
+     "part": "top",
+     "measure": "top",
+     "range": [
+      0.72,
+      0.8
+     ]
+    },
+    {
+     "part": "storage",
+     "measure": "width",
+     "range": [
+      0.35,
+      0.55
+     ]
+    }
+   ],
+   "reference": {
+    "from": "A desk 1.4 m wide, 0.7 m deep, top at 0.75 m; a drawer pedestal 0.42 m wide under one end, two legs at the other.",
+    "shapes": [
+     {
+      "box": [
+       0,
+       0.735,
+       0,
+       1.4,
+       0.03,
+       0.7
+      ]
+     },
+     {
+      "box": [
+       0.47,
+       0.36,
+       0,
+       0.42,
+       0.72,
+       0.66
+      ]
+     },
+     {
+      "box": [
+       -0.67,
+       0.36,
+       0.32,
+       0.05,
+       0.72,
+       0.05
+      ]
+     },
+     {
+      "box": [
+       -0.67,
+       0.36,
+       -0.32,
+       0.05,
+       0.72,
+       0.05
+      ]
+     }
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchDesk",
+     "edited": "discard",
+     "designs": {
+      "legs": "round"
+     }
+    },
+    "changes": [
+     "leg"
+    ]
+   }
+  },
+  {
+   "id": "bookshelf",
+   "name": "Bookshelf",
+   "object": "BenchBookshelf",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "furniture",
+      "name": "BenchBookshelf",
+      "start": "bookshelf"
+     }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchBookshelf"
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     1.6,
+     2.1
+    ],
+    "long": [
+     0.7,
+     1.0
+    ],
+    "short": [
+     0.25,
+     0.4
+    ]
+   },
+   "reference": {
+    "from": "A bookcase 0.8 m wide, 0.3 m deep, 1.8 m high with a back panel (a full rectangle from every side).",
+    "shapes": [
+     {
+      "box": [
+       0,
+       0.9,
+       0,
+       0.8,
+       1.8,
+       0.3
+      ]
+     }
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchBookshelf",
+     "edited": "discard",
+     "values": {
+      "shelves": 5
+     }
+    },
+    "changes": [
+     "shelf"
+    ]
+   }
+  },
+  {
+   "id": "bed",
+   "name": "Bed",
+   "object": "BenchBed",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "furniture",
+      "name": "BenchBed",
+      "start": "bed"
+     }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchBed"
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     0.8,
+     1.2
+    ],
+    "long": [
+     1.95,
+     2.25
+    ],
+    "short": [
+     1.35,
+     1.7
+    ]
+   },
+   "parts": [
+    {
+     "part": "cushion",
+     "measure": "top",
+     "range": [
+      0.45,
+      0.65
+     ]
+    }
+   ],
+   "reference": {
+    "from": "A double bed: frame 1.5 m by 2.1 m, mattress 1.4 m by 2.0 m with its top at 0.55 m, a headboard 1.0 m high at the head end (behind, -Z), short legs.",
+    "shapes": [
+     {
+      "box": [
+       0,
+       0.2,
+       0,
+       1.5,
+       0.3,
+       2.1
+      ]
+     },
+     {
+      "box": [
+       0,
+       0.45,
+       0.02,
+       1.4,
+       0.2,
+       2.0
+      ]
+     },
+     {
+      "box": [
+       0,
+       0.5,
+       -1.02,
+       1.5,
+       1.0,
+       0.06
+      ]
+     },
+     {
+      "box": [
+       0.7,
+       0.025,
+       1.0,
+       0.06,
+       0.05,
+       0.06
+      ],
+      "mirror": "x"
+     },
+     {
+      "box": [
+       0.7,
+       0.025,
+       -1.0,
+       0.06,
+       0.05,
+       0.06
+      ],
+      "mirror": "x"
+     }
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchBed",
+     "edited": "discard",
+     "designs": {
+      "cushion": "puffy"
+     }
+    },
+    "changes": [
+     "cushion"
+    ]
+   }
+  }
+ ]
+}

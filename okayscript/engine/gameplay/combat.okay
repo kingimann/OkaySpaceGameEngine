@@ -1,0 +1,506 @@
+module engine.gameplay.combat
+import okay.math
+
+// The engine's combat maths in OkayScript (docs/status/okayscript_migration.md, row "Gameplay (inventory, combat)"),
+// as engine/include/okay/Combat/CombatLogic.hpp has them (the C++ that the Health Stat, Survival Stats, the weapon
+// book, the Melee Attacker and the Ranged Weapon run): a hit's damage after armor, resistance, per-kind resistance
+// and the minimum; healing and overheal; a weapon definition's clean-up and checks; a melee swing's combo, timing,
+// damage and reach; a gun's magazine, reload and fire timing. Written from that C++: the same tests in the same order
+// and the same IEEE 754 single-precision operations, so every result is the same bits;
+// tests/okayscript_compare/interop/combat_compare.cpp checks this on the same inputs. The cone's cosine comes in from
+// the caller (the C++ takes it from the C library's cos, which okay.math does not match bit for bit). Not in the
+// engine: the C++ stays the engine's code. No outside source. Our own code.
+
+// ---- The C++ library's and Mathf's small helpers, exactly ---------------------------------------------------------
+// std::max(a, b) is `a < b ? b : a`, std::min(a, b) is `b < a ? b : a`; Mathf::Max is `a > b ? a : b`, Mathf::Min
+// `a < b ? a : b` (they differ for a NaN and for -0 and +0, so each place uses the one the C++ uses).
+function StdMax(float a, float b) -> float { return if (a < b) b else a }
+function StdMin(float a, float b) -> float { return if (b < a) b else a }
+function StdMaxI(int a, int b) -> int { return if (a < b) b else a }
+function StdMinI(int a, int b) -> int { return if (b < a) b else a }
+function MMax(float a, float b) -> float { return if (a > b) a else b }
+function MMin(float a, float b) -> float { return if (a < b) a else b }
+function Clamp(float v, float lo, float hi) -> float { return if (v < lo) lo else (if (v > hi) hi else v) }
+function Clamp01(float v) -> float { return Clamp(v, 0.0, 1.0) }
+function IsNaN(float a) -> bool { return a != a }
+
+// ---- Damage and healing -----------------------------------------------------------------------------------------
+
+// NaN and zero or negative amounts give 0; an infinite amount is a huge but finite one.
+public function SaneDamage(float a) -> float {
+    if (IsNaN(a) || !(a > 0.0)) {
+        return 0.0
+    }
+    return if (math.IsFinite(a)) a else 3.0e38
+}
+
+// A Health Stat's numbers that one hit reads and changes (CombatLogic.hpp's HealthHit, field for field).
+public struct HealthHit {
+    public float health
+    public float armor
+    public float equipArmor
+    public float resistance
+    public float minDamage
+    public float typeRes
+    public float amount
+    public unsigned char blocked
+    public unsigned char took
+    public unsigned char killed
+    unsigned char pad
+    public float dealt
+    public float sane
+}
+
+public function HealthDamage(ref HealthHit h) -> bool {
+    float amount = SaneDamage(h.amount)
+    h.sane = amount
+    h.took = 0
+    h.killed = 0
+    h.dealt = 0.0
+    if (h.blocked != 0 || amount <= 0.0) {
+        return false
+    }
+    float typeRes = h.typeRes
+    if (typeRes >= 1.0) {          // immune to this kind
+        return false
+    }
+    float dmg = MMax(0.0, amount - (h.armor + h.equipArmor))
+    dmg *= (1.0 - Clamp01(h.resistance))
+    dmg *= (1.0 - typeRes)
+    if (dmg < h.minDamage) {       // mitigation never fully nullifies a hit
+        dmg = MMin(h.minDamage, amount)
+    }
+    float before = h.health
+    h.health -= dmg
+    h.dealt = MMax(0.0, before - MMax(0.0, h.health))
+    h.killed = if (h.health <= 0.0) 1 else 0
+    h.took = 1
+    return true
+}
+
+public function SurvivalDamage(ref HealthHit h) -> bool {
+    float amount = SaneDamage(h.amount)
+    h.sane = amount
+    h.took = 0
+    h.killed = 0
+    h.dealt = 0.0
+    if (h.blocked != 0 || amount <= 0.0) {
+        return false
+    }
+    float dmg = MMax(0.0, amount - (h.armor + h.equipArmor)) * (1.0 - Clamp01(h.resistance))
+    float before = h.health
+    h.health -= dmg
+    h.dealt = MMax(0.0, before - MMax(0.0, h.health))
+    h.killed = if (h.health <= 0.0) 1 else 0
+    h.took = 1
+    return true
+}
+
+public function HealthHeal(float health, float maxHealth, float overhealMax, bool dead, float a0) -> float {
+    float a = SaneDamage(a0)
+    if (dead || a <= 0.0) {
+        return health
+    }
+    return MMin(maxHealth + MMax(0.0, overhealMax), health + a)
+}
+
+public function ResistanceValue(float r, ref float out) -> bool {
+    if (!math.IsFinite(r)) {
+        return false
+    }
+    out = Clamp(r, -1.0, 1.0)
+    return true
+}
+
+// ---- Weapon definitions -------------------------------------------------------------------------------------------
+
+// A weapon definition's numbers, in WeaponDefinition's order.
+public struct WeaponNumbers {
+    public float damage
+    public float range
+    public float knockback
+    public float swingTime
+    public float arc
+    public float hitStart
+    public float hitEnd
+    public int combo
+    public float comboWindow
+    public float comboScale
+    public float hitboxWidth
+    public float hitboxHeight
+    public float hitboxDepth
+    public float fireRate
+    public int magazine
+    public int ammo
+    public float reload
+    public float spread
+    public float projectileSpeed
+}
+
+function Finite(float v, float fallback) -> float { return if (math.IsFinite(v)) v else fallback }
+
+public function Sanitize(ref WeaponNumbers w) {
+    w.damage = StdMax(0.0, Finite(w.damage, 0.0))
+    w.range = StdMax(0.0, Finite(w.range, 0.0))
+    w.knockback = StdMax(0.0, Finite(w.knockback, 0.0))
+    w.swingTime = StdMax(0.0, Finite(w.swingTime, 0.0))
+    w.arc = StdMax(0.0, StdMin(360.0, Finite(w.arc, 120.0)))
+    w.hitStart = StdMax(0.0, Finite(w.hitStart, 0.0))
+    w.hitEnd = StdMax(0.0, Finite(w.hitEnd, 0.0))
+    w.combo = StdMaxI(1, StdMinI(w.combo, 20))
+    w.comboWindow = StdMax(0.0, Finite(w.comboWindow, 0.0))
+    w.comboScale = Finite(w.comboScale, 0.0)
+    w.hitboxWidth = StdMax(0.0, Finite(w.hitboxWidth, 0.0))
+    w.hitboxHeight = StdMax(0.0, Finite(w.hitboxHeight, 0.0))
+    w.hitboxDepth = StdMax(0.0, Finite(w.hitboxDepth, 0.0))
+    w.fireRate = StdMax(0.0, Finite(w.fireRate, 0.0))
+    w.magazine = StdMaxI(0, StdMinI(w.magazine, 100000))
+    if (w.ammo < -1) {
+        w.ammo = -1
+    }
+    w.ammo = StdMinI(w.ammo, 1000000)
+    w.reload = StdMax(0.0, Finite(w.reload, 0.0))
+    w.spread = StdMax(0.0, Finite(w.spread, 0.0))
+    w.projectileSpeed = StdMax(0.0, Finite(w.projectileSpeed, 0.0))
+}
+
+// The number checks, as bits in the order the weapon book reports them: 1 a melee hit window that closes before it
+// opens, 2 a gun that cannot fire, 4 a gun with no spare rounds and no reload time.
+public function WeaponIssues(WeaponNumbers w, bool gun) -> int {
+    int bits = 0
+    if (!gun && w.swingTime > 0.0 && w.hitEnd <= w.hitStart) {
+        bits = bits | 1
+    }
+    if (gun && !(w.fireRate > 0.0)) {
+        bits = bits | 2
+    }
+    if (gun && w.magazine > 0 && !(w.reload > 0.0) && w.ammo == 0) {
+        bits = bits | 4
+    }
+    return bits
+}
+
+// ---- Melee Attacker -------------------------------------------------------------------------------------------------
+
+public struct MeleeTiming {
+    public float damage
+    public float recovery
+    public float swing
+    public float hitStart
+    public float hitEnd
+    public float comboWindow
+    public float comboScale
+    public int combo
+}
+
+public struct MeleeState {
+    public float timer
+    public float swing
+    public float comboTimer
+    public int comboStep
+    public unsigned char swinging
+    unsigned char pad0
+    unsigned char pad1
+    unsigned char pad2
+}
+
+// A swing starts: the combo step, the timers, and whether the hit is timed.
+public function MeleeBeginSwing(ref MeleeState s, MeleeTiming t) -> bool {
+    if (s.comboTimer > 0.0 && s.comboStep + 1 < t.combo) {
+        s.comboStep += 1
+    } else {
+        s.comboStep = 0
+    }
+    s.comboTimer = 0.0
+    s.swing = 0.0
+    s.timer = StdMax(0.0, t.recovery)
+    bool timed = t.swing > 0.0 && t.hitEnd > t.hitStart
+    s.swinging = if (timed) 1 else 0
+    return timed
+}
+public function MeleeInstantDone(ref MeleeState s, MeleeTiming t) { s.comboTimer = t.comboWindow }
+public function MeleeDamage(MeleeTiming t, int comboStep) -> float {
+    return t.damage * (1.0 + (comboStep as float) * t.comboScale)
+}
+public function MeleeTimers(ref MeleeState s, float dt) {
+    if (s.timer > 0.0) {
+        s.timer -= dt
+    }
+    if (s.comboTimer > 0.0) {
+        s.comboTimer -= dt
+    }
+}
+// One frame of a timed swing: bit 1 the hit window is open, bit 2 the swing ended.
+public function MeleeAdvance(ref MeleeState s, MeleeTiming t, float dt) -> int {
+    int r = 0
+    float prev = s.swing
+    s.swing += dt
+    if (s.swing >= t.hitStart && prev <= t.hitEnd) {
+        r = r | 1
+    }
+    if (s.swing >= t.swing) {
+        s.swinging = 0
+        s.comboTimer = t.comboWindow
+        r = r | 2
+    }
+    return r
+}
+public function MeleeReady(MeleeState s) -> bool { return s.timer <= 0.0 && s.swinging == 0 }
+
+// A direction flattened onto the ground and made unit length (+z when it has no length there).
+public function Flat(float x, float z, ref float ox, ref float oz) {
+    float m = math.Sqrt(x * x + z * z)
+    if (m > 0.00001) {
+        ox = x / m
+        oz = z / m
+    } else {
+        ox = 0.0
+        oz = 1.0
+    }
+}
+
+// The reach test (a box in front, or a cone within `range` and `cosHalf` of facing (fx, fz)).
+public function MeleeInside(bool hitbox, float width, float height, float depth, float range, float cosHalf, float px,
+                            float py, float pz, float fx, float fz, float tx, float ty, float tz) -> bool {
+    float rx = -fz
+    float rz = fx
+    float dx = tx - px
+    float dy = ty - py
+    float dz = tz - pz
+    if (hitbox) {
+        float side = dx * rx + dz * rz
+        float ahead = dx * fx + dz * fz
+        return math.Abs(side) <= width * 0.5 && dy >= -0.25 && dy <= height && ahead >= 0.0 && ahead <= depth
+    }
+    float dist = math.Sqrt(dx * dx + dz * dz)
+    if (dist > range || dist < 0.0001) {
+        return false
+    }
+    float dot = (dx / dist) * fx + (dz / dist) * fz
+    return dot >= cosHalf - 0.0001
+}
+
+// ---- Ranged Weapon --------------------------------------------------------------------------------------------------
+
+public struct GunState {
+    public float cooldown
+    public float reloadLeft
+    public int mag
+    public int reserve
+    public int shots
+    public unsigned char ready
+    public unsigned char reloading
+    public unsigned char infinite
+    unsigned char pad
+}
+
+public function GunArm(ref GunState s, int magazine, int reserve) {
+    if (s.ready != 0) {
+        return
+    }
+    s.ready = 1
+    s.mag = StdMaxI(0, magazine)
+    s.infinite = if (reserve < 0) 1 else 0
+    s.reserve = if (s.infinite != 0) 0 else StdMaxI(0, reserve)
+}
+public function GunFinishReload(ref GunState s, int magazine) {
+    s.reloading = 0
+    s.reloadLeft = 0.0
+    if (magazine <= 0) {
+        return
+    }
+    int need = magazine - s.mag
+    if (need <= 0) {
+        return
+    }
+    if (s.infinite != 0) {
+        s.mag = magazine
+        return
+    }
+    int take = StdMinI(need, s.reserve)
+    s.mag += take
+    s.reserve -= take
+}
+// 0 nothing to do, 1 refilled at once, 2 reloading started.
+public function GunReload(ref GunState s, int magazine, float reload) -> int {
+    if (s.reloading != 0) {
+        return 0
+    }
+    if (magazine <= 0 || s.mag >= magazine) {
+        return 0
+    }
+    if (s.infinite == 0 && s.reserve <= 0) {
+        return 0
+    }
+    if (!(reload > 0.0)) {
+        GunFinishReload(ref s, magazine)
+        return 1
+    }
+    s.reloading = 1
+    s.reloadLeft = reload
+    return 2
+}
+// 0 cannot fire now, 1 the magazine is empty, 2 may shoot.
+public function GunCanFire(GunState s, float fireRate, int magazine) -> int {
+    if (s.reloading != 0 || s.cooldown > 0.0) {
+        return 0
+    }
+    if (!(fireRate > 0.0)) {
+        return 0
+    }
+    if (magazine > 0 && s.mag <= 0) {
+        return 1
+    }
+    return 2
+}
+// After a shot: true when the magazine is now empty.
+public function GunShot(ref GunState s, float fireRate, int magazine) -> bool {
+    s.cooldown = 1.0 / fireRate
+    if (magazine > 0) {
+        s.mag -= 1
+    }
+    s.shots += 1
+    return magazine > 0 && s.mag <= 0
+}
+// The timers: true when a reload finished this frame.
+public function GunTick(ref GunState s, float dt, int magazine) -> bool {
+    if (!(dt > 0.0)) {
+        return false
+    }
+    if (s.cooldown > 0.0) {
+        s.cooldown = StdMax(0.0, s.cooldown - dt)
+    }
+    if (s.reloading != 0) {
+        s.reloadLeft -= dt
+        if (s.reloadLeft <= 0.0) {
+            GunFinishReload(ref s, magazine)
+            return true
+        }
+    }
+    return false
+}
+
+// ---- The C interface (tests/okayscript_compare/interop/combat_compare.cpp declares the same) ----------------------
+
+export "C" function okay_combat_sane_damage(float a) -> float { return SaneDamage(a) }
+export "C" function okay_combat_health_damage(ptr<HealthHit> h) -> bool {
+    unsafe {
+        HealthHit x = h[0]
+        bool r = HealthDamage(ref x)
+        h[0] = x
+        return r
+    }
+}
+export "C" function okay_combat_survival_damage(ptr<HealthHit> h) -> bool {
+    unsafe {
+        HealthHit x = h[0]
+        bool r = SurvivalDamage(ref x)
+        h[0] = x
+        return r
+    }
+}
+export "C" function okay_combat_health_heal(float health, float maxHealth, float overhealMax, bool dead, float a) -> float {
+    return HealthHeal(health, maxHealth, overhealMax, dead, a)
+}
+export "C" function okay_combat_resistance_value(float r, ptr<float> out) -> bool {
+    unsafe {
+        float v = out[0]
+        bool ok = ResistanceValue(r, ref v)
+        out[0] = v
+        return ok
+    }
+}
+export "C" function okay_combat_sanitize(ptr<WeaponNumbers> w) {
+    unsafe {
+        WeaponNumbers x = w[0]
+        Sanitize(ref x)
+        w[0] = x
+    }
+}
+export "C" function okay_combat_weapon_issues(ptr<WeaponNumbers> w, bool gun) -> int { unsafe { return WeaponIssues(w[0], gun) } }
+export "C" function okay_combat_melee_begin_swing(ptr<MeleeState> s, ptr<MeleeTiming> t) -> bool {
+    unsafe {
+        MeleeState x = s[0]
+        bool r = MeleeBeginSwing(ref x, t[0])
+        s[0] = x
+        return r
+    }
+}
+export "C" function okay_combat_melee_instant_done(ptr<MeleeState> s, ptr<MeleeTiming> t) {
+    unsafe {
+        MeleeState x = s[0]
+        MeleeInstantDone(ref x, t[0])
+        s[0] = x
+    }
+}
+export "C" function okay_combat_melee_damage(ptr<MeleeTiming> t, int comboStep) -> float { unsafe { return MeleeDamage(t[0], comboStep) } }
+export "C" function okay_combat_melee_timers(ptr<MeleeState> s, float dt) {
+    unsafe {
+        MeleeState x = s[0]
+        MeleeTimers(ref x, dt)
+        s[0] = x
+    }
+}
+export "C" function okay_combat_melee_advance(ptr<MeleeState> s, ptr<MeleeTiming> t, float dt) -> int {
+    unsafe {
+        MeleeState x = s[0]
+        int r = MeleeAdvance(ref x, t[0], dt)
+        s[0] = x
+        return r
+    }
+}
+export "C" function okay_combat_melee_ready(ptr<MeleeState> s) -> bool { unsafe { return MeleeReady(s[0]) } }
+export "C" function okay_combat_flat(float x, float z, ptr<float> out) {
+    unsafe {
+        float ox = 0.0
+        float oz = 0.0
+        Flat(x, z, ref ox, ref oz)
+        out[0] = ox
+        out[1] = oz
+    }
+}
+export "C" function okay_combat_melee_inside(bool hitbox, float width, float height, float depth, float range, float cosHalf,
+                                             float px, float py, float pz, float fx, float fz, float tx, float ty, float tz) -> bool {
+    return MeleeInside(hitbox, width, height, depth, range, cosHalf, px, py, pz, fx, fz, tx, ty, tz)
+}
+export "C" function okay_combat_gun_arm(ptr<GunState> s, int magazine, int reserve) {
+    unsafe {
+        GunState x = s[0]
+        GunArm(ref x, magazine, reserve)
+        s[0] = x
+    }
+}
+export "C" function okay_combat_gun_finish_reload(ptr<GunState> s, int magazine) {
+    unsafe {
+        GunState x = s[0]
+        GunFinishReload(ref x, magazine)
+        s[0] = x
+    }
+}
+export "C" function okay_combat_gun_reload(ptr<GunState> s, int magazine, float reload) -> int {
+    unsafe {
+        GunState x = s[0]
+        int r = GunReload(ref x, magazine, reload)
+        s[0] = x
+        return r
+    }
+}
+export "C" function okay_combat_gun_can_fire(ptr<GunState> s, float fireRate, int magazine) -> int {
+    unsafe { return GunCanFire(s[0], fireRate, magazine) }
+}
+export "C" function okay_combat_gun_shot(ptr<GunState> s, float fireRate, int magazine) -> bool {
+    unsafe {
+        GunState x = s[0]
+        bool r = GunShot(ref x, fireRate, magazine)
+        s[0] = x
+        return r
+    }
+}
+export "C" function okay_combat_gun_tick(ptr<GunState> s, float dt, int magazine) -> bool {
+    unsafe {
+        GunState x = s[0]
+        bool r = GunTick(ref x, dt, magazine)
+        s[0] = x
+        return r
+    }
+}

@@ -67,6 +67,27 @@ int main() {
         CHECK_NEAR(sc->VM()->GetGlobal("hp").AsFloat(), -1.0f, 1e-4f);   // refused -> the default
     }
 
+    // --- The text without a file (ToText / FromText, what Save and Load use) --------------
+    {
+        DataAsset a;
+        a.Set(" key=x", "two\nlines ");
+        a.Set("#tag", "v");
+        a.Set("plain", "7");
+        const std::string text = a.ToText();
+        CHECK(text.rfind("# okaydata 2\n", 0) == 0);
+        DataAsset b;
+        b.FromText(text);
+        CHECK(b.Fields() == a.Fields());              // every byte of every key and value back, in order
+        DataAsset c;
+        c.FromText("\xEF\xBB\xBF hp = 30 \r\n# note\n\nspeed=3.5\nno equals sign\nlast = 1");   // an old, hand-written file
+        CHECK(c.Fields().size() == 3);
+        CHECK(c.GetString("hp") == "30");
+        CHECK(c.GetNumber("speed") == 3.5);
+        CHECK(c.GetInt("last") == 1);                 // a last line with no '\n' is read
+        c.FromText("");
+        CHECK(c.Fields().empty());                    // FromText replaces the fields
+    }
+
     fs::current_path(oldCwd);
     std::error_code ec; fs::remove_all(dir, ec);
     TEST_MAIN_RESULT();

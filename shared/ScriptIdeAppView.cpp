@@ -60,17 +60,32 @@ void ScriptIdeApp::Impl::checkDisk() {
     }
 }
 
+// The "changed on disk" bar (UI round 20, okayscriptide::FitNoticeBar): as tall as its buttons need (it was a fixed 34 px, which cut
+// the editor's 32 px buttons, and 48 px ones at 150%); the buttons are pinned at the right and the sentence is fitted to the room left
+// of them, or the buttons go under the sentence in a narrow panel, so "Keep Mine" is never off the edge.
+namespace { const char* const kLoadExternal = "Load External##conflict"; const char* const kKeepMine = "Keep Mine##conflict"; }
+static std::string conflictSentence(const std::string& label) { return label + " changed on disk, and this tab has edits."; }
+
+float ScriptIdeApp::Impl::conflictHeight(float W) {
+    const Doc* d = activeDoc();
+    if (!d || !d->conflict) return 0.0f;
+    cfFit = okayscriptide::FitNoticeBar(W, UI::GetFrameHeight(), UI::GetTextLineHeight(), UI::CalcTextWidth(conflictSentence(d->label).c_str()),
+                                        buttonW(kLoadExternal) + px(8.0f) + buttonW(kKeepMine), uiScale);
+    return cfFit.height;
+}
+
 void ScriptIdeApp::Impl::drawConflict(float X, float Y, float W, float h, bool modal) {
     Doc* d = activeDoc();
     UI::BareNextWindow();
     if (UI::Begin((cfg.idPrefix + "_conflict").c_str(), X, Y, W, h) && d) {
         UI::GetWindowDrawList()->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + h), Rgb(90, 66, 30));
-        UI::SetCursorScreenPos(UI::Vec2(X + 10, Y + 5));
-        UI::TextUnformatted((d->label + " changed on disk, and this tab has edits.").c_str());
-        UI::SameLine();
-        const bool load = UI::Button("Load External##conflict");
-        UI::SameLine();
-        const bool keep = UI::Button("Keep Mine##conflict");
+        fittedText(X + cfFit.textX, Y + cfFit.textY, cfFit.textW, Rgb(240, 240, 240), conflictSentence(d->label));
+        UI::SetCursorScreenPos(UI::Vec2(X + cfFit.buttonsX, Y + cfFit.buttonsY));
+        const bool load = UI::Button(kLoadExternal);
+        if (UI::IsItemHovered()) UI::SetTooltip("Throw away this tab's edits and show the file as it is on disk now.");
+        UI::SameLine(0.0f, px(8.0f));
+        const bool keep = UI::Button(kKeepMine);
+        if (UI::IsItemHovered()) UI::SetTooltip("Keep this tab's edits. The next save writes over the change made outside.");
         if (!modal && load) reloadFromDisk(*d);
         if (!modal && keep) d->conflict = false;   // the next save writes over the outside change
     }
@@ -257,7 +272,7 @@ void ScriptIdeApp::Impl::drawInsertMenu(Doc* d) {
 void ScriptIdeApp::Impl::drawHelpMenu() {
     if (!UI::BeginMenu("Help")) return;
     if (UI::MenuItem("C# Quick Reference")) refOpen = true;
-    if (cfg.showDocs && UI::MenuItem("Scripting Docs")) cfg.showDocs();
+    if (cfg.showDocs && UI::MenuItem("Scripting Reference")) cfg.showDocs();   // the window's own name (it was "Scripting Docs" here only)
     if (UI::MenuItem("Commands...", "Ctrl+Shift+P")) openPicker(K_Commands);
     UI::EndMenu();
 }
@@ -293,19 +308,19 @@ void ScriptIdeApp::Impl::drawViewExtras(Doc* d, bool& changed) {
 
 void ScriptIdeApp::Impl::drawQuickReference(float X, float Y, float W, float H) {
     float bx = 0, by = 0;
-    const float bw = std::min(760.0f, W - 40.0f), bh = std::min(480.0f, H - 40.0f);
+    const float bw = std::min(px(760.0f), W - 40.0f), bh = std::min(px(480.0f), H - 40.0f);
     if (beginDialog(cfg.idPrefix + "_csref", X, Y, W, H, bw, bh, bx, by)) {
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted("C# Quick Reference: each of these works in a script");
-        UI::SetCursorScreenPos(UI::Vec2(bx - 4, UI::GetCursorScreenPos().y + 4));
-        if (UI::BeginChild((cfg.idPrefix + "_csreflist").c_str(), bw - 20, bh - 90, false)) {
+        UI::SetCursorScreenPos(UI::Vec2(bx - px(4.0f), UI::GetCursorScreenPos().y + px(4.0f)));
+        if (UI::BeginChild((cfg.idPrefix + "_csreflist").c_str(), bw - px(20.0f), bh - px(90.0f), false)) {
             for (const auto& r : CSharpQuickReference()) {
                 UI::TextColored(206, 214, 250, r.first.c_str());
                 UI::TextDisabled(("    " + r.second).c_str());
             }
         }
         UI::EndChild();
-        UI::SetCursorScreenPos(UI::Vec2(bx, by + bh - 52));
+        UI::SetCursorScreenPos(UI::Vec2(bx, by + bh - px(52.0f)));
         if (UI::Button("Close##csref") || UI::IsKeyPressed(UI::KeyId_Escape, false)) refOpen = false;
     }
     UI::End();

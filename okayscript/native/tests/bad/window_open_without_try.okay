@@ -1,0 +1,8 @@
+module window_open_without_try
+import okay.window
+
+// okay.window: Open can fail (no display), so it needs try or catch (OS2090)
+function main() {
+    window.Display d = window.Open()
+    d.Close()
+}

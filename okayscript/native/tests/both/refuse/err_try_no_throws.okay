@@ -1,0 +1,14 @@
+// `try` passes the error up, but the function does not say `throws` (OS2091, S-99).
+enum E {
+    Fail,
+}
+
+function Get() -> int throws E {
+    return 1
+}
+
+function Twice() -> int {
+    return try Get() * 2
+}
+
+print(Twice())

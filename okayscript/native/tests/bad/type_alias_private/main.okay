@@ -1,0 +1,7 @@
+module main
+
+import names
+
+function main() {
+    names.Hidden h = 1
+}

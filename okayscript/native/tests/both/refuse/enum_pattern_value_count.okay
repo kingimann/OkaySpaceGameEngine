@@ -1,0 +1,11 @@
+// A pattern takes apart as many values as the case carries (OS2052)
+enum Shape {
+    Circle(long r),
+    Rect(long w, long h),
+    Dot
+}
+var s = Shape.Circle(2)
+match (s) {
+    Circle(r, q) => print(r)
+    _ => print(0)
+}

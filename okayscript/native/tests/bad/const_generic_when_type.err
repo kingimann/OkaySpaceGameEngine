@@ -1,0 +1,1 @@
+bad/const_generic_when_type.okay:4:15: error OS2020: `int` is not a constant: a `when` on a `const` type parameter is known while compiling (in Kind<2>, used at bad/const_generic_when_type.okay:11:11)

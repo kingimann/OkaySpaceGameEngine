@@ -1,0 +1,4 @@
+// A fixed array starts as zeros and is checked at its end on both sides (design note 154)
+long[3] a
+long i = 5
+print(a[i])

@@ -36,6 +36,13 @@ struct LimitError : RuntimeError {
     LimitError(Kind k, const std::string& msg, int ln = 0) : RuntimeError(msg, ln), kind(k) {}
 };
 
+/// A panic, as the native compiler's (`integer overflow in int addition`, `division by zero`): the typed number model
+/// of `okayscript script` (Limits::nativeNumbers) raises it. Unlike other runtime errors a script's `try` does not catch
+/// it; the command line prints "panic: <message>" and ends with exit code 70, as a native program does.
+struct PanicError : RuntimeError {
+    using RuntimeError::RuntimeError;
+};
+
 /// "file:line:column: message" (the CLI's format, as compilers write it). `file` may be empty (then the error's own
 /// file, if any); line 0 is left out, and so is column 0.
 inline std::string FormatError(const std::string& file, const ScriptError& e) {

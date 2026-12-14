@@ -1,0 +1,11 @@
+/// The library's main module: `import template_project`. Its other modules are `template_project.<file>`.
+module template_project
+import template_project.stats
+
+/// The mean of the numbers (0 for none).
+public function Mean(List<double> values) -> double {
+    if (values.Length() == 0) {
+        return 0.0
+    }
+    return stats.Sum(values) / (values.Length() as double)
+}

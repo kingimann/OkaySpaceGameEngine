@@ -1,0 +1,4 @@
+// A lambda's `List<long>` parameter refuses a list of another item type (design note 135).
+var total = (List<long> xs) => xs.Length()
+List<int> ys = [1, 2]
+print(total(ys))

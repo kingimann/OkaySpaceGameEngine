@@ -1,0 +1,29 @@
+read 5 keys; size has 2 numbers
+{
+  "name": "Okay é",
+  "volume": 0.8,
+  "size": [
+    1280,
+    720
+  ],
+  "big": 1e+21,
+  "tiny": 5e-324
+}
+{"a": 01} -> leading zero at byte 7
+[1, 2,] -> bad number at byte 6
+"\ud800" -> lone high surrogate at byte 7
+{"a" 1} -> expected ':' at byte 5
+' 1.5 ' -> 1.5
+'-inf' -> -inf
+'NaN(1)' -> nan
+'1e' -> not one number
+'3.4e39' -> not one number
+'0.1' -> 0.1
+windowed true, width 1280, cvars 2, scene level1.okayscene
+Usage: OkaySpacePlayer [options]
+
+Options:
+  -w, --windowed         run in a window
+      --width N          window width in pixels (default 1280)
+      --cvar NAME=VALUE  set a console variable (repeatable)
+

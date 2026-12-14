@@ -1,0 +1,6 @@
+// A List<long> where a List<int> is wanted is refused at the call, on both sides (design note 131).
+function First(List<int> xs) -> int {
+    return xs[0]
+}
+List<long> a = [1]
+print(First(a))

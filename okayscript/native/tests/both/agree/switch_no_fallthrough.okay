@@ -1,0 +1,30 @@
+// switch: each case leaves at its end, `case 1, 2:` shares one body, as natively (design note 128)
+for (int v = 1; v <= 4; v++) {
+    switch (v) {
+        case 1, 2:
+            print("small")
+        case 3:
+            print("three")
+        default:
+            print("other")
+    }
+}
+long k = 0
+switch (k) {
+    default:
+        print("def")
+    case 1:
+        print("one")
+}
+for (int i = 0; i < 3; i++) {
+    switch (i) {
+        case 0:
+            continue
+        case 1:
+            print("i1")
+            break
+        default:
+            print("i2")
+    }
+    print(i)
+}

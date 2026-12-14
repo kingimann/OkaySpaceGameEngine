@@ -1,8 +1,0 @@
-module dylib_linux_program
-import okay.dylib as dylib
-
-// okay.dylib loads libraries with the C library's dlopen on Linux; a Linux program OkayScript writes has no C library,
-// so the import is refused there (design note 60). Objects (`--emit obj`) and Windows programs have a loader.
-function main() {
-    print(dylib.ErrorText(dylib.LibraryError.Closed))
-}

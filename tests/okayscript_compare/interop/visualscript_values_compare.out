@@ -1,0 +1,14 @@
+values: 40000 (853 large or deep)
+conversions, literal, describe, deep copy: 40000 compared, 0 differ
+literal texts: 60006 (read: 27654)
+literal texts: 60006 compared, 0 differ
+numbers written: 200000 compared, 0 differ
+finite number texts: 100000 (numbers: 65556)
+texts read as numbers: 100000 compared, 0 differ
+compares: 60000 compared, 0 differ
+values fitted to types: 40400 (fit: 15163)
+coerce: 40400 compared, 0 differ
+typed literals: 40000 (read: 12343)
+parse typed: 40000 compared, 0 differ
+defaults: 20000 compared, 0 differ
+identical

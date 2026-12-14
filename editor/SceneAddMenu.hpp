@@ -9,6 +9,7 @@
 // Written from the owner's request (2026-11-18) and the existing Hierarchy menu code; ray-against-a-plane is the plain
 // t = (planeY - originY) / dirY formula. No code from another project.
 #include "MenuBarModel.hpp"
+#include "okay/Scene/WorldKinds.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -115,27 +116,13 @@ inline float RestOffsetY(PlaceSource src, float localMinY) {
 
 // ---- 3. the shapes (shared with the Hierarchy create menu, which loops over these same tables) ---------------------------------
 
-/// `label` is what the menu shows, `mesh` the name EditorState::CreateMesh takes.
-struct MeshEntry { const char* label; const char* mesh; };
-
-inline constexpr MeshEntry kPrimitives[] = {
-    {"Cube", "Cube"}, {"Sphere", "Sphere"}, {"Cylinder", "Cylinder"}, {"Capsule", "Capsule"}, {"Cone", "Cone"}, {"Plane", "Plane"},
-    {"Pyramid", "Pyramid"}, {"Wedge", "Wedge"}, {"Torus", "Torus"}, {"Torus Knot", "TorusKnot"}, {"Icosphere", "Icosphere"},
-    {"Hemisphere", "Hemisphere"}, {"Stairs", "Stairs"}, {"Gear", "Gear"}, {"Prism", "Prism"}, {"Octahedron", "Octahedron"},
-    {"Disc", "Disc"}, {"Tetrahedron", "Tetrahedron"}, {"Bipyramid", "Bipyramid"}, {"Rounded Box", "RoundedBox"}, {"Quad", "Quad"},
-};
-inline constexpr MeshEntry kNature[] = {
-    {"Tree", "Tree"}, {"Pine", "Pine"}, {"PalmTree", "PalmTree"}, {"DeadTree", "DeadTree"}, {"Bush", "Bush"}, {"Rock", "Rock"},
-    {"Mushroom", "Mushroom"}, {"Cactus", "Cactus"}, {"Crystal", "Crystal"},
-};
-inline constexpr MeshEntry kProps[] = {
-    {"Barrel", "Barrel"}, {"Crate", "Crate"}, {"Fence", "Fence"}, {"Well", "Well"}, {"StreetLamp", "StreetLamp"},
-    {"Campfire", "Campfire"}, {"Lantern", "Lantern"}, {"Chest", "Chest"}, {"Signpost", "Signpost"}, {"Cart", "Cart"},
-    {"Tent", "Tent"}, {"Bench", "Bench"},
-};
-inline constexpr MeshEntry kStructures[] = {
-    {"House", "House"}, {"Tower", "Tower"}, {"Windmill", "Windmill"}, {"Bridge", "Bridge"}, {"RockArch", "RockArch"},
-};
+/// `label` is what the menu shows, `mesh` the name EditorState::CreateMesh takes. The tables live in the engine
+/// (okay/Scene/WorldKinds.hpp), so world.place, object.kinds and the registry read the same ones.
+using MeshEntry = okay::world::ShapeEntry;
+using okay::world::kPrimitives;
+using okay::world::kNature;
+using okay::world::kProps;
+using okay::world::kStructures;
 
 // ---- 4. the menu -------------------------------------------------------------------------------------------------------------
 

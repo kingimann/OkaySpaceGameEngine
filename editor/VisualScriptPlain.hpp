@@ -83,9 +83,9 @@ inline std::string VsPlainText(const std::string& in, bool titleCase = false) {
 inline const char* VsPlainTitleFor(const char* type) {
     static const std::unordered_map<std::string, const char*> t = {
         // The Starter blocks: the names a beginner searches for.
-        {"Translate", "Move Object"}, {"Rotate", "Turn Object"}, {"Print", "Say Text"}, {"SetText", "Show Text"},
-        {"Spawn", "Spawn Copy Of"}, {"Destroy", "Remove Object"}, {"SetActive", "Show Or Hide Object"},
-        {"Key", "Is Key Held Down"}, {"ShowUI", "Show Screen Item"}, {"DeltaTime", "Get Frame Time"},
+        {"MoveByXYZ", "Move Object"}, {"Rotate", "Turn Object"}, {"Print", "Say Text"}, {"SetText", "Show Text"},
+        {"Spawn", "Spawn Copy Of"}, {"Destroy", "Remove Object"}, {"SetOn", "Show Or Hide Object"},
+        {"Key", "Is Key Held Down"}, {"ShowUI", "Show Screen Item"}, {"FrameTime", "Get Frame Time"},
         {"ScoreAdd", "Change Score by"}, {"Compare", "Compare Numbers"}, {"RandomRange", "Random Number Between"},
         {"Add", "Add Numbers"}, {"Sub", "Subtract Numbers"}, {"Mul", "Multiply Numbers"}, {"Div", "Divide Numbers"},
         {"Lerp", "Blend Between"}, {"InverseLerp", "How Far Between"},

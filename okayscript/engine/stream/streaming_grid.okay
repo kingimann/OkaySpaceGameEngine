@@ -1,0 +1,554 @@
+module streaming_grid
+import okay.math
+
+// The engine's world streaming cell grid (engine/src/Optimize/StreamingGrid.cpp, okay::optimize::StreamingGrid) in
+// OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 84;
+// docs/status/okayscript_migration.md, "Streaming and optimization"). The C++ stays the engine's code; nothing in the
+// engine calls this yet. It decides which cells of a big world should be in memory for a moving viewer: which cell a
+// point is in, how far a cell is (to its box, or in whole rings), the load order (nearest first, cells behind the
+// viewer counted farther), and each frame's unloads, cancels and new load requests within the per-frame, in-flight and
+// memory budgets. It loads nothing itself: the world's hooks (the Hooks interface here, the C++'s StreamingHooks) are
+// asked to.
+//
+// Written from our own C++ (the same float operations in the same order, the same constants, the same order of hook
+// calls) and plain geometry (the distance from a point to an axis-aligned box). The C++ keeps its cells in a std::map
+// and its loading and loaded cells in a std::set, both ordered by (x, y, z); here both are Lists kept sorted the same way
+// and searched by halves, so every walk over them, every float sum and every tie is in the same order. No outside
+// source. Our own code. Its C interface is streaming_grid_c.okay; tests/okayscript_compare/interop/stream_compare.cpp
+// checks it against the C++ frame by frame.
+
+public const int PLANE_XZ = 0    // GridPlane::XZ: the ground plane, height ignored
+public const int PLANE_XY = 1    // GridPlane::XY: side view, depth ignored
+public const int PLANE_XYZ = 2   // GridPlane::XYZ: full 3D
+
+public const int UNLOADED = 0    // CellState::Unloaded
+public const int LOADING = 1     // CellState::Loading
+public const int LOADED = 2      // CellState::Loaded
+
+// okay::Vec3.
+public struct Vec3 {
+    public float x
+    public float y
+    public float z
+}
+
+// okay::optimize::CellCoord.
+public struct CellCoord {
+    public int x
+    public int y
+    public int z
+}
+
+// okay::optimize::StreamingConfig, laid out the same (the plane as an int, as the C++ enum class is).
+public struct Config {
+    public float cellSize = 32.0
+    public int plane = 0
+    public float loadRadius = 96.0
+    public float unloadRadius = 128.0
+    public int maxLoadsPerFrame = 2
+    public float maxLoadCostPerFrame = 0.0
+    public int maxInFlight = 4
+    public int maxUnloadsPerFrame = 4
+    public float memoryBudget = 0.0
+    public float viewDirectionWeight = 0.5
+    public int retryDelayFrames = 60
+    public bool ringDistance = false
+}
+
+// What the world plugs in (StreamingHooks). A hook the world does not have is written as the C++ treats a missing one:
+// RequestLoad accepts, KeepLoaded says no, the other two do nothing (NoHooks).
+public interface Hooks {
+    // Start loading; false refuses for now (the cell stays unloaded and is asked for again).
+    function RequestLoad(ref this, CellCoord c, string_view asset) -> bool
+    function RequestUnload(ref this, CellCoord c, string_view asset)
+    // A load that had started is no longer wanted.
+    function CancelLoad(ref this, CellCoord c, string_view asset)
+    // Asked before a loaded cell is unloaded: true keeps it.
+    function KeepLoaded(ref this, CellCoord c, string_view asset) -> bool
+}
+
+public struct NoHooks : Hooks {
+    public int unused
+    public function RequestLoad(ref this, CellCoord c, string_view asset) -> bool { return true }
+    public function RequestUnload(ref this, CellCoord c, string_view asset) {}
+    public function CancelLoad(ref this, CellCoord c, string_view asset) {}
+    public function KeepLoaded(ref this, CellCoord c, string_view asset) -> bool { return false }
+}
+
+// StreamingGrid::Cell with its coordinate.
+public struct Cell {
+    public CellCoord c
+    public string asset
+    public float cost
+    public int state
+    public unsigned long retryAt
+    public int failures
+}
+
+// okay::optimize::StreamingFrame.
+public struct Frame {
+    public List<CellCoord> loadRequested
+    public List<CellCoord> unloadRequested
+    public List<CellCoord> loadCancelled
+    public int wanted               // cells inside the load radius
+    public int loaded               // after this update
+    public int loading
+    public int deferredByBudget     // wanted cells held back by the memory budget
+    public int deferredByLimit      // wanted cells held back by per-frame / in-flight limits
+    public int evictedForBudget     // loaded cells unloaded early to make room
+}
+
+// okay::optimize::StreamingGrid: the cells sorted by coordinate (the C++ std::map), the loading and loaded ones sorted by
+// coordinate (the C++ std::set active_), and the update count.
+public struct Grid {
+    public Config cfg
+    public List<Cell> cells
+    public List<CellCoord> active
+    public unsigned long frame
+}
+
+// ---- small helpers, as the C++ calls them
+function MaxI(int a, int b) -> int {
+    if (a < b) { return b }
+    return a
+}
+function AbsI(int a) -> int {
+    if (a < 0) { return -a }
+    return a
+}
+// std::min(a, b): b only when b < a.
+function MinF(float a, float b) -> float {
+    if (b < a) { return b }
+    return a
+}
+function Magnitude(Vec3 v) -> float { return math.Sqrt(v.x * v.x + v.y * v.y + v.z * v.z) }
+
+// CellCoord::operator<: by x, then y, then z.
+public function Less(CellCoord a, CellCoord b) -> bool {
+    if (a.x != b.x) { return a.x < b.x }
+    if (a.y != b.y) { return a.y < b.y }
+    return a.z < b.z
+}
+public function Same(CellCoord a, CellCoord b) -> bool { return a.x == b.x && a.y == b.y && a.z == b.z }
+
+// The first index in `cells` whose coordinate is not below c (where c is, or would go).
+function LowerCell(Grid g, CellCoord c) -> unsigned long {
+    unsigned long lo = 0
+    unsigned long hi = g.cells.Length()
+    while (lo < hi) {
+        unsigned long mid = lo + (hi - lo) / 2
+        if (Less(g.cells[mid].c, c)) { lo = mid + 1 } else { hi = mid }
+    }
+    return lo
+}
+// The index of cell c, or the cell count when it is not registered.
+function FindCell(Grid g, CellCoord c) -> unsigned long {
+    unsigned long at = LowerCell(g, c)
+    if (at < g.cells.Length() && Same(g.cells[at].c, c)) { return at }
+    return g.cells.Length()
+}
+function LowerActive(Grid g, CellCoord c) -> unsigned long {
+    unsigned long lo = 0
+    unsigned long hi = g.active.Length()
+    while (lo < hi) {
+        unsigned long mid = lo + (hi - lo) / 2
+        if (Less(g.active[mid], c)) { lo = mid + 1 } else { hi = mid }
+    }
+    return lo
+}
+function ActiveInsert(ref Grid g, CellCoord c) {
+    unsigned long at = LowerActive(g, c)
+    if (at < g.active.Length() && Same(g.active[at], c)) { return }
+    g.active.Insert(at, c)
+}
+function ActiveErase(ref Grid g, CellCoord c) {
+    unsigned long at = LowerActive(g, c)
+    if (at < g.active.Length() && Same(g.active[at], c)) { g.active.RemoveAt(at) }
+}
+
+// SetConfig's limits: a cell at least 1e-3 wide, radii not below 0, the unload radius not inside the load radius.
+function Clamped(Config cfg) -> Config {
+    Config c = cfg
+    if (c.cellSize < 0.001) { c.cellSize = 0.001 }
+    if (c.loadRadius < 0.0) { c.loadRadius = 0.0 }
+    if (c.unloadRadius < c.loadRadius) { c.unloadRadius = c.loadRadius }
+    return c
+}
+
+public function NewGrid(Config cfg) -> Grid {
+    return Grid { cfg = Clamped(cfg), cells = List<Cell>(), active = List<CellCoord>(), frame = 0 }
+}
+public function SetConfig(ref Grid g, Config cfg) { g.cfg = Clamped(cfg) }
+
+// Cells outside the active axes fold onto 0 (XZ ignores y, XY ignores z).
+public function Norm(Grid g, CellCoord c) -> CellCoord {
+    CellCoord n = c
+    if (g.cfg.plane == PLANE_XZ) { n.y = 0 }
+    if (g.cfg.plane == PLANE_XY) { n.z = 0 }
+    return n
+}
+
+// Add a cell the world has content for; false when it is already there. A cost below 0 counts as 0.
+public function RegisterCell(ref Grid g, CellCoord cIn, string_view asset, float cost) -> bool {
+    CellCoord c = Norm(g, cIn)
+    unsigned long at = LowerCell(g, c)
+    if (at < g.cells.Length() && Same(g.cells[at].c, c)) { return false }
+    float k = cost
+    if (cost < 0.0) { k = 0.0 }
+    g.cells.Insert(at, Cell { c = c, asset = $"{asset}", cost = k, state = UNLOADED, retryAt = 0, failures = 0 })
+    return true
+}
+
+// Every cell from lo to hi inclusive, named "cell_x_y_z" (the coordinate as given); how many were new.
+public function RegisterRange(ref Grid g, CellCoord lo, CellCoord hi, float cost) -> int {
+    int added = 0
+    for (int x = lo.x; x <= hi.x; x++) {
+        for (int y = lo.y; y <= hi.y; y++) {
+            for (int z = lo.z; z <= hi.z; z++) {
+                string name = $"cell_{x}_{y}_{z}"
+                if (RegisterCell(ref g, CellCoord { x = x, y = y, z = z }, name, cost)) { added++ }
+            }
+        }
+    }
+    return added
+}
+
+// Remove a cell; a loaded one gets RequestUnload first, a loading one CancelLoad.
+public function UnregisterCell<H: Hooks>(ref Grid g, ref H hooks, CellCoord cIn) -> bool {
+    CellCoord c = Norm(g, cIn)
+    unsigned long at = FindCell(g, c)
+    if (at == g.cells.Length()) { return false }
+    if (g.cells[at].state == LOADED) { hooks.RequestUnload(c, g.cells[at].asset) }
+    if (g.cells[at].state == LOADING) { hooks.CancelLoad(c, g.cells[at].asset) }
+    ActiveErase(ref g, c)
+    g.cells.RemoveAt(at)
+    return true
+}
+
+public function IsRegistered(Grid g, CellCoord c) -> bool { return FindCell(g, Norm(g, c)) != g.cells.Length() }
+public function RegisteredCount(Grid g) -> int { return g.cells.Length() as int }
+
+function CellIndex(Grid g, float v) -> int { return math.Floor(v / g.cfg.cellSize) as int }
+
+// The cell a point is in.
+public function CellOf(Grid g, Vec3 p) -> CellCoord {
+    int y = 0
+    if (g.cfg.plane != PLANE_XZ) { y = CellIndex(g, p.y) }
+    int z = 0
+    if (g.cfg.plane != PLANE_XY) { z = CellIndex(g, p.z) }
+    return CellCoord { x = CellIndex(g, p.x), y = y, z = z }
+}
+
+// How far v lies outside [cell * size, cell * size + size] (0 inside).
+function Gap(Grid g, float v, int cell) -> float {
+    float lo = (cell as float) * g.cfg.cellSize
+    float hi = lo + g.cfg.cellSize
+    if (v < lo) { return lo - v }
+    if (v > hi) { return v - hi }
+    return 0.0
+}
+
+// Distance from p to the cell's box (0 inside), in the grid's active axes.
+public function DistanceToCell(Grid g, Vec3 p, CellCoord c) -> float {
+    float dx = Gap(g, p.x, c.x)
+    float dy = 0.0
+    if (g.cfg.plane != PLANE_XZ) { dy = Gap(g, p.y, c.y) }
+    float dz = 0.0
+    if (g.cfg.plane != PLANE_XY) { dz = Gap(g, p.z, c.z) }
+    return math.Sqrt(dx * dx + dy * dy + dz * dz)
+}
+
+// How far the cell counts as for the radii: DistanceToCell, or whole rings times the cell size (ringDistance).
+public function Reach(Grid g, Vec3 p, CellCoord cIn) -> float {
+    if (!g.cfg.ringDistance) { return DistanceToCell(g, p, cIn) }
+    CellCoord c = Norm(g, cIn)
+    CellCoord o = CellOf(g, p)
+    int ring = MaxI(AbsI(c.x - o.x), MaxI(AbsI(c.y - o.y), AbsI(c.z - o.z)))
+    return (ring as float) * g.cfg.cellSize
+}
+
+// Load order key (lower loads first): the distance to the cell, stretched up to (1 + 2 * viewDirectionWeight) times
+// for cells behind the viewer.
+public function Priority(Grid g, Vec3 pos, Vec3 dirIn, CellCoord c) -> float {
+    float dist = DistanceToCell(g, pos, c)
+    Vec3 dir = dirIn
+    if (g.cfg.plane == PLANE_XZ) { dir.y = 0.0 }
+    if (g.cfg.plane == PLANE_XY) { dir.z = 0.0 }
+    float dl = Magnitude(dir)
+    if (dist <= 0.0 || dl <= 0.000001 || g.cfg.viewDirectionWeight <= 0.0) { return dist }
+    float inv = 1.0 / dl
+    dir = Vec3 { x = dir.x * inv, y = dir.y * inv, z = dir.z * inv }
+    float h = g.cfg.cellSize * 0.5
+    float cy = pos.y
+    if (g.cfg.plane != PLANE_XZ) { cy = (c.y as float) * g.cfg.cellSize + h }
+    float cz = pos.z
+    if (g.cfg.plane != PLANE_XY) { cz = (c.z as float) * g.cfg.cellSize + h }
+    Vec3 centre = Vec3 { x = (c.x as float) * g.cfg.cellSize + h, y = cy, z = cz }
+    Vec3 to = Vec3 { x = centre.x - pos.x, y = centre.y - pos.y, z = centre.z - pos.z }
+    if (g.cfg.plane == PLANE_XZ) { to.y = 0.0 }
+    if (g.cfg.plane == PLANE_XY) { to.z = 0.0 }
+    float tl = Magnitude(to)
+    if (tl < 0.000001) { return dist }
+    float it = 1.0 / tl
+    float facing = dir.x * (to.x * it) + dir.y * (to.y * it) + dir.z * (to.z * it)   // -1 behind .. 1 ahead
+    return dist * (1.0 + g.cfg.viewDirectionWeight * (1.0 - facing))
+}
+
+// The point i of `steps` along the look-ahead (pos + lookAhead * (i / steps)).
+function Along(Vec3 pos, Vec3 lookAhead, int i, int steps) -> Vec3 {
+    float t = (i as float) / (steps as float)
+    return Vec3 { x = pos.x + lookAhead.x * t, y = pos.y + lookAhead.y * t, z = pos.z + lookAhead.z * t }
+}
+// Reach and Priority from the viewer or the nearest point on its way (Update's `along`).
+function ReachAlong(Grid g, Vec3 pos, Vec3 lookAhead, int steps, CellCoord c) -> float {
+    float best = Reach(g, pos, c)
+    for (int i = 1; i <= steps; i++) { best = MinF(best, Reach(g, Along(pos, lookAhead, i, steps), c)) }
+    return best
+}
+function PriorityAlong(Grid g, Vec3 pos, Vec3 dir, Vec3 lookAhead, int steps, CellCoord c) -> float {
+    float best = Priority(g, pos, dir, c)
+    for (int i = 1; i <= steps; i++) { best = MinF(best, Priority(g, Along(pos, lookAhead, i, steps), dir, c)) }
+    return best
+}
+
+struct Far {
+    internal float d
+    internal CellCoord c
+}
+struct Want {
+    internal float priority
+    internal CellCoord c
+}
+struct Victim {
+    internal bool outsideRadius
+    internal float priority
+    internal CellCoord c
+}
+
+// The three sort orders of Update (named functions, not lambdas: a lambda inside a generic function is not emitted yet,
+// see the tracker's gap list). Ties always end on the coordinate, so the order is total and any sort gives it.
+function FarFirst(Far a, Far b) -> bool {         // farthest first
+    if (a.d != b.d) { return a.d > b.d }
+    return Less(a.c, b.c)
+}
+function WantFirst(Want a, Want b) -> bool {      // nearest (lowest priority) first
+    if (a.priority != b.priority) { return a.priority < b.priority }
+    return Less(a.c, b.c)
+}
+function VictimFirst(Victim a, Victim b) -> bool {   // outside the radius first, then the worst ranked
+    if (a.outsideRadius != b.outsideRadius) { return a.outsideRadius }
+    if (a.priority != b.priority) { return a.priority > b.priority }
+    return Less(a.c, b.c)
+}
+
+function NewFrame() -> Frame {
+    return Frame { loadRequested = List<CellCoord>(), unloadRequested = List<CellCoord>(),
+                   loadCancelled = List<CellCoord>(), wanted = 0, loaded = 0, loading = 0, deferredByBudget = 0,
+                   deferredByLimit = 0, evictedForBudget = 0 }
+}
+
+// Update's `consider`: a registered cell inside the load radius counts as wanted, and is asked for when it is unloaded
+// and not waiting to retry.
+function Consider(Grid g, Vec3 pos, Vec3 dir, Vec3 lookAhead, int steps, unsigned long at, ref int inRadius,
+                  ref List<Want> wants) {
+    CellCoord c = g.cells[at].c
+    float d = ReachAlong(g, pos, lookAhead, steps, c)
+    if (d > g.cfg.loadRadius) { return }
+    inRadius++
+    if (g.cells[at].state != UNLOADED || g.cells[at].retryAt > g.frame) { return }
+    wants.Push(Want { priority = PriorityAlong(g, pos, dir, lookAhead, steps, c), c = c })
+}
+
+// One frame for a viewer at `pos` looking along `dir` (any length; zero: no direction bonus), expected to move by
+// `lookAhead` soon (zero: no prediction). StreamingGrid::Update, step for step.
+public function Update<H: Hooks>(ref Grid g, ref H hooks, Vec3 pos, Vec3 dir, Vec3 lookAhead) -> Frame {
+    g.frame = g.frame + 1
+    var out = NewFrame()
+    bool ahead = lookAhead.x != 0.0 || lookAhead.y != 0.0 || lookAhead.z != 0.0
+    int steps = 0
+    if (ahead) { steps = MaxI(1, math.Ceil(Magnitude(lookAhead) / g.cfg.cellSize) as int) }
+
+    // 1. Unloads and cancels: active cells beyond the unload radius, farthest first (then by coordinate).
+    var outside = List<Far>()
+    for (unsigned long i = 0; i < g.active.Length(); i++) {
+        CellCoord c = g.active[i]
+        float d = ReachAlong(g, pos, lookAhead, steps, c)
+        if (d > g.cfg.unloadRadius) { outside.Push(Far { d = d, c = c }) }
+    }
+    outside.SortBy(FarFirst)
+    int unloads = 0
+    for (unsigned long k = 0; k < outside.Length(); k++) {
+        CellCoord c = outside[k].c
+        unsigned long at = FindCell(g, c)
+        if (g.cells[at].state == LOADING) {
+            hooks.CancelLoad(c, g.cells[at].asset)
+            g.cells[at].state = UNLOADED
+            ActiveErase(ref g, c)
+            out.loadCancelled.Push(c)
+        } else if (g.cells[at].state == LOADED) {
+            if (g.cfg.maxUnloadsPerFrame > 0 && unloads >= g.cfg.maxUnloadsPerFrame) { continue }
+            if (hooks.KeepLoaded(c, g.cells[at].asset)) { continue }
+            hooks.RequestUnload(c, g.cells[at].asset)
+            g.cells[at].state = UNLOADED
+            ActiveErase(ref g, c)
+            out.unloadRequested.Push(c)
+            unloads++
+        }
+    }
+
+    // 2. Wanted cells: inside the load radius, not loaded, not backing off. Only the box of cells the radius can reach
+    //    is looked at when it is smaller than the whole grid (and there is no look-ahead).
+    var wants = List<Want>()
+    int inRadius = 0
+    int r = (math.Ceil(g.cfg.loadRadius / g.cfg.cellSize) as int) + 1
+    int dims = 2
+    if (g.cfg.plane == PLANE_XYZ) { dims = 3 }
+    double boxCount = 1.0
+    for (int i = 0; i < dims; i++) { boxCount = boxCount * (2.0 * (r as double) + 1.0) }
+    if (!ahead && boxCount < (g.cells.Length() as double)) {
+        CellCoord o = CellOf(g, pos)
+        bool yAxis = g.cfg.plane == PLANE_XYZ || g.cfg.plane == PLANE_XY
+        int ylo = 0
+        int yhi = 0
+        if (yAxis) {
+            ylo = o.y - r
+            yhi = o.y + r
+        }
+        int zlo = 0
+        int zhi = 0
+        if (g.cfg.plane != PLANE_XY) {
+            zlo = o.z - r
+            zhi = o.z + r
+        }
+        for (int x = o.x - r; x <= o.x + r; x++) {
+            for (int y = ylo; y <= yhi; y++) {
+                for (int z = zlo; z <= zhi; z++) {
+                    unsigned long at = FindCell(g, CellCoord { x = x, y = y, z = z })
+                    if (at != g.cells.Length()) { Consider(g, pos, dir, lookAhead, steps, at, ref inRadius, ref wants) }
+                }
+            }
+        }
+    } else {
+        for (unsigned long at = 0; at < g.cells.Length(); at++) {
+            Consider(g, pos, dir, lookAhead, steps, at, ref inRadius, ref wants)
+        }
+    }
+    out.wanted = inRadius
+    wants.SortBy(WantFirst)
+
+    // 3. Requests within the budgets.
+    float used = ResidentCost(g)
+    int inFlight = 0
+    for (unsigned long i = 0; i < g.active.Length(); i++) {
+        if (g.cells[FindCell(g, g.active[i])].state == LOADING) { inFlight++ }
+    }
+    int issued = 0
+    float issuedCost = 0.0
+    for (unsigned long i = 0; i < wants.Length(); i++) {
+        int remaining = (wants.Length() - i) as int
+        CellCoord wc = wants[i].c
+        float wp = wants[i].priority
+        unsigned long at = FindCell(g, wc)
+        float cost = g.cells[at].cost
+        if ((g.cfg.maxLoadsPerFrame > 0 && issued >= g.cfg.maxLoadsPerFrame) ||
+            (g.cfg.maxInFlight > 0 && inFlight >= g.cfg.maxInFlight) ||
+            (g.cfg.maxLoadCostPerFrame > 0.0 && issued > 0 && issuedCost + cost > g.cfg.maxLoadCostPerFrame)) {
+            out.deferredByLimit = out.deferredByLimit + remaining
+            break
+        }
+        if (g.cfg.memoryBudget > 0.0 && used + cost > g.cfg.memoryBudget) {
+            // Make room: first loaded cells outside the load radius (farthest first), then loaded cells inside it
+            // that rank strictly worse than this one.
+            var evict = List<Victim>()
+            for (unsigned long k = 0; k < g.active.Length(); k++) {
+                CellCoord a = g.active[k]
+                unsigned long ai = FindCell(g, a)
+                if (g.cells[ai].state != LOADED) { continue }
+                if (hooks.KeepLoaded(a, g.cells[ai].asset)) { continue }
+                float d = ReachAlong(g, pos, lookAhead, steps, a)
+                bool outsideRadius = d > g.cfg.loadRadius
+                float pr = PriorityAlong(g, pos, dir, lookAhead, steps, a)
+                if (outsideRadius || pr > wp) { evict.Push(Victim { outsideRadius = outsideRadius, priority = pr, c = a }) }
+            }
+            evict.SortBy(VictimFirst)
+            for (unsigned long k = 0; k < evict.Length(); k++) {
+                if (used + cost <= g.cfg.memoryBudget) { break }
+                CellCoord e = evict[k].c
+                unsigned long vi = FindCell(g, e)
+                hooks.RequestUnload(e, g.cells[vi].asset)
+                g.cells[vi].state = UNLOADED
+                ActiveErase(ref g, e)
+                used = used - g.cells[vi].cost
+                out.unloadRequested.Push(e)
+                out.evictedForBudget++
+            }
+            if (used + cost > g.cfg.memoryBudget) {
+                out.deferredByBudget = out.deferredByBudget + remaining
+                break
+            }
+        }
+        if (!hooks.RequestLoad(wc, g.cells[at].asset)) {
+            out.deferredByLimit = out.deferredByLimit + remaining   // the loader is full right now
+            break
+        }
+        g.cells[at].state = LOADING
+        ActiveInsert(ref g, wc)
+        used = used + cost
+        issuedCost = issuedCost + cost
+        issued++
+        inFlight++
+        out.loadRequested.Push(wc)
+    }
+    for (unsigned long i = 0; i < g.active.Length(); i++) {
+        if (g.cells[FindCell(g, g.active[i])].state == LOADED) { out.loaded++ } else { out.loading++ }
+    }
+    return out
+}
+
+// The loader finished a cell. False when it was not loading (cancelled or unregistered): drop what was loaded.
+public function NotifyLoaded(ref Grid g, CellCoord cIn) -> bool {
+    unsigned long at = FindCell(g, Norm(g, cIn))
+    if (at == g.cells.Length() || g.cells[at].state != LOADING) { return false }
+    g.cells[at].state = LOADED
+    g.cells[at].failures = 0
+    return true
+}
+
+// The load failed; the cell is asked for again after retryDelayFrames updates.
+public function NotifyLoadFailed(ref Grid g, CellCoord cIn) {
+    CellCoord c = Norm(g, cIn)
+    unsigned long at = FindCell(g, c)
+    if (at == g.cells.Length() || g.cells[at].state != LOADING) { return }
+    g.cells[at].state = UNLOADED
+    g.cells[at].failures++
+    g.cells[at].retryAt = g.frame + (MaxI(g.cfg.retryDelayFrames, 0) as unsigned long)
+    ActiveErase(ref g, c)
+}
+
+public function State(Grid g, CellCoord cIn) -> int {
+    unsigned long at = FindCell(g, Norm(g, cIn))
+    if (at == g.cells.Length()) { return UNLOADED }
+    return g.cells[at].state
+}
+
+// The loaded (or loading) cells in coordinate order.
+public function CellsIn(Grid g, int state) -> List<CellCoord> {
+    var v = List<CellCoord>()
+    for (unsigned long i = 0; i < g.active.Length(); i++) {
+        if (g.cells[FindCell(g, g.active[i])].state == state) { v.Push(g.active[i]) }
+    }
+    return v
+}
+
+// The cost of the loaded and loading cells, added in coordinate order.
+public function ResidentCost(Grid g) -> float {
+    float s = 0.0
+    for (unsigned long i = 0; i < g.active.Length(); i++) { s = s + g.cells[FindCell(g, g.active[i])].cost }
+    return s
+}
+
+public function FailureCount(Grid g, CellCoord cIn) -> int {
+    unsigned long at = FindCell(g, Norm(g, cIn))
+    if (at == g.cells.Length()) { return 0 }
+    return g.cells[at].failures
+}

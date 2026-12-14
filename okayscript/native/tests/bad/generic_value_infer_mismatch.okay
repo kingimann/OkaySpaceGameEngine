@@ -1,0 +1,8 @@
+module generic_value_infer_mismatch
+// design note 156: the copy the function type picks must have that type
+function Id<T>(T x) -> T {
+    return x
+}
+function main() {
+    (int) => string_view f = Id
+}

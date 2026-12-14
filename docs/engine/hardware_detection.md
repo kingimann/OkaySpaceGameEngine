@@ -102,7 +102,9 @@ The decision is written to the log as one `[hw] quality:` line (examples below).
   After the renderer starts, `hwstartup::NoteRenderer` records it (D3D12, D3D11, OpenGL or Software, in the same order
   the frame loop uses) and redoes the pick (the software fallback turns Auto into Low).
 - **Editor:** after the GPU renderers start (splash step "Checking this PC"), with the editor settings folder; no
-  override is applied (the editor has no quality preset). The Console gets one "This PC: ..." line.
+  override is applied and nothing is saved. The Console gets one "This PC: ..." line. Since 2026-12-09, when no quality
+  level was chosen, the editor then applies the resolved level for this run (`DisplaySettings::SetQualityForThisRun`)
+  and says so in the Console; a level saved in the editor's settings, loaded next, replaces it.
 
 Log lines (the game's log file when Build Settings > Game sets one, else stderr; the editor's Console):
 
@@ -161,7 +163,7 @@ saving rules, the "(recommended)" label, the caps hand-over, real detection on t
 `CpuCount`, `SystemRamMB` and the SHA-256 code's own SHA-NI check), storage for a real and a missing folder, the
 start-up step with `OKAY_QUALITY`, round H3 (first run applies and saves Auto, the software renderer gives Low for
 the run and keeps Auto, a stale Auto level is picked again, the player's choice wins, back to Auto, `OKAY_QUALITY` wins
-and saves nothing, an old settings file counts as chosen, the game's off switch, the editor never applies, the
+and saves nothing, an old settings file counts as chosen, the game's off switch, the start-up step called as the editor calls it never applies (the editor applies a run-only level itself since 2026-12-09), the
 `auto_quality` line), and a benchmark. `ctest -R display_settings` checks the storage (the Auto mark, old files, run-only
 levels on top of Auto); `ctest -R ui_input_guard` the Settings screen's "Auto (Medium)" row.
 

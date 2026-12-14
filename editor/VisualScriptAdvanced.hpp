@@ -29,15 +29,15 @@ inline constexpr int kVsGroupBudget = 12;
 inline const VsBeginnerEntry kVsBeginner[] = {
     // Events
     {"QbRule", kGroupEvents}, {"OnStart", kGroupEvents}, {"OnUpdate", kGroupEvents}, {"OnKey", kGroupEvents}, {"OnClick", kGroupEvents},
-    {"OnTrigger", kGroupEvents}, {"OnCollision", kGroupEvents}, {"QbWhenTouchedDo", kGroupEvents},
+    {"OnOverlapBegin", kGroupEvents}, {"OnCollision", kGroupEvents}, {"QbWhenTouchedDo", kGroupEvents},
     {"QbEverySeconds", kGroupEvents}, {"QbDoForever", kGroupEvents},
     // Move
     {"QbMoveWithKeys", kGroupMove}, {"QbMoveToward", kGroupMove}, {"QbFollowObject", kGroupMove}, {"QbPatrol", kGroupMove},
-    {"QbJumpOnKey", kGroupMove}, {"QbTurnToFace", kGroupMove}, {"Translate", kGroupMove}, {"Rotate", kGroupMove},
+    {"QbJumpOnKey", kGroupMove}, {"QbTurnToFace", kGroupMove}, {"MoveByXYZ", kGroupMove}, {"Rotate", kGroupMove},
     {"SetPosition", kGroupMove},
     // Look
     {"QbSpinningObject", kGroupLook}, {"QbFlashColour", kGroupLook}, {"QbFollowWithCamera", kGroupLook},
-    {"SetActive", kGroupLook}, {"Destroy", kGroupLook}, {"QbRemoveAfter", kGroupLook},
+    {"SetOn", kGroupLook}, {"Destroy", kGroupLook}, {"QbRemoveAfter", kGroupLook},
     {"QbSpawnCopyAt", kGroupLook}, {"QbSpawnEvery", kGroupLook}, {"QbShootOnKey", kGroupLook},
     // Game rules
     {"QbAddToScore", kGroupRules}, {"QbLoseHealth", kGroupRules}, {"QbGameOverAtZeroHealth", kGroupRules},

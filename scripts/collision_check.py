@@ -89,6 +89,7 @@ def build_report(root, claims_comments=None, prs=None, base="origin/main", behin
     cache = L.DiffCache(root, base, use_disk_cache)
     all_files = set(L.git(root, "ls-tree", "-r", "--name-only", base).splitlines())
     claims, events = L.parse_claims(claims_comments or [], lanes)
+    agreements = L.agreements(claims_comments or [], lanes)
     pr_branches = {p["head"]["ref"]: p for p in (prs or []) if p.get("head")}
     brs = L.branches(root)
     # An archived branch (its tip is a parent of a commit on a `<lane>/archive` branch, CLAUDE.md rule 10) is parked, not live
@@ -204,7 +205,8 @@ def build_report(root, claims_comments=None, prs=None, base="origin/main", behin
             if hit:
                 other_lane = c.get("lane") or L.lane_of_branch(br, lanes)
                 cross = bool(i["lane"] and other_lane and i["lane"] != other_lane)
-                if mine and L.agreed_by(mine, other_lane): cross = False
+                # an Agree counts for a branch with no claim of its own too (a PR taken over, or one whose claim expired)
+                if (mine and L.agreed_by(mine, other_lane)) or L.agreed_by(agreements.get(n, {}), other_lane): cross = False
                 rep["claim_conflicts"].append({"branch": n, "claim": br, "files": hit[:8], "count": len(hit), "cross_lane": cross, "url": c.get("url")})
     for n in names:
         i = info[n]
@@ -385,7 +387,9 @@ def main():
         try: prs = L.gh_pages("/pulls?state=open", a.repo, 3)
         except Exception: prs = []
         try:
-            merged = {p["head"]["sha"] for p in L.gh_pages("/pulls?state=closed&sort=updated&direction=desc", a.repo, 12) if p.get("merged_at") and p.get("head")}
+            # A closed PR's head is finished work: merged, or closed unmerged (superseded). Its branch is not live until
+            # something new is pushed to it.
+            merged = {p["head"]["sha"] for p in L.gh_pages("/pulls?state=closed&sort=updated&direction=desc", a.repo, 12) if p.get("head")}
         except Exception: merged = set()
     br = a.branch[len("origin/"):] if a.branch and a.branch.startswith("origin/") else a.branch
     rep = build_report(root, comments, prs, a.base, a.behind, a.max_age_days, br, merged_heads=merged)

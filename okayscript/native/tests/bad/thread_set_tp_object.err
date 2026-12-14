@@ -1,0 +1,1 @@
+bad/thread_set_tp_object.okay:8:13: error OS2087: `sys.SetThreadPointer` is not for an object for a C or C++ program (--emit obj): the C library owns the thread pointer and the threads there (okay.thread starts threads through it)

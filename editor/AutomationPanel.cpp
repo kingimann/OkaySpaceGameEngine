@@ -17,9 +17,11 @@
 // Written from the editor's own ImGui-named calls (OkayUI underneath) and Chat.hpp's Markdown blocks. Our own code.
 #include "AutomationEditor.hpp"
 #include "okay/Automation/ChatLayout.hpp"
+#include "okay/Core/NumberParse.hpp"   // FixedText: the cost written the same on every runtime
 
 #include "ClaudeConnect.hpp"
 #include "imgui.h"
+#include "EditorWidgets.hpp"   // oked::UiPx
 
 #include <algorithm>
 #include <cmath>
@@ -342,6 +344,12 @@ void DrawMessage(EditorAgent& a, ch::Conversation& c, std::size_t i, ImVec2 pos,
         if (m.undoSteps > 0) u += "  \xC2\xB7  " + std::to_string(m.undoSteps) + (m.undoSteps == 1 ? " undo step" : " undo steps");
         u = FitText(u, (pos.x + w - bx - 8.0f) / 0.9f);
         dl->AddText(font, ImGui::GetFontSize() * fs * 0.9f, ImVec2(bx + 4.0f, y), kTextMuted, u.c_str(), u.c_str() + u.size());
+        // The last reply's token breakdown: what Claude read (instructions, tool list, conversation, pictures), the cache,
+        // the biggest command answers and the time spent waiting.
+        if (isLastReply && a.agent && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(ImVec2(bx, y), ImVec2(pos.x + w, y + lh))) {
+            const std::string report = a.agent->TokenReport();
+            if (!report.empty()) ImGui::SetTooltip("%s", report.c_str());
+        }
     }
     ImGui::PopID();
 }
@@ -350,7 +358,7 @@ void DrawMessage(EditorAgent& a, ch::Conversation& c, std::size_t i, ImVec2 pos,
 
 void DrawSidebar(EditorAgent& a, float height) {
     View& v = V();
-    ImGui::BeginChild("##chatlist", ImVec2(190.0f, height), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("##chatlist", ImVec2(oked::UiPx(190.0f), height), ImGuiChildFlags_Borders);
     if (ImGui::Button("+ New chat", ImVec2(-1.0f, 0.0f)) && !a.Running()) { a.NewChat(); v.focusInput = true; }
     ImGui::Separator();
     const std::vector<const ch::Conversation*> order = a.chats.Ordered();
@@ -503,15 +511,35 @@ void DrawInput(EditorAgent& a, okay::editor::EditorState& ed) {
     View& v = V();
     const ch::ChatSettings& cs = a.settings.chat;
     const bool running = a.Running();
-    // The reply going on: its state, steps and tokens so far.
+    // The reply going on: its plan as a checklist, what it is doing now (with a bar for a long command), the time, the
+    // steps, the tokens and the cost so far. Stop (next to the input) ends it at once.
     if (a.agent && running) {
         const okay::automation::Agent& g = *a.agent;
-        const ch::Usage u = g.usage();
-        std::string line = okay::automation::Agent::StateName(g.state());
-        if (!g.steps().empty()) line += "  \xC2\xB7  step " + std::to_string(g.steps().size());
-        if (u.Total() > 0) line += "  \xC2\xB7  " + ch::Grouped(u.Total()) + " tokens";
-        line = FitText(line, ImGui::GetContentRegionAvail().x);
-        ImGui::TextColored(g.state() == okay::automation::Agent::State::WaitingApproval ? kAsk : kMuted, "%s", line.c_str());
+        const okay::automation::AgentProgress p = g.progress();
+        const float availW = ImGui::GetContentRegionAvail().x;
+        for (std::size_t k = 0; k < p.plan.size() && k < 12; ++k) {
+            const int item = (int)k + 1;
+            const bool done = item <= p.planDone;
+            const bool now = item == p.planCurrent;
+            const std::string row = std::string(done ? "[x] " : now ? "[>] " : "[ ] ") + p.plan[k];
+            ImGui::TextColored(done ? kGood : now ? kAsk : kMuted, "%s", FitText(row, availW).c_str());
+        }
+        const bool asking = g.state() == okay::automation::Agent::State::WaitingApproval;
+        ImGui::TextColored(asking ? kAsk : kMuted, "%s", FitText(p.current, availW).c_str());
+        if (p.fraction >= 0.0) ImGui::ProgressBar((float)p.fraction, ImVec2(availW, 0.0f));
+        char secs[32];
+        std::snprintf(secs, sizeof secs, "%d:%02d", (int)p.seconds / 60, (int)p.seconds % 60);
+        std::string line = secs;
+        if (p.stepsTotal > 0) line += "  \xC2\xB7  " + std::to_string(p.stepsDone) + " of " + std::to_string(p.stepsTotal) + " steps done";
+        if (p.tokens > 0) line += "  \xC2\xB7  " + ch::Grouped(p.tokens) + " tokens";
+        if (!p.onPlan && p.costUsd > 0.0) {
+            line += "  \xC2\xB7  about $" + okay::numparse::FixedText(p.costUsd, 3);
+        }
+        ImGui::TextColored(kMuted, "%s", FitText(line, availW).c_str());
+        if (ImGui::IsItemHovered()) {
+            const std::string report = g.TokenReport();
+            ImGui::SetTooltip("%s", report.empty() ? "Time since you sent the message, steps run, tokens and the estimated cost so far." : report.c_str());
+        }
     }
     DrawApproval(a);
     // A chip for the selected object: ticked, the next message tells Claude which object is selected.
@@ -597,7 +625,7 @@ void DrawSettings(EditorAgent& a) {
             ImGui::TextWrapped("%s", "Paste a key and save it: it is kept for this computer's user only, protected by the operating system "
                                      "(Windows: DPAPI), never written into a project or a log. Or set OKAY_AI_API_KEY (or ANTHROPIC_API_KEY) "
                                      "before starting the editor.");
-            ImGui::SetNextItemWidth(-90.0f);
+            ImGui::SetNextItemWidth(oked::UiEdgeLess(90.0f));
             ImGui::InputTextWithHint("##agentkey", "sk-ant-...", v.keyBuf, sizeof v.keyBuf, ImGuiInputTextFlags_Password);
             ImGui::SameLine();
             if (ImGui::Button("Save key") && v.keyBuf[0]) {
@@ -615,7 +643,7 @@ void DrawSettings(EditorAgent& a) {
         ImGui::SameLine();
         if (PickCombo("##model", kModels, 4, st.model, 220.0f)) { std::snprintf(v.modelBuf, sizeof v.modelBuf, "%s", st.model.c_str()); changed = true; }
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(200.0f);
+        ImGui::SetNextItemWidth(oked::UiPx(200.0f));
         if (ImGui::InputText("##modelfree", v.modelBuf, sizeof v.modelBuf, ImGuiInputTextFlags_EnterReturnsTrue) && v.modelBuf[0]) { st.model = v.modelBuf; changed = true; }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Any other model id; press Enter. Opus is the most capable, Haiku the quickest and cheapest.");
         ImGui::AlignTextToFramePadding();
@@ -638,13 +666,13 @@ void DrawSettings(EditorAgent& a) {
             ImGui::SameLine(0.0f, 18.0f);
             ImGui::TextUnformatted("Max output tokens");
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(130.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(130.0f));
             if (ImGui::InputInt("##maxout", &st.maxOutputTokens, 1000, 8000)) { st.maxOutputTokens = std::max(256, std::min(128000, st.maxOutputTokens)); changed = true; }
             if (ImGui::Checkbox("Temperature", &cs.useTemperature)) changed = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Off by default: Claude 4.7 and newer models refuse a temperature (the request fails).\nOnly for older models.");
             if (cs.useTemperature) {
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(160.0f);
+                ImGui::SetNextItemWidth(oked::UiPx(160.0f));
                 if (ImGui::SliderFloat("##temp", &cs.temperature, 0.0f, 1.0f)) changed = true;
             }
             ImGui::SameLine(0.0f, 18.0f);
@@ -696,7 +724,7 @@ void DrawSettings(EditorAgent& a) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("Step limit");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(120.0f);
+        ImGui::SetNextItemWidth(oked::UiPx(120.0f));
         if (ImGui::InputInt("##agentsteps", &st.maxSteps, 1, 10)) { st.maxSteps = std::max(1, st.maxSteps); changed = true; }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "A reply stops after this many commands.");
         if (st.backend == AgentBackend::Api) {
@@ -704,20 +732,20 @@ void DrawSettings(EditorAgent& a) {
             ImGui::TextUnformatted("Cost limit ($)");
             ImGui::SameLine();
             float cost = (float)st.maxCostUsd;
-            ImGui::SetNextItemWidth(130.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(130.0f));
             if (ImGui::InputFloat("##agentcost", &cost, 0.5f, 1.0f, "%.2f")) { st.maxCostUsd = cost < 0.05f ? 0.05f : cost; changed = true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "A reply stops when its estimated price (from the model's list price) reaches this.");
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted("Token limit");
             ImGui::SameLine();
             int tokens = (int)std::min<long long>(st.maxTokens, 100000000LL);
-            ImGui::SetNextItemWidth(130.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(130.0f));
             if (ImGui::InputInt("##agenttokens", &tokens, 10000, 100000)) { st.maxTokens = std::max(10000, tokens); changed = true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "A reply stops when its requests have used this many tokens (in and out).");
             ImGui::SameLine(0.0f, 18.0f);
             ImGui::TextUnformatted("Answer size (characters)");
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(130.0f);
+            ImGui::SetNextItemWidth(oked::UiPx(130.0f));
             if (ImGui::InputInt("##resultchars", &st.resultChars, 1000, 8000)) { st.resultChars = std::min(200000, std::max(500, st.resultChars)); changed = true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "A command's answer is cut to this many characters before Claude sees it.\nClaude is told how much was cut and can ask for less.");
         }
@@ -726,7 +754,7 @@ void DrawSettings(EditorAgent& a) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("Text size");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(200.0f);
+        ImGui::SetNextItemWidth(oked::UiPx(200.0f));
         if (ImGui::SliderFloat("##fontscale", &cs.fontScale, 0.8f, 1.6f)) { changed = true; v.layouts.clear(); }
         if (ImGui::Checkbox("Enter sends (Shift+Enter: new line)", &cs.enterSends)) changed = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Off: Ctrl+Enter sends and Enter starts a new line.");
@@ -834,7 +862,7 @@ void DrawConnectPanel(okay::editor::EditorState& ed, const std::string& exeDir) 
     s_exeDir = exeDir;
     bool& open = PanelFlag();
     if (!open) return;
-    ImGui::SetNextWindowSize(ImVec2(820, 700), ImGuiCond_FirstUseEver);
+    oked::SetFirstUseToolWindowSize(820.0f, 700.0f);   // UI round 17: grows with the UI scale, inside the editor window (audit item 68)
     if (!ImGui::Begin("Connect to Claude", &open)) { ImGui::End(); return; }
     if (!ImGui::BeginTabBar("##claudetabs")) { ImGui::End(); return; }
     if (ImGui::BeginTabItem("AI Agent")) {

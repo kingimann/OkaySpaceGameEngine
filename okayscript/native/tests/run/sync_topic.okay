@@ -1,0 +1,150 @@
+module sync_topic
+import okay.thread
+import okay.sync
+import okay.os
+
+// sync.Topic (2026-12-12): publish/subscribe between threads. Each subscriber has its own bounded inbox (a Channel);
+// Publish copies the value into every open inbox and never waits; a full inbox drops its oldest message and counts it.
+// Expected values worked out by hand:
+// - 2 publishers x 500 messages (1..500 each), 4 reader threads with inboxes of 1000: each reader gets all 1000
+//   messages, sum 2 * (500 * 501 / 2) = 250500, nothing dropped.
+// - one inbox of 3 that is not read while 10 messages come: 7 dropped, 8 9 10 left.
+// - a reader that reads slowly while 2000 come into an inbox of 8: what it received + what was dropped = 2000.
+// - a reader that unsubscribes after 100 messages while a publisher sends 5000: the other reader (inbox 5000) still gets
+//   all 5000 (sum 12502500), the count of subscribers goes from 2 to 1, and the closed one received at least 100.
+// - strings are copied to each subscriber; a Subscription in a Select; Close ends the readers; Subscribe after Close.
+
+function Publisher(own sync.Shared<sync.Topic<long>> topic, long n) {
+    for (long i = 1; i <= n; i++) {
+        topic.Get().Publish(i)
+    }
+}
+
+// Reads until the topic closes: count * 1000000000 + sum.
+function Reader(own sync.Subscription<long> sub) -> long {
+    long v = 0
+    long count = 0
+    long sum = 0
+    while (sub.Receive(ref v)) {
+        count++
+        sum += v
+    }
+    return count * 1000000000 + sum
+}
+
+// Reads with a short pause now and then, until closed: received * 1000000 + dropped.
+function SlowReader(own sync.Subscription<long> sub) -> long {
+    long v = 0
+    long count = 0
+    while (sub.Receive(ref v)) {
+        count++
+        if (count % 20 == 0) {
+            os.SleepMs(1)
+        }
+    }
+    return count * 1000000 + sub.Dropped() as long
+}
+
+// Reads 100 messages, then unsubscribes: how many it received in all (it drains what was already in its inbox).
+function Quitter(own sync.Subscription<long> sub) -> long {
+    long v = 0
+    long count = 0
+    while (count < 100 && sub.Receive(ref v)) {
+        count++
+    }
+    sub.Close()
+    while (sub.TryReceive(ref v)) {
+        count++
+    }
+    return count
+}
+
+function main() {
+    // many publishers, many readers, no losses under capacity
+    var topic = sync.Shared<sync.Topic<long>>(sync.Topic<long>())
+    List<thread.Handle<long>> readers = List<thread.Handle<long>>()
+    for r in 0..4 {
+        readers.Push(spawn Reader(topic.Get().Subscribe(1000)))
+    }
+    print(topic.Get().Subscribers())                           // 4
+    var p1 = spawn Publisher(topic.Clone(), 500)
+    var p2 = spawn Publisher(topic.Clone(), 500)
+    p1.Join()
+    p2.Join()
+    print(topic.Get().Published())                             // 1000
+    topic.Get().Close()
+    while (readers.Length() > 0) {
+        long r = readers.Pop().Join()
+        print($"{r / 1000000000} {r % 1000000000}")            // 1000 250500 (four times)
+    }
+    print(topic.Get().Publish(1))                              // 0: closed
+    var late = topic.Get().Subscribe(4)
+    long x = 0
+    print(late.Receive(ref x))                                 // false: a closed topic's subscription is closed
+
+    // a full inbox drops its oldest messages and counts them
+    var t2 = sync.Topic<long>()
+    var small = t2.Subscribe(3)
+    for i in 1..11 {
+        t2.Publish(i as long)
+    }
+    print(small.Dropped())                                     // 7
+    print(small.Pending())                                     // 3
+    while (small.TryReceive(ref x)) {
+        print(x)                                               // 8 9 10
+    }
+
+    // a slow reader: received + dropped is exactly what was published
+    var t3 = sync.Shared<sync.Topic<long>>(sync.Topic<long>())
+    var slow = spawn SlowReader(t3.Get().Subscribe(8))
+    var p3 = spawn Publisher(t3.Clone(), 2000)
+    p3.Join()
+    t3.Get().Close()
+    long both = slow.Join()
+    long received = both / 1000000
+    long dropped = both % 1000000
+    print(received + dropped)                                  // 2000
+    print(received >= 8)                                       // true: at least the last inbox full
+
+    // unsubscribing while messages are published
+    var t4 = sync.Shared<sync.Topic<long>>(sync.Topic<long>())
+    var keeper = spawn Reader(t4.Get().Subscribe(5000))
+    var quitter = spawn Quitter(t4.Get().Subscribe(5000))
+    print(t4.Get().Subscribers())                              // 2
+    var p4 = spawn Publisher(t4.Clone(), 5000)
+    long quit = quitter.Join()
+    p4.Join()
+    print(t4.Get().Subscribers())                              // 1
+    print(quit >= 100)                                         // true
+    t4.Get().Close()
+    long k = keeper.Join()
+    print($"{k / 1000000000} {k % 1000000000}")                // 5000 12502500
+
+    // strings: each subscriber its own copy
+    var names = sync.Topic<string>()
+    var n1 = names.Subscribe(2)
+    var n2 = names.Subscribe(2)
+    string word = string("hello")
+    print(names.Publish(word))                                 // 2
+    word.Append(" changed")
+    string a = string("")
+    string b = string("")
+    n1.Receive(ref a)
+    n2.Receive(ref b)
+    print(a.AsStr())                                           // hello
+    print(b.AsStr())                                           // hello
+
+    // a subscription as a Select case, next to a channel
+    var events = sync.Topic<long>()
+    var sub = events.Subscribe(4)
+    var stop = sync.Channel<long>(1)
+    events.Publish(42)
+    long got = 0
+    var sel = sync.Select(0)
+    while (sel.Next()) {
+        sel.Receive(stop, ref got)
+        sel.Receive(sub.Inbox(), ref got)
+    }
+    print(sel.Which())                                         // 1
+    print(got)                                                 // 42
+}

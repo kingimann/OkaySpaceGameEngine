@@ -1,0 +1,7 @@
+module text_hex_decode_without_ref
+
+// design note 176: HexDecode adds the bytes to a string passed with `ref` (and gives false for broken text)
+function main() {
+    string out = string("")
+    print(HexDecode("4f4b", out))
+}

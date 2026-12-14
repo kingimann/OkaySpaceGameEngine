@@ -1,0 +1,140 @@
+# Move 9 of the editor/main.cpp split (docs/engine/modularization_plan.md Part B): section 34 without its first part,
+# the Actions editors and the Inspector widgets around them (object / variable / asset pickers, DrawActionItem, texture
+# and IK fields, custom shader fields, wrapping rows, ease pickers and the tween preview, particle gradient and curve
+# editors, component headers, controller part headers, script fields, key / stance / shape combos)
+# -> editor/ActionsEditor.hpp/.cpp. The flow graph's globals, FlowOpPalettePopup, the small pickers and DrawSimpleRules
+# (the rule cards) stay in main.cpp: open pull request #1636 edits FlowOpPalettePopup and DrawSimpleRules.
+# Check it with (the parent of the move 9 commit):
+#   python3 scripts/check_pure_move.py --base <move 9 commit>~1 --head <move 9 commit> --source editor/main.cpp \
+#       --dest editor/ActionsEditor.hpp --dest editor/ActionsEditor.cpp --dest editor/MainShared.hpp \
+#       --rules docs/editor/main_split/09_actions_editor.rules
+
+# Names main.cpp uses: `static` dropped (external linkage), declared in ActionsEditor.hpp; default arguments move to
+# the declarations (C++ allows them in one place only). struct ScriptField and kOldControllerPanels moved into the
+# header whole.
+change: static bool AcceptAssetPathField(std::string& field); ==> bool AcceptAssetPathField(std::string& field);
+change: static bool AcceptAssetPathField(std::string& field) { ==> bool AcceptAssetPathField(std::string& field) {
+change: static bool ActionOpUsesVar(const std::string& o) { ==> bool ActionOpUsesVar(const std::string& o) {
+change: static float ButtonW(const char* label) { ==> float ButtonW(const char* label) {
+change: static const std::vector<std::string>& CollectProjectPrefabs() { ==> const std::vector<std::string>& CollectProjectPrefabs() {
+change: static bool CompHeader(const char* label, okay::Component* comp, okay::Component** toRemove, ==> bool CompHeader(const char* label, okay::Component* comp, okay::Component** toRemove,
+change: bool removable = true) { ==> bool removable) {
+change: static int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nops, ==> int DrawActionItem(ActionList::Item& it, const ActionOpInfo* ops, int nops,
+change: int id, bool& dirty, Scene* scene = nullptr) { ==> int id, bool& dirty, Scene* scene) {
+change: static bool DrawCustomShaderFields(MeshRenderer& mr) { ==> bool DrawCustomShaderFields(MeshRenderer& mr) {
+change: static bool EaseCombo(const char* label, int& ease, const std::string* curveText = nullptr) { ==> bool EaseCombo(const char* label, int& ease, const std::string* curveText) {
+change: static bool EaseCurveField(const char* label, std::string& stored) { ==> bool EaseCurveField(const char* label, std::string& stored) {
+change: static GameObject* FindBone(EditorState& ed, GameObject* root, ==> GameObject* FindBone(EditorState& ed, GameObject* root,
+change: std::initializer_list<const char*> exclude = {}) { ==> std::initializer_list<const char*> exclude) {
+change: static Vec3 IKBonePos(EditorState& ed, GameObject* root, const std::string& name, const Vec3& fallback) { ==> Vec3 IKBonePos(EditorState& ed, GameObject* root, const std::string& name, const Vec3& fallback) {
+change: static bool IKJointLimitUI(const char* label, IKJointLimit& l) { ==> bool IKJointLimitUI(const char* label, IKJointLimit& l) {
+change: static bool KeyBindCombo(const char* label, char& key) { ==> bool KeyBindCombo(const char* label, char& key) {
+change: static std::string MakeIKHelper(EditorState& ed, GameObject* owner, ==> std::string MakeIKHelper(EditorState& ed, GameObject* owner,
+change: static bool NaturalSpeedsButton(const char* id) { ==> bool NaturalSpeedsButton(const char* id) {
+change: static bool ObjNamePicker(const char* id, std::string& value, Scene* scene, bool prefab) { ==> bool ObjNamePicker(const char* id, std::string& value, Scene* scene, bool prefab) {
+change: static std::vector<ScriptField> ParseScriptFields(const std::string& src) { ==> std::vector<ScriptField> ParseScriptFields(const std::string& src) {
+change: static bool ParticleCurveEditor(EditorState& ed, const char* id, okay::ParticleCurve& c) { ==> bool ParticleCurveEditor(EditorState& ed, const char* id, okay::ParticleCurve& c) {
+change: static bool ParticleGradientEditor(EditorState& ed, const char* id, okay::ParticleGradient& g) { ==> bool ParticleGradientEditor(EditorState& ed, const char* id, okay::ParticleGradient& g) {
+change: static bool PlayerPartHeader(GameObject* go, const char* label, okay::Component* part, okay::Component** toRemove, ==> bool PlayerPartHeader(GameObject* go, const char* label, okay::Component* part, okay::Component** toRemove,
+change: static void PopCalmHeaderColors() { ImGui::PopStyleColor(3); } ==> void PopCalmHeaderColors() { ImGui::PopStyleColor(3); }
+change: static void PushCalmHeaderColors() { ==> void PushCalmHeaderColors() {
+change: static bool SameLineOrWrap(float nextW) { ==> bool SameLineOrWrap(float nextW) {
+change: static std::vector<std::string> ScriptPublicFunctions(GameObject* go) { ==> std::vector<std::string> ScriptPublicFunctions(GameObject* go) {
+change: static bool ShapeCombo(const char* label, UIShape& shape, EditorState& ed, ==> bool ShapeCombo(const char* label, UIShape& shape, EditorState& ed,
+change: float* radius = nullptr, float defRadius = 12.0f) { ==> float* radius, float defRadius) {
+change: static bool StanceControlFields(StanceControl& sc, const char* id) { ==> bool StanceControlFields(StanceControl& sc, const char* id) {
+change: static void StartTweenPreview(EditorState& ed, okay::TweenAnimation* ta) { ==> void StartTweenPreview(EditorState& ed, okay::TweenAnimation* ta) {
+change: static void StopTweenPreview() { ==> void StopTweenPreview() {
+change: static void TexFieldThumb(const std::string& path) { ==> void TexFieldThumb(const std::string& path) {
+change: static void TickTweenPreview(EditorState& ed, float dt) { ==> void TickTweenPreview(EditorState& ed, float dt) {
+change: static bool TweenPreviewActive(const okay::TweenAnimation* ta) { return ta && g_tweenPreview.comp == ta; } ==> bool TweenPreviewActive(const okay::TweenAnimation* ta) { return ta && g_tweenPreview.comp == ta; }
+change: static void WalkSpeedHintLine(float walkSpeed) { ==> void WalkSpeedHintLine(float walkSpeed) {
+change: static int sCompForceOpen    = -1; ==> int sCompForceOpen    = -1;
+change: static int sCompForceRequest = -1; ==> int sCompForceRequest = -1;
+change: static const char* sCompHeaderTip = nullptr; ==> const char* sCompHeaderTip = nullptr;
+change: static okay::Component* sMoveComp = nullptr; ==> okay::Component* sMoveComp = nullptr;
+change: static int sMoveDelta = 0; ==> int sMoveDelta = 0;
+change: static int sPendingViewMode = 0; ==> int sPendingViewMode = 0;
+change: static okay::PlayerController* sPendingViewModeCtrl = nullptr; ==> okay::PlayerController* sPendingViewModeCtrl = nullptr;
+change: static bool sPlayerControllerOpen = false; ==> bool sPlayerControllerOpen = false;
+change: static float g_inspSectionGap = 0.0f;   // space above a component header inside the Inspector (density; 0 elsewhere) ==> float g_inspSectionGap = 0.0f;   // space above a component header inside the Inspector (density; 0 elsewhere)
+# main.cpp's forward declarations of DrawActionItem and ActionOpUsesVar give way to the declarations in ActionsEditor.hpp.
+drop: ^static int DrawActionItem\(ActionList::Item& it, const ActionOpInfo\* ops, int nops,$
+drop: ^ +int id, bool& dirty, Scene\* scene\);$
+drop: ^static bool ActionOpUsesVar\(const std::string& o\);   // defined below; used for live values$
+
+# What the moved code still uses from main.cpp: `static` dropped there, declared in MainShared.hpp (PeekCodeBuffer and
+# ToColor already had external linkage).
+drop: ^ *static const char\* sManagedNote = nullptr;$
+add: ^ *const char\* sManagedNote = nullptr;$
+drop: ^ *static const Component\* sManagedFor = nullptr;$
+add: ^ *const Component\* sManagedFor = nullptr;$
+drop: ^ *static std::string g_pickerProjectDir;$
+add: ^ *std::string g_pickerProjectDir;$
+drop: ^ *static bool TagPicker\(const char\* id, std::string\& value, okay::Scene\* scene\) \{$
+add: ^ *bool TagPicker\(const char\* id, std::string\& value, okay::Scene\* scene\) \{$
+drop: ^ *static bool ClipPicker\(const char\* id, std::string\& value, okay::Scene\* scene\) \{$
+add: ^ *bool ClipPicker\(const char\* id, std::string\& value, okay::Scene\* scene\) \{$
+drop: ^ *static bool KeyPicker\(const char\* id, std::string\& key, bool\& dirty\) \{$
+add: ^ *bool KeyPicker\(const char\* id, std::string\& key, bool\& dirty\) \{$
+
+# The new declarations (ActionsEditor.hpp, MainShared.hpp).
+add: ^ *namespace okay \{ class Scene; class GameObject; class Component; class MeshRenderer; class TweenAnimation; class PlayerController;$
+add: ^ *struct IKJointLimit; struct StanceControl; struct ParticleGradient; struct ParticleCurve; \}$
+add: ^ *int DrawActionItem\(okay::ActionList::Item\& it, const ActionOpInfo\* ops, int nops,$
+add: ^ *int id, bool\& dirty, okay::Scene\* scene = nullptr\);$
+add: ^ *bool ActionOpUsesVar\(const std::string\& o\);   // the op reads or writes a variable$
+add: ^ *const std::vector<std::string>\& CollectProjectPrefabs\(\);$
+add: ^ *bool ObjNamePicker\(const char\* id, std::string\& value, okay::Scene\* scene, bool prefab\);$
+add: ^ *void TexFieldThumb\(const std::string\& path\);$
+add: ^ *okay::GameObject\* FindBone\(okay::editor::EditorState\& ed, okay::GameObject\* root,$
+add: ^ *std::initializer_list<const char\*> exclude = \{\}\);$
+add: ^ *okay::Vec3 IKBonePos\(okay::editor::EditorState\& ed, okay::GameObject\* root, const std::string\& name, const okay::Vec3\& fallback\);$
+add: ^ *std::string MakeIKHelper\(okay::editor::EditorState\& ed, okay::GameObject\* owner,$
+add: ^ *const std::string\& suffix, const okay::Vec3\& pos\);$
+add: ^ *bool IKJointLimitUI\(const char\* label, okay::IKJointLimit\& l\);$
+add: ^ *bool DrawCustomShaderFields\(okay::MeshRenderer\& mr\);$
+add: ^ *bool SameLineOrWrap\(float nextW\);$
+add: ^ *float ButtonW\(const char\* label\);$
+add: ^ *bool EaseCombo\(const char\* label, int\& ease, const std::string\* curveText = nullptr\);$
+add: ^ *bool EaseCurveField\(const char\* label, std::string\& stored\);$
+add: ^ *bool TweenPreviewActive\(const okay::TweenAnimation\* ta\);$
+add: ^ *void StopTweenPreview\(\);$
+add: ^ *void StartTweenPreview\(okay::editor::EditorState\& ed, okay::TweenAnimation\* ta\);$
+add: ^ *void TickTweenPreview\(okay::editor::EditorState\& ed, float dt\);$
+add: ^ *bool ParticleGradientEditor\(okay::editor::EditorState\& ed, const char\* id, okay::ParticleGradient\& g\);$
+add: ^ *bool ParticleCurveEditor\(okay::editor::EditorState\& ed, const char\* id, okay::ParticleCurve\& c\);$
+add: ^ *extern int sCompForceRequest;$
+add: ^ *extern int sCompForceOpen;$
+add: ^ *extern okay::Component\* sMoveComp;$
+add: ^ *extern int sMoveDelta;$
+add: ^ *extern const char\* sCompHeaderTip;$
+add: ^ *extern float g_inspSectionGap;$
+add: ^ *void PushCalmHeaderColors\(\);$
+add: ^ *void PopCalmHeaderColors\(\);$
+add: ^ *bool removable = true\);$
+add: ^ *extern bool sPlayerControllerOpen;$
+add: ^ *extern okay::PlayerController\* sPendingViewModeCtrl;$
+add: ^ *extern int sPendingViewMode;$
+add: ^ *bool PlayerPartHeader\(okay::GameObject\* go, const char\* label, okay::Component\* part, okay::Component\*\* toRemove,$
+add: ^ *bool\* owned\);$
+add: ^ *void WalkSpeedHintLine\(float walkSpeed\);$
+add: ^ *bool NaturalSpeedsButton\(const char\* id\);$
+add: ^ *std::vector<ScriptField> ParseScriptFields\(const std::string\& src\);$
+add: ^ *bool KeyBindCombo\(const char\* label, char\& key\);$
+add: ^ *bool StanceControlFields\(okay::StanceControl\& sc, const char\* id\);$
+add: ^ *bool ShapeCombo\(const char\* label, okay::UIShape\& shape, okay::editor::EditorState\& ed,$
+add: ^ *float\* radius = nullptr, float defRadius = 12\.0f\);$
+add: ^ *std::vector<std::string> ScriptPublicFunctions\(okay::GameObject\* go\);$
+add: ^ *std::initializer_list<const char\*> keys, int side,$
+add: ^ *bool AcceptAssetPathField\(std::string\& field\);$
+add: ^ *bool CompHeader\(const char\* label, okay::Component\* comp, okay::Component\*\* toRemove,$
+add: ^ *namespace okay \{ class Component; struct Color; \}$
+add: ^ *const char\* PeekCodeBuffer\(void\* key\);$
+add: ^ *extern const char\* sManagedNote;$
+add: ^ *extern const okay::Component\* sManagedFor;$
+add: ^ *extern std::string g_pickerProjectDir;$
+add: ^ *bool TagPicker\(const char\* id, std::string\& value, okay::Scene\* scene\);$
+add: ^ *bool ClipPicker\(const char\* id, std::string\& value, okay::Scene\* scene\);$
+add: ^ *bool KeyPicker\(const char\* id, std::string\& key, bool\& dirty\);$
+add: ^ *ImU32 ToColor\(const okay::Color\& c\);$

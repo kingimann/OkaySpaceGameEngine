@@ -1,0 +1,15 @@
+a15c02b7 7b47f409 ba1d3330 83d2f293 bfa4784b cbed606e 
+Below(6) even: true
+Below(2^31 + 1) top quarter near 1/4: true
+Below64 low half near 1/2: true
+0 0 0 0
+in range: true, every value of -5..5 seen: true, empty ranges: 3 9
+whole range drawn
+shuffle: same for the same seed true, a permutation true, most moved true
+ann dee 4
+true
+fork: true true false
+state: 73 true true true
+false
+from the clock
+0

@@ -1,0 +1,11 @@
+hulls built: 3000 compared, 0 differ
+hulls from triangles: 3000; flat, line or tiny clouds: 741
+shapes: 6000 compared, 0 differ
+support points: 144000, features: 129712 (faces: 13022), world boxes: 36000, masses: 6000
+polygons sorted: 20000 compared, 0 differ
+shape pairs: 40000 compared, 0 differ
+gjk: 30657, epa: 9416 (9058 found a depth), touching pairs: 21509 of 63 kind pairs, contacts: 24447 (single: 19224)
+contact sets reduced: 20000 compared, 0 differ
+mesh sources: 1500 compared, 0 differ
+collects: 15000 (triangles: 57194), pairs with a mesh: 12000, touching: 7930 (mixed normals: 5807), contacts: 24404
+identical

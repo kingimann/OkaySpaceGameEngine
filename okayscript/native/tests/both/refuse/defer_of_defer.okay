@@ -1,0 +1,2 @@
+// `defer defer ..` would run the inner one at once (OS2183, design note 146).
+defer defer print(1)

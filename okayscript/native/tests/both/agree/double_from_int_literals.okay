@@ -1,0 +1,1 @@
+double d = 7 / 2; print(d); double e = 2; print(e)

@@ -1,0 +1,6 @@
+// Design note 150: refused on both sides, at the same line.
+struct Id {
+    public int v
+}
+type Id = long
+print(1)

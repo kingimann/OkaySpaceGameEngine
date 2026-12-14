@@ -87,17 +87,21 @@ void VisualScriptApp::Impl::drawWork(float X, float Y, float W, float H) {
         const auto& dl = UI::GetWindowDrawList();
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + H), kStrip);
         std::string cancel;
-        float y = Y + 3;
+        float y = Y;
         const std::vector<okay::work::WorkProgress> list = work();
         for (std::size_t i = 0; i < list.size(); ++i) {
             const okay::work::WorkProgress& p = list[i];
-            const float labelW = std::min(240.0f, W * 0.3f), buttonW = 70.0f;
-            dl->AddText(UI::Vec2(X + 10, y + 3), kText, Fit(p.title, labelW - 10).c_str());
-            UI::SetCursorScreenPos(UI::Vec2(X + labelW, y));
-            UI::ProgressBar(p.Fraction(), UI::Vec2(std::max(40.0f, W - labelW - buttonW - 24), 20), p.Text().c_str());
-            UI::SetCursorScreenPos(UI::Vec2(X + W - buttonW - 10, y));
-            if (UI::Button(("Cancel##vswork" + std::to_string(i)).c_str(), UI::Vec2(buttonW, 20))) cancel = p.title;
-            y += 28.0f;
+            // UI round 23 (VS-25): the bar and the button are a frame tall and Cancel is as wide as its word, so at 150% neither is
+            // cut; the row step is the work row's height (workRowH, which frame() gives each bar). Before: 20 px and 70 px at any scale.
+            const float fh = UI::GetFrameHeight(), rowH = workRowH();
+            const float labelW = std::min(px(240.0f), W * 0.3f), buttonW = UI::CalcTextWidth("Cancel") + px(24.0f);
+            const float top = y + std::floor((rowH - fh) * 0.5f);
+            dl->AddText(UI::Vec2(X + px(10.0f), top + (fh - UI::GetTextLineHeight()) * 0.5f), kText, Fit(p.title, labelW - px(10.0f)).c_str());
+            UI::SetCursorScreenPos(UI::Vec2(X + labelW, top));
+            UI::ProgressBar(p.Fraction(), UI::Vec2(std::max(px(40.0f), W - labelW - buttonW - px(24.0f)), fh), p.Text().c_str());
+            UI::SetCursorScreenPos(UI::Vec2(X + W - buttonW - px(10.0f), top));
+            if (UI::Button(("Cancel##vswork" + std::to_string(i)).c_str(), UI::Vec2(buttonW, fh))) cancel = p.title;
+            y += rowH;
         }
         if (!cancel.empty()) cancelWork(cancel);
     }

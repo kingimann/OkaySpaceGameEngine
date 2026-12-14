@@ -1,0 +1,72 @@
+// OkayRenderer: the view from under the water (docs/rendering/okay_renderer.md, "Water"). A full-screen pass after the
+// colour pass (and SSR), when the camera is under a Water with its underwater look on. Per pixel, the same test as the CPU
+// form (Environment/WaterShading.hpp UnderwaterLength): the view ray starts at the camera's near plane; where that point
+// is under the surface (the tangent plane of the waves at the camera, u_uwPlane), the ray's first stretch up to the
+// surface or the scene is water. Over it the light is absorbed (Beer-Lambert, per channel, u_uwSigma) and the water's own
+// colour scattered in: colour x T + water x (1 - T). A near plane cut by the surface is split at the exact line, so the
+// waterline is clean. Points of the scene under the surface also get the caustics (caustics.okayshader's picture).
+// Our own code.
+shader "Okay/Underwater";
+program;
+
+attribute vec2 a_position;
+varying vec2 v_uv;
+uniform vec4 u_uvFlip;     // x = 1 when texture row 0 is the top
+uniform mat4 u_uwInvVP;    // clip (OpenGL: z from -1 to 1) -> world
+uniform vec4 u_uwEye;      // xyz the camera, w the distance picture's far distance (depth 1.0)
+uniform vec4 u_uwPlane;    // x the surface's height at the camera, y dh/dx, z dh/dz, w the water's level far away
+uniform vec4 u_uwColor;    // rgb the water's scattered colour (the frame's light), w 1
+uniform vec4 u_uwSigma;    // rgb absorption per metre
+uniform vec4 u_uwCaustic;  // xy the caustics square's corner (world x, z), z its side, w strength (0: none)
+uniform vec4 u_uwCaustic2; // x the depth (metres) below which the caustics fade, y the clarity, zw the camera's water's tile in the
+                           // caustics atlas (its texture origin; a tile is half the atlas each way)
+texture src;               // the frame
+texture dist;              // the opaque scene's distance from the camera (lineardepth: r + g / 255, times u_uwEye.w)
+texture caustic;           // r: brightness / 4
+
+vertex {
+    v_uv = a_position * 0.5 + 0.5;
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    vec2 tuv = vec2(v_uv.x, u_uvFlip.x > 0.5 ? 1.0 - v_uv.y : v_uv.y);
+    vec4 c = sampleLevel(src, tuv, 0.0);
+    vec2 ndc = v_uv * 2.0 - 1.0;
+    vec4 pn = u_uwInvVP * vec4(ndc, -1.0, 1.0);
+    vec4 pf = u_uwInvVP * vec4(ndc, 1.0, 1.0);
+    vec3 p0 = pn.xyz / pn.w;
+    vec3 dir = normalize(pf.xyz / pf.w - p0);
+    vec2 dd = sampleLevel(dist, tuv, 0.0).rg;
+    float sceneDist = (dd.x + dd.y / 255.0) * u_uwEye.w;
+    if (dd.x > 0.999) sceneDist = 1000000.0;   // nothing drawn there (the sky)
+    float beyond = max(sceneDist - length(p0 - u_uwEye.xyz), 0.0);
+    // the tangent plane at the camera: the fog starts exactly where the near plane goes under it
+    float ys = u_uwPlane.x + u_uwPlane.y * (p0.x - u_uwEye.x) + u_uwPlane.z * (p0.z - u_uwEye.z);
+    float below = ys - p0.y;
+    vec3 col = c.rgb;
+    float alpha = c.a;
+    if (below > 0.0) {
+        float rise = dir.y - (u_uwPlane.y * dir.x + u_uwPlane.z * dir.z);
+        float crossT = rise > 0.000001 ? below / rise : 1000000.0;
+        float len = max(min(beyond, crossT), 0.0);
+        if (u_uwCaustic.w > 0.0 && beyond < crossT && sceneDist < 100000.0) {
+            // a point of the scene under the water: the light bent by the waves above it
+            vec3 wp = u_uwEye.xyz + dir * sceneDist;
+            vec2 cuv = (wp.xz - u_uwCaustic.xy) / u_uwCaustic.z;
+            if (cuv.x > 0.0 && cuv.x < 1.0 && cuv.y > 0.0 && cuv.y < 1.0) {
+                float cb = sampleLevel(caustic, u_uwCaustic2.zw + clamp(cuv, vec2(0.002), vec2(0.998)) * 0.5, 0.0).r * 4.0;
+                float under = u_uwPlane.w - wp.y;
+                float k = u_uwCaustic.w * smoothstep(0.0, 0.3, under) * exp(-under / max(u_uwCaustic2.y * 2.0, 0.1));
+                col *= 1.0 + k * (cb - 1.0);
+            }
+        }
+        vec3 t = exp(-u_uwSigma.rgb * len);
+        // A channel none of whose light gets through keeps none of it (a sky pixel's value is not read at all then).
+        vec3 keep = vec3(t.x > 0.000001 ? col.r : 0.0, t.y > 0.000001 ? col.g : 0.0, t.z > 0.000001 ? col.b : 0.0);
+        col = keep * t + u_uwColor.rgb * (vec3(1.0) - t);
+        // The water in front is matter: where the frame was see-through (the sky is drawn with the clear colour's alpha,
+        // 0 when the host shows its own backdrop) it covers it as much as it absorbs, so no host backdrop shows through.
+        alpha = 1.0 - (1.0 - c.a) * min(t.x, min(t.y, t.z));
+    }
+    color = vec4(col, alpha);
+}

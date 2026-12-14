@@ -1,0 +1,8 @@
+section: OkayScript
+---
+- The engine's small text helpers (lower and upper case, trimming,
+  splitting, key=value settings lines, safe save-file names, StringId
+  hashes) and its CSS colour reader now also exist in OkayScript, side
+  by side with the C++ (which stays in use). Tests show both give the
+  same answers. Try the demo:
+  Tools\okayscript.exe run examples\okayscript_core\text_demo.okay

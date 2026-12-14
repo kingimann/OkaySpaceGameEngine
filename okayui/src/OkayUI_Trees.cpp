@@ -69,7 +69,7 @@ TreeRow treeRowPlace(int id, unsigned flags, float h, float arrowEnd, bool* open
 // left edge, a selected or hovered node is filled with the header colours, children indent by the style's IndentSpacing.
 bool treeNodeFramedLook(const char* label, unsigned flags, int id, bool* open, bool leaf) {
     const bool framed = (flags & TreeNode_Framed) != 0;
-    const float th = textH(), h = framed ? rowH() : th, s = g_theme.textScale;
+    const float th = textH(), h = (framed || (flags & TreeNode_FramePadding) != 0) ? rowH() : th, s = g_theme.textScale;
     const float padX = framePadXNow();
     const float ax = leftEdge();
     const TreeRow row = treeRowPlace(id, flags, h, ax + th + padX * 2.0f, open, leaf);

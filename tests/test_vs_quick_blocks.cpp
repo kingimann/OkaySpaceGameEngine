@@ -390,7 +390,7 @@ int main() {
             CHECK(b != nullptr && a->field < (int)b->fields.size());
             if (b) CHECK(vs::QbValidate(QbKind::Choice, a->value, b->fields[(std::size_t)a->field].choices));
         }
-        CHECK(vs::QuickBlockForOldNode("Translate") == nullptr);
+        CHECK(vs::QuickBlockForOldNode("MoveByXYZ") == nullptr);
     }
 
     // ---- Merged blocks (dropdowns)
@@ -701,7 +701,7 @@ int main() {
     }
     // ---- Merged blocks: Move Turn Or Resize, Show Or Hide This.
     {
-        { Rig r(AfterStart("QbMoveTurnResize", Defaults(2, {"Translate", "0,2,0"}))); r.Start(); r.Tick(1, 0.016f); CHECK(r.Pos().y > 1.5f); }
+        { Rig r(AfterStart("QbMoveTurnResize", Defaults(2, {"MoveByXYZ", "0,2,0"}))); r.Start(); r.Tick(1, 0.016f); CHECK(r.Pos().y > 1.5f); }
         { Rig r(AfterStart("QbMoveTurnResize", Defaults(2, {"Rotate", "90,0,0"}))); r.Start(); r.Tick(1, 0.016f);
           const Vec3 e = r.go->transform->LocalEulerAngles(); CHECK(std::fabs(e.x) + std::fabs(e.y) + std::fabs(e.z) > 10.0f); }
         { Rig r(AfterStart("QbMoveTurnResize", Defaults(2, {"SetScale", "2,2,2"}))); r.Start(); r.Tick(1, 0.016f); CHECK(std::fabs(r.go->transform->localScale.x - 2.0f) < 0.01f); }
@@ -709,12 +709,12 @@ int main() {
         { Rig r(AfterStart("QbShowHide", Defaults(2, {"1"}), kThen)); r.Start(); r.Tick(1, 0.016f); CHECK(r.go->active && Score(r.scene) == 1.0f); }
         // Old plain nodes convert to the merged block only when nothing is wired into them.
         std::string t; std::map<int, std::string> out;
-        CHECK(vs::QbConvertOldNode("SetActive", "self", {{0, "0"}}, t, out) && t == "QbShowHide" && out[0] == "0");
-        CHECK(vs::QbConvertOldNode("SetActive", "", {{0, "true"}}, t, out) && out[0] == "1");
-        CHECK(!vs::QbConvertOldNode("SetActive", "Door", {{0, "0"}}, t, out));          // another object: left alone
-        CHECK(!vs::QbConvertOldNode("SetActive", "self", {}, t, out));                  // no typed value: left alone
-        CHECK(vs::QbConvertOldNode("Translate", "", {{0, "1"}, {2, "3"}}, t, out) && t == "QbMoveTurnResize" && out[0] == "Translate" && out[1] == "1,0,3");
-        CHECK(!vs::QbConvertOldNode("Translate", "", {{0, "1"}, {3, "x"}}, t, out));    // a Target value: left alone
+        CHECK(vs::QbConvertOldNode("SetOn", "self", {{0, "0"}}, t, out) && t == "QbShowHide" && out[0] == "0");
+        CHECK(vs::QbConvertOldNode("SetOn", "", {{0, "true"}}, t, out) && out[0] == "1");
+        CHECK(!vs::QbConvertOldNode("SetOn", "Door", {{0, "0"}}, t, out));          // another object: left alone
+        CHECK(!vs::QbConvertOldNode("SetOn", "self", {}, t, out));                  // no typed value: left alone
+        CHECK(vs::QbConvertOldNode("MoveByXYZ", "", {{0, "1"}, {2, "3"}}, t, out) && t == "QbMoveTurnResize" && out[0] == "MoveByXYZ" && out[1] == "1,0,3");
+        CHECK(!vs::QbConvertOldNode("MoveByXYZ", "", {{0, "1"}, {3, "x"}}, t, out));    // a Target value: left alone
         CHECK(vs::QbConvertOldNode("Rotate", "", {{0, "45"}}, t, out) && out[0] == "Rotate" && out[1] == "45,0,0");
         CHECK(!vs::QbConvertOldNode("Print", "", {{0, "1"}}, t, out));
     }

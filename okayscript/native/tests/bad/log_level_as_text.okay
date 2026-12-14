@@ -1,0 +1,8 @@
+module log_level_as_text
+import okay.log
+
+// design note 174: a level is a log.Level, not a word
+function main() {
+    var lg = log.Logger()
+    lg.Log("WARNING", "low on memory")
+}

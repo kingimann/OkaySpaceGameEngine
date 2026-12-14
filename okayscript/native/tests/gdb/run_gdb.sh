@@ -16,8 +16,8 @@ trap 'rm -rf "$tmp"' EXIT
 cp "$HERE/../run/debug_info.okay" "$tmp/"
 cd "$tmp" || exit 1
 "$OK" build --no-opt debug_info.okay -o prog || { echo "FAIL: gdb: the program does not build"; exit 1; }
-# two stops: at `long total = ...`, where the parameters are still in use (a parameter lives in a register only up to
-# its last use; after that gdb says <optimized out>, as the location list says), then at the `print` line
+# two stops: at `long total = ...`, where the parameters are still in use, then at the `print` line, after their last
+# use (a --no-opt build keeps every named variable's value in its home to the function's end: Function::debugKeepVars)
 first="$(grep -n 'long total = ' debug_info.okay | cut -d: -f1)"
 line="$(grep -n 'print(\$"{label}' debug_info.okay | cut -d: -f1)"
 out="$(gdb -batch -nx -q \
@@ -54,8 +54,8 @@ expect '^\$7 = \{tag = Box, Box = \{w = 3, h = 4\}\}'
 expect '^\$8 = \{data = 0x[0-9a-f]+ "area.*, length = 4\}'
 expect '^\$9 = 0\.5'
 expect '^\$10 = 26'
-# never a wrong value: past its last use a parameter's register belongs to other values, and gdb must say so
-expect '^#0  Area \(p=\.\.\., scale=(2|<optimized out>)\) at .*debug_info\.okay:'"$line"
+# past its last use the parameter is still readable in a --no-opt build
+expect '^#0  Area \(p=\.\.\., scale=2\) at .*debug_info\.okay:'"$line"
 expect '^#1  0x[0-9a-f]+ in main \(\) at .*debug_info\.okay:'
 if [[ $fail != 0 ]]; then
   echo "--- the gdb session:"

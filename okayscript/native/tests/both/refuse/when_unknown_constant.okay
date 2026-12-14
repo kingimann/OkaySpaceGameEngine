@@ -1,0 +1,4 @@
+// `when` tests the build constants and the file's `const bool` flags (OS2099; design note 157)
+when platform == linux {
+    print(1)
+}

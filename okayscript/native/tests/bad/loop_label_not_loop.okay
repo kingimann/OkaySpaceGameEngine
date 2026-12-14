@@ -1,0 +1,8 @@
+module bad
+
+function main() {
+    int n = 0
+    block: if (n == 0) {
+        n = 1
+    }
+}

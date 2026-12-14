@@ -1,0 +1,132 @@
+module jobs_queue
+import okay.jobs
+import okay.sync
+import okay.thread
+import okay.time
+
+// okay.jobs JobQueue and Scheduler. Expected values worked out by hand:
+// - by hand with a clock we choose (Take and Finish): a policy of 4 attempts, back-off 100 ms doubling to at most
+//   300 ms waits 100, 200, 300, 300 ms; a job retried 3 times then done; Fail goes straight to the dead letters; a job
+//   that always fails is dead after its 4th attempt.
+// - 4 worker threads, 100 jobs 0..99: the 10 jobs whose number ends in 3 fail twice then succeed (20 retries), job 7
+//   always fails (dead after 3 attempts, 2 retries): 99 completed, 22 retried, the handler ran 89 + 10 * 3 + 3 = 122
+//   times, and the completed jobs add up to 4950 - 7 = 4943.
+// - the Scheduler: an interval task and a cron task (every 15 minutes) on Unix milliseconds.
+function Describe(jobs.Job<string>? j) -> string {
+    if (j is Has(job)) {
+        return $"job {job.id} {job.payload.AsStr()} after {job.attempts} attempts"
+    }
+    return string("none")
+}
+
+function main() {
+    var policy = jobs.RetryPolicy { maxAttempts = 4, baseDelayMs = 100, maxDelayMs = 300 }
+    print($"{policy.DelayMs(1)} {policy.DelayMs(2)} {policy.DelayMs(3)} {policy.DelayMs(10)}")  // 100 200 300 300
+    var q = jobs.JobQueue<string>(policy)
+    print(q.Submit(string("a")))                          // 1
+    print(q.Submit(string("b")))                          // 2
+    jobs.Job<string>? j = q.Take(0)
+    print(Describe(j))                                    // job 1 a after 0 attempts
+    if (j is Has(job)) {
+        q.Finish(job, jobs.Outcome.Retry(string("busy")), 0)  // ready again at 100
+    }
+    j = q.Take(0)
+    print(Describe(j))                                    // job 2 b after 0 attempts
+    if (j is Has(job)) {
+        q.Finish(job, jobs.Outcome.Done, 0)
+    }
+    print(Describe(q.Take(50)))                           // none: job 1 waits until 100
+    long now = 100
+    while (true) {
+        j = q.Take(now)
+        if (j is Has(job)) {
+            print(Describe(j))                            // job 1 a after 1, 2, 3 attempts
+            if (job.attempts < 3) {
+                q.Finish(job, jobs.Outcome.Retry(string("busy")), now)
+                now = now + policy.DelayMs(job.attempts + 1)  // 100 + 200 = 300, 300 + 300 = 600
+            } else {
+                q.Finish(job, jobs.Outcome.Done, now)
+            }
+        } else {
+            break
+        }
+    }
+    print(now)                                            // 600
+    print($"completed {q.Completed()} retried {q.Retried()} waiting {q.Waiting()} running {q.Running()}")
+    q.Submit(string("c"))
+    j = q.Take(now)
+    if (j is Has(job)) {
+        q.Finish(job, jobs.Outcome.Fail(string("bad input")), now)
+    }
+    q.Submit(string("d"))
+    for k in 0..10 {
+        j = q.Take(now)
+        if (j is Has(job)) {
+            q.Finish(job, jobs.Outcome.Retry($"try {job.attempts + 1} failed"), now)
+        }
+        now = now + 300
+    }
+    foreach (dead in q.DeadLetters()) {
+        print($"dead {dead.id} {dead.payload.AsStr()}: {dead.attempts} attempts, {dead.lastError.AsStr()}")
+    }
+    // after Close nothing more is taken in; Stop leaves the waiting jobs waiting
+    q.Close()
+    print(q.Submit(string("late")))                       // -1
+    var s = jobs.JobQueue<string>(policy)
+    s.Submit(string("x"))
+    s.Stop()
+    print(Describe(s.Take(0)))                            // none
+    print(s.Waiting())                                    // 1
+
+    // worker threads
+    var w = jobs.JobQueue<long>(jobs.RetryPolicy { maxAttempts = 3, baseDelayMs = 1, maxDelayMs = 2 })
+    for i in 0..100 {
+        w.Submit(i as long)
+    }
+    w.Close()
+    sync.Atomic<long> calls = sync.Atomic<long>(0)
+    sync.Atomic<long> sum = sync.Atomic<long>(0)
+    thread.Each(4, 4, (first, end) => jobs.WorkOn(w, (job) => {
+        calls.Add(1, sync.Order.SeqCst)
+        if (job.payload == 7) {
+            return jobs.Outcome.Retry(string("seven always fails"))
+        }
+        if (job.payload % 10 == 3 && job.attempts < 2) {
+            return jobs.Outcome.Retry(string("not yet"))
+        }
+        sum.Add(job.payload, sync.Order.SeqCst)
+        return jobs.Outcome.Done
+    }))
+    print($"completed {w.Completed()} retried {w.Retried()} waiting {w.Waiting()}")  // 99 22 0
+    print(calls.Load(sync.Order.SeqCst))                  // 122
+    print(sum.Load(sync.Order.SeqCst))                    // 4943
+    var deadList = w.DeadLetters()
+    print($"{deadList.Length()} {deadList[0].payload} {deadList[0].attempts} {deadList[0].lastError.AsStr()}")
+
+    // the Scheduler, on Unix milliseconds: 2026-12-12T10:07:00Z
+    time.DateTime t = time.DateTime()
+    time.ParseIso("2026-12-12T10:07:00Z", ref t)
+    long start = t.UnixSeconds() * 1000
+    var sched = jobs.Scheduler()
+    var ticks = sync.Shared<sync.Atomic<long>>(sync.Atomic<long>(0))
+    var counter = ticks.Clone()
+    sched.Add("tick", jobs.Every(60000), own () => { counter.Get().Add(1, sync.Order.SeqCst) })
+    try {
+        sched.Add("quarter", try jobs.CronSchedule("*/15 * * * *"), own () => print("quarter hour"))
+    } catch (jobs.CronError e) {
+        print(jobs.CronErrorText(e))
+    }
+    print(sched.RunDue(start))                            // 0: both seen for the first time
+    long next = sched.NextDueMs(start) ?? -1
+    print((next - start) / 1000)                          // 60: the tick, a minute on
+    print(sched.RunDue(start + 60000))                    // 1: the tick
+    print(sched.RunDue(start + 8 * 60000))                // 2: the tick (late, runs once) and 10:15
+    print(sched.Runs("tick"))                             // 2
+    print(sched.Runs("quarter"))                          // 1
+    print(sched.Runs("nothing"))                          // -1
+    print(sched.Remove("tick"))                           // true
+    print(sched.Length())                                 // 1
+    next = sched.NextDueMs(start + 8 * 60000) ?? -1
+    print(time.FromUnix(next / 1000).Iso())               // 2026-12-12T10:30:00Z
+    print(ticks.Get().Load(sync.Order.SeqCst))                  // 2
+}

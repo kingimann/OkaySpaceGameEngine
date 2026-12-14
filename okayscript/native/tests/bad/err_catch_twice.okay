@@ -1,0 +1,20 @@
+module err_catch_twice
+
+// One `catch` clause per error type (design note 211): OS2004.
+enum E {
+    Fail,
+}
+
+function Get() -> int throws E {
+    throw E.Fail
+}
+
+function main() {
+    try {
+        print(try Get())
+    } catch (E a) {
+        print(1)
+    } catch (E b) {
+        print(2)
+    }
+}

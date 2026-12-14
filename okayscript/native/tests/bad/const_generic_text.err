@@ -1,0 +1,1 @@
+bad/const_generic_text.okay:3:22: error OS2056: a `const` type parameter is a whole number (signed char, short, int, long or their unsigned forms), a bool or a char, not a string_view: `S` is given a value known while compiling (text is not one: each value makes its own copy of the generic, so pass the text as an argument)

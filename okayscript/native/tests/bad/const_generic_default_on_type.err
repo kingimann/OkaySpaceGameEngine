@@ -1,0 +1,1 @@
+bad/const_generic_default_on_type.okay:3:14: error OS2056: only a `const` type parameter has a default value: `T` is a type parameter, give its type at each use

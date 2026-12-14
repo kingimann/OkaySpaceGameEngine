@@ -1,0 +1,21 @@
+// `{ .. }` as a statement is a block on both sides (design note 192; the script VM read it as a map literal, so a
+// declaration in it was a parse error): its names end with it, and a later block may use them again.
+long total = 0
+{
+    long y = 2
+    total += y
+}
+{
+    long y = 3
+    total += y
+}
+print(total)
+function F() -> long {
+    long sum = 0
+    {
+        long k = 10
+        sum += k
+    }
+    return sum
+}
+print(F())

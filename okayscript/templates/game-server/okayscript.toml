@@ -1,0 +1,8 @@
+# The project file of an OkayScript dedicated game server (`okayscript new game-server template_project`).
+[project]
+name = "template_project"
+version = "0.1.0"
+kind = "game-server"
+main = "src/main.okay"
+
+[dependencies]

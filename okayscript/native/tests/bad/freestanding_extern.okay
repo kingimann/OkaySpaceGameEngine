@@ -1,0 +1,9 @@
+module b
+
+extern "C" function outb(int port, int value)
+
+function Start() {
+    unsafe {
+        outb(0x3f8, 65)
+    }
+}

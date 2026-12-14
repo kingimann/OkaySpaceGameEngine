@@ -1,0 +1,8 @@
+module set_union_other_type
+
+// design note 175: set algebra is between two sets of one type
+function main() {
+    Set<int> a = Set<int>()
+    Set<string> b = Set<string>()
+    print(a.Union(b).Length())
+}

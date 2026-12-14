@@ -1,0 +1,8 @@
+// A case's value has the type the case declares (OS2002)
+enum Shape {
+    Circle(long r),
+    Rect(long w, long h),
+    Dot
+}
+var s = Shape.Circle("x")
+print(s)

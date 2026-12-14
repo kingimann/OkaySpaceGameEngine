@@ -1,0 +1,7 @@
+// Two arms with the same value: the second is never reached (OS2051, design note 138).
+var n = 4
+match (n) {
+    1 => print(1)
+    1 => print(2)
+    _ => print(3)
+}

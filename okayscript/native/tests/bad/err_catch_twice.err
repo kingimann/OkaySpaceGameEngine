@@ -1,0 +1,1 @@
+bad/err_catch_twice.okay:17:14: error OS2004: this `try` already has a `catch` for E: one clause per error type

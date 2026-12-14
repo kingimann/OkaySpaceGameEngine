@@ -1,0 +1,10 @@
+// `this.x = ..` in a struct method without `ref this` is refused too (OS2006, design note 134).
+struct P {
+    public long x
+    public function Reset() {
+        this.x = 0
+    }
+}
+var a = P { x = 1 }
+a.Reset()
+print(a.x)

@@ -139,6 +139,9 @@ struct HierarchyModel {
     /// A drag that began outside the panel (the Project panel's files): its type ("ASSET_PATH") and text; empty when none.
     std::string externalDragType, externalDragText;
     bool externalDragReleased = false;   ///< the button was let go this frame (the drop happens now)
+    /// The UI scale the list's fixed sizes are drawn at (the indent, the arrow's and icon's room, the eye and padlock, the marks; UI
+    /// round 15, audit item 8). Text sizes come from the font. At 1 (the default) the drawing is exactly as before.
+    float uiScale = 1.0f;
 };
 
 /// What the panel keeps between frames (owned by the host, one per panel).
@@ -245,18 +248,23 @@ inline std::string HierDragLabel(const std::string& name, bool partOfSelection, 
     return name;
 }
 
-/// `text` cut to fit in `maxW` pixels with an ellipsis (UTF-8 safe), measured by `width(const std::string&)`. Nothing is cut when
-/// `maxW` is under 12 pixels (too narrow to read anyway).
+/// `text` cut to fit in `maxW` pixels with an ellipsis (UTF-8 safe: never cut inside a character), measured by
+/// `width(const std::string&)`. Nothing is cut when `maxW` is under `minW` pixels (12: too narrow to read anyway). `ell` is the
+/// ellipsis added: the one-character "…", or "..." for an app that has always drawn three dots (the Script Editor). The cut is
+/// found with a binary search over the characters (the width grows with the text), so a long name costs about 10 measurements
+/// rather than one per character dropped.
 template <class Measure>
-std::string HierEllipsize(const std::string& text, float maxW, Measure width) {
-    if (maxW < 12.0f || width(text) <= maxW) return text;
-    const char* ell = "\xE2\x80\xA6";
-    std::string s = text;
-    while (!s.empty() && width(s + ell) > maxW) {   // drop the last character: its continuation bytes, then its first byte
-        while (!s.empty() && (static_cast<unsigned char>(s.back()) & 0xC0) == 0x80) s.pop_back();
-        if (!s.empty()) s.pop_back();
+std::string HierEllipsize(const std::string& text, float maxW, Measure width, const char* ell = "\xE2\x80\xA6", float minW = 12.0f) {
+    if (maxW < minW || width(text) <= maxW) return text;
+    std::vector<std::size_t> starts;   // where each character starts (a byte that is not 10xxxxxx)
+    for (std::size_t i = 0; i < text.size(); ++i)
+        if (i == 0 || (static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) starts.push_back(i);
+    std::size_t lo = 0, hi = starts.size();   // lo characters kept fit (none always "fits"); hi characters (all of them) do not
+    while (hi - lo > 1) {
+        const std::size_t mid = lo + (hi - lo) / 2;
+        if (width(text.substr(0, starts[mid]) + ell) <= maxW) lo = mid; else hi = mid;
     }
-    return s.empty() ? std::string(ell) : s + ell;
+    return (lo == 0 ? std::string() : text.substr(0, starts[lo])) + ell;
 }
 
 /// Shift+click: the objects listed from `anchor` to `clicked`, both included, top to bottom. Empty when either is not listed
@@ -714,57 +722,89 @@ void HierDrawPrefabMark(Pen& p, const HierRow& row, float x, float y, float sz, 
     hover[0] = ax - 4.0f; hover[1] = ay - 6.0f; hover[2] = bx + 3.0f; hover[3] = by + 3.0f;
 }
 
-/// The component letters at the row's right edge, right to left from `right` (stopping before `minX`, so a long name wins).
+/// The sizes of a row's right-hand marks (component letters, the problems marker, the padlock and the eye) at a UI scale. At 100%
+/// they are the sizes the panel always had (an eye zone 20 px wide, letters 13 x 14 px); at 125% and 150% they grow with the text,
+/// so they are not left at 100% size next to bigger names (round 10 audit, docs/ui/own_ui_toolkit.md section 42). Whole pixels, so
+/// the hot zones of two rows line up.
+struct HierRowMetrics {
+    float scale = 1.0f;
+    float eyeW = 20.0f;        ///< the eye's hot zone at the row's right end; the padlock's is the same width, just left of it
+    float badgeW = 13.0f, badgeHalfH = 7.0f, badgeGap = 3.0f, badgeRound = 3.0f;
+    float diagR = 6.5f;        ///< the problems marker's radius
+    float diagFromRight = 48.0f;   ///< the marker's centre, this far left of the row's right end (clear of the padlock)
+    float nameReserve() const { return eyeW * 2.0f + std::round(8.0f * scale); }   ///< what a name leaves free at the right (eye, padlock, gap)
+    float diagReserve() const { return std::round(22.0f * scale); }               ///< and, with a problems marker, this much more
+};
+inline HierRowMetrics HierMetrics(float scale) {
+    const float s = std::isfinite(scale) ? std::min(4.0f, std::max(0.5f, scale)) : 1.0f;
+    HierRowMetrics m;
+    m.scale = s;
+    m.eyeW = std::round(20.0f * s);
+    m.badgeW = std::round(13.0f * s); m.badgeHalfH = std::round(7.0f * s); m.badgeGap = std::round(3.0f * s); m.badgeRound = 3.0f * s;
+    m.diagR = 6.5f * s;
+    m.diagFromRight = m.eyeW * 2.0f + std::round(8.0f * s);
+    return m;
+}
+/// The width of the eye's hot spot at the row's right edge at 100%; the padlock's sits just left of it (HierMetrics for other scales).
+constexpr float kHierEyeW = 20.0f;
+
+/// The component letters at the row's right edge, right to left from `right` (stopping before `minX`, so a long name wins). `textH` is
+/// the height of a letter in the current font (0: 16 px at the scale), so the letter is centred in its box at any size.
 template <class Pen>
-void HierDrawBadges(Pen& p, unsigned badges, float right, float y0, float y1, float minX) {
+void HierDrawBadges(Pen& p, unsigned badges, float right, float y0, float y1, float minX, const HierRowMetrics& m = HierRowMetrics{},
+                    float textW = 0.0f, float textH = 0.0f) {
     struct B { unsigned bit; std::uint32_t col; const char* s; };
     static const B kB[] = {
         {HierBadgeScript, HierCol(150, 140, 235), "S"}, {HierBadgeLight, HierCol(235, 205, 90), "L"},
         {HierBadgeRigidbody, HierCol(235, 140, 70), "R"}, {HierBadgeCollider, HierCol(120, 200, 130), "C"},
         {HierBadgeAnimator, HierCol(110, 200, 160), "A"}, {HierBadgeParticles, HierCol(110, 200, 235), "P"}};
-    float x = right - 4.0f;
+    float x = right - std::round(4.0f * m.scale);
     const float cy = (y0 + y1) * 0.5f;
+    const float tw = textW > 0.0f ? textW : 6.0f * m.scale, th = textH > 0.0f ? textH : 16.0f * m.scale;
     for (const B& b : kB) {
         if (!(badges & b.bit)) continue;
-        const float w = 13.0f;
+        const float w = m.badgeW;
         if (x - w < minX) break;
-        p.rectFilled(x - w, cy - 7.0f, x, cy + 7.0f, (b.col & 0x00FFFFFFu) | 0x55000000u, 3.0f);
-        p.text(x - w + 3.5f, cy - 8.0f, b.col, b.s);
-        x -= (w + 3.0f);
+        p.rectFilled(x - w, cy - m.badgeHalfH, x, cy + m.badgeHalfH, (b.col & 0x00FFFFFFu) | 0x55000000u, m.badgeRound);
+        // Centred in the box. Whole pixels only when the caller gave the letter's real size (the editor at any scale); with the
+        // defaults the letter lands exactly where it always did, so drawings made at 100% are unchanged (okayui_hierarchy goldens).
+        float tx = x - w * 0.5f - tw * 0.5f, ty = cy - th * 0.5f;
+        if (textW > 0.0f) { tx = std::round(tx); ty = std::round(ty); }
+        p.text(tx, ty, b.col, b.s);
+        x -= (w + m.badgeGap);
     }
 }
 
-/// The width of the eye's hot spot at the row's right edge; the padlock's sits just left of it.
-constexpr float kHierEyeW = 20.0f;
-
 /// The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
 template <class Pen>
-void HierDrawEye(Pen& p, bool active, float x1, float y0, float y1) {
-    const float cx = x1 - kHierEyeW * 0.5f, cy = (y0 + y1) * 0.5f;
+void HierDrawEye(Pen& p, bool active, float x1, float y0, float y1, const HierRowMetrics& m = HierRowMetrics{}) {
+    const float s = m.scale;
+    const float cx = x1 - m.eyeW * 0.5f, cy = (y0 + y1) * 0.5f;
     const std::uint32_t c = active ? HierCol(190, 195, 205, 200) : HierCol(120, 124, 132, 160);
-    p.circle(cx, cy, 4.5f, c, 0, 1.5f);
-    p.circleFilled(cx, cy, 1.8f, c, 0);
-    if (!active) p.line(cx - 6.0f, cy + 5.0f, cx + 6.0f, cy - 5.0f, c, 1.5f);
+    p.circle(cx, cy, 4.5f * s, c, 0, 1.5f * s);
+    p.circleFilled(cx, cy, 1.8f * s, c, 0);
+    if (!active) p.line(cx - 6.0f * s, cy + 5.0f * s, cx + 6.0f * s, cy - 5.0f * s, c, 1.5f * s);
 }
 
 /// The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
 template <class Pen>
-void HierDrawLock(Pen& p, bool locked, bool rowHovered, float x1, float y0, float y1) {
+void HierDrawLock(Pen& p, bool locked, bool rowHovered, float x1, float y0, float y1, const HierRowMetrics& m = HierRowMetrics{}) {
     if (!locked && !rowHovered) return;
-    const float cx = x1 - kHierEyeW * 1.5f, cy = (y0 + y1) * 0.5f;
+    const float s = m.scale;
+    const float cx = x1 - m.eyeW * 1.5f, cy = (y0 + y1) * 0.5f;
     const std::uint32_t c = locked ? HierCol(235, 190, 90, 230) : HierCol(140, 144, 152, 110);
-    p.circle(cx, cy - 2.0f, 2.8f, c, 12, 1.4f);
-    p.rectFilled(cx - 3.5f, cy - 0.5f, cx + 3.5f, cy + 5.0f, c, 1.0f);
+    p.circle(cx, cy - 2.0f * s, 2.8f * s, c, 12, 1.4f * s);
+    p.rectFilled(cx - 3.5f * s, cy - 0.5f * s, cx + 3.5f * s, cy + 5.0f * s, c, 1.0f * s);
 }
 
 /// The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
 /// `bangW` and `bangH` are the size of "!" in the current font.
 template <class Pen>
-void HierDrawDiag(Pen& p, int diag, float cx, float cy, float bangW, float bangH) {
+void HierDrawDiag(Pen& p, int diag, float cx, float cy, float bangW, float bangH, const HierRowMetrics& m = HierRowMetrics{}) {
     if (diag <= 0) return;
     const std::uint32_t c = diag >= 2 ? HierCol(230, 78, 70) : HierCol(230, 176, 64);
-    p.circleFilled(cx, cy, 6.5f, c, 14);
-    p.circle(cx, cy, 6.5f, HierCol(28, 22, 18, 230), 14, 1.2f);
+    p.circleFilled(cx, cy, m.diagR, c, 14);
+    p.circle(cx, cy, m.diagR, HierCol(28, 22, 18, 230), 14, 1.2f * m.scale);
     p.text(cx - bangW * 0.5f, cy - bangH * 0.5f, HierCol(32, 22, 16), "!");
 }
 

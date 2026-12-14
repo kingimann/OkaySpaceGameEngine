@@ -1,0 +1,10 @@
+warn/as_errors.okay:7:9: warning OS3001: the variable `never` is never used (remove it, or name it `_never`)
+        var never = a * 2
+            ^
+warn/as_errors.okay:9:9: warning OS3005: `written` is given a value that is never read
+        var written = 0
+            ^
+warn/as_errors.okay:21:10: warning OS3001: the variable `second` is never used (remove it, or name it `_second`)
+        var (first, second) = (1, 2)
+             ^
+okayscript: 3 warnings, and --warnings-as-errors makes a warning stop the build

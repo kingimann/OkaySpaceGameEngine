@@ -1,0 +1,8 @@
+Escape, Unescape, FindSeparator, Fnv1a: 40000 compared, 0 differ
+FormatFloat, TryParseFloat, ParseInt: 60000 compared, 0 differ
+stores (Set, Get, Has, Delete, Count, SaveText): 6000 compared, 0 differ
+written texts read back: 2000 texts, 0 refused, 0 differ
+older formats: 3000 texts, 7 refused, 0 differ
+damaged copies: 12000 texts, 8163 refused, 0 differ
+random texts: 12000 texts, 6513 refused, 0 differ
+identical

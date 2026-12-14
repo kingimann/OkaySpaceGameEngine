@@ -4,6 +4,7 @@
 #include "okay/Texture/Export.hpp"             // okay::tex: Make mipmaps / compress (docs/rendering/own_texture_library.md)
 #include "EditorPanelModels.hpp"               // the import settings panel's model (okaypanels::Import*)
 #include "OkayPanels.hpp"                      // oked::DrawImportSettingsOkayUI (its host in the Dear ImGui editor)
+#include "EditorWidgets.hpp"                    // oked::UiPx: the dialogs' sizes follow the UI scale (editor UI audit item 6c)
 
 #include <imgui.h>
 #ifdef OKAY_IMGUI_IS_OKAYUI
@@ -241,16 +242,16 @@ void DrawDialogs() {
     if (g_name.pending) { ImGui::OpenPopup("##projname"); g_name.pending = false; g_name.active = true; }
     if (g_name.active) {
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        ImGui::SetNextWindowSize(ImVec2(420, 0), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize(ImVec2(UiPx(420), 0), ImGuiCond_Appearing);
         if (ImGui::BeginPopupModal("##projname", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::TextUnformatted(g_name.req.title.c_str());
             ImGui::Spacing();
             if (g_name.focus) { ImGui::SetKeyboardFocusHere(); g_name.focus = false; }
-            const float sufW = g_name.req.suffix.empty() ? 0.0f : ImGui::CalcTextSize(g_name.req.suffix.c_str()).x + 8.0f;
+            const float sufW = g_name.req.suffix.empty() ? 0.0f : ImGui::CalcTextSize(g_name.req.suffix.c_str()).x + UiPx(8.0f);
             ImGui::SetNextItemWidth(-sufW - 1.0f);
             const bool enter = ImGui::InputText("##nm", g_name.buf, sizeof g_name.buf,
                                                 ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
-            if (!g_name.req.suffix.empty()) { ImGui::SameLine(0, 4); ImGui::TextDisabled("%s", g_name.req.suffix.c_str()); }
+            if (!g_name.req.suffix.empty()) { ImGui::SameLine(0, UiPx(4)); ImGui::TextDisabled("%s", g_name.req.suffix.c_str()); }
             const std::string why = okaypb::ValidateName(g_name.buf);
             if (!g_name.error.empty()) ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.42f, 1.0f), "%s", g_name.error.c_str());
             else if (!why.empty() && g_name.buf[0]) ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.42f, 1.0f), "%s", why.c_str());
@@ -258,10 +259,10 @@ void DrawDialogs() {
             else ImGui::TextDisabled(" ");
             ImGui::Spacing();
             ImGui::BeginDisabled(!why.empty());
-            bool ok = ImGui::Button(g_name.req.okLabel.c_str(), ImVec2(110, 0));
+            bool ok = ImGui::Button(g_name.req.okLabel.c_str(), ImVec2(UiPx(110), 0));
             ImGui::EndDisabled();
             ImGui::SameLine();
-            const bool cancel = ImGui::Button("Cancel", ImVec2(110, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape);
+            const bool cancel = ImGui::Button("Cancel", ImVec2(UiPx(110), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape);
             if ((ok || enter) && why.empty()) {
                 std::string full = g_name.buf;
                 while (!full.empty() && full.front() == ' ') full.erase(full.begin());
@@ -279,7 +280,7 @@ void DrawDialogs() {
     if (g_del.pending) { ImGui::OpenPopup("##projdel"); g_del.pending = false; g_del.active = true; }
     if (g_del.active) {
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        ImGui::SetNextWindowSize(ImVec2(480, 0), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize(ImVec2(UiPx(480), 0), ImGuiCond_Appearing);
         if (ImGui::BeginPopupModal("##projdel", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) {
             if (g_del.paths.size() == 1) ImGui::Text("Delete \"%s\"?", NameOf(g_del.paths[0]).c_str());
             else ImGui::Text("Delete %d items?", (int)g_del.paths.size());
@@ -299,17 +300,17 @@ void DrawDialogs() {
                 ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.35f, 1.0f), "%d asset%s use%s %s. Their links will be empty:",
                                    (int)users.size(), users.size() == 1 ? "" : "s", users.size() == 1 ? "s" : "",
                                    g_del.paths.size() == 1 ? "it" : "them");
-                ImGui::BeginChild("##delrefs", ImVec2(0, std::min<float>(150.0f, 24.0f * (float)users.size() + 22.0f)), true);
+                ImGui::BeginChild("##delrefs", ImVec2(0, std::min(UiPx(150.0f), UiPx(24.0f) * (float)users.size() + UiPx(22.0f))), true);
                 for (const std::string& u : users) ImGui::TextUnformatted(Short(g_del.root, u).c_str());
                 ImGui::EndChild();
             }
             ImGui::Spacing();
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.65f, 0.22f, 0.22f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.80f, 0.28f, 0.28f, 1.0f));
-            const bool del = ImGui::Button("Delete", ImVec2(110, 0));
+            const bool del = ImGui::Button("Delete", ImVec2(UiPx(110), 0));
             ImGui::PopStyleColor(2);
             ImGui::SameLine();
-            const bool cancel = ImGui::Button("Cancel", ImVec2(110, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape);
+            const bool cancel = ImGui::Button("Cancel", ImVec2(UiPx(110), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape);
             if (del) {
                 auto fn = std::move(g_del.onConfirm);
                 g_del.active = false; ImGui::CloseCurrentPopup();
@@ -323,7 +324,7 @@ void DrawDialogs() {
     if (g_refs.pending) { ImGui::OpenPopup("##projrefs"); g_refs.pending = false; g_refs.active = true; }
     if (g_refs.active) {
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        ImGui::SetNextWindowSize(ImVec2(520, 0), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize(ImVec2(UiPx(520), 0), ImGuiCond_Appearing);
         if (ImGui::BeginPopupModal("##projrefs", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::Text("%s: %s", g_refs.mode == RefMode::Uses ? "Dependencies" : g_refs.mode == RefMode::UsedBy ? "Used by" : "References", NameOf(g_refs.asset).c_str());
             if (ImGui::Checkbox("Whole graph (everything it reaches)", &g_refs.whole)) FillRefs();
@@ -331,7 +332,7 @@ void DrawDialogs() {
             auto list = [&](const char* head, const char* empty, const std::vector<std::string>& v, const char* id) {
                 ImGui::TextDisabled("%s", head);
                 if (v.empty()) { ImGui::Text("  %s", empty); return; }
-                ImGui::BeginChild(id, ImVec2(0, std::min<float>(150.0f, 26.0f * (float)v.size() + 20.0f)), true);
+                ImGui::BeginChild(id, ImVec2(0, std::min(UiPx(150.0f), UiPx(26.0f) * (float)v.size() + UiPx(20.0f))), true);
                 for (const std::string& s : v) {
                     ImGui::PushID(s.c_str());
                     if (ImGui::Selectable(Short(g_refs.root, s).c_str()) && g_refs.onPick) {
@@ -349,7 +350,7 @@ void DrawDialogs() {
             if (g_refs.active && g_refs.mode != RefMode::UsedBy) list(g_refs.whole ? "USES, directly or through other assets (click to show it)" : "USES (click to show it)", "It uses nothing.", g_refs.uses, "##rd");
             if (g_refs.active) {
                 ImGui::Spacing();
-                if (ImGui::Button("Close", ImVec2(110, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) { g_refs.active = false; ImGui::CloseCurrentPopup(); }
+                if (ImGui::Button("Close", ImVec2(UiPx(110), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) { g_refs.active = false; ImGui::CloseCurrentPopup(); }
             }
             ImGui::EndPopup();
         } else g_refs.active = false;
@@ -359,7 +360,7 @@ void DrawDialogs() {
     if (g_prob.pending) { ImGui::OpenPopup("##projprob"); g_prob.pending = false; g_prob.active = true; }
     if (g_prob.active) {
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        ImGui::SetNextWindowSize(ImVec2(640, 0), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize(ImVec2(UiPx(640), 0), ImGuiCond_Appearing);
         if (ImGui::BeginPopupModal("##projprob", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) {
             const std::string root = g_prob.browser->Root();
             ImGui::Text("Broken references");
@@ -368,7 +369,7 @@ void DrawDialogs() {
             ImGui::TextDisabled("MISSING: the file is not there (click a line to show the asset that names it)");
             if (g_prob.missing.empty()) ImGui::Text("  None.");
             else {
-                ImGui::BeginChild("##probmiss", ImVec2(0, std::min<float>(150.0f, 26.0f * (float)g_prob.missing.size() + 20.0f)), true);
+                ImGui::BeginChild("##probmiss", ImVec2(0, std::min(UiPx(150.0f), UiPx(26.0f) * (float)g_prob.missing.size() + UiPx(20.0f))), true);
                 for (std::size_t i = 0; i < g_prob.missing.size(); ++i) {
                     ImGui::PushID((int)i);
                     const std::string line = Short(root, g_prob.missing[i].referrer) + "  names  " + g_prob.missing[i].reference;
@@ -382,7 +383,7 @@ void DrawDialogs() {
                 ImGui::TextDisabled("STALE: still the old path of a file that was moved outside the editor");
                 if (g_prob.stale.empty()) ImGui::Text("  None.");
                 else {
-                    ImGui::BeginChild("##probstale", ImVec2(0, std::min<float>(150.0f, 26.0f * (float)g_prob.stale.size() + 20.0f)), true);
+                    ImGui::BeginChild("##probstale", ImVec2(0, std::min(UiPx(150.0f), UiPx(26.0f) * (float)g_prob.stale.size() + UiPx(20.0f))), true);
                     for (std::size_t i = 0; i < g_prob.stale.size(); ++i) {
                         ImGui::PushID(1000 + (int)i);
                         const std::string line = Short(root, g_prob.stale[i].referrer) + ":  " + g_prob.stale[i].reference + "  ->  " + Short(root, g_prob.stale[i].target);
@@ -396,7 +397,7 @@ void DrawDialogs() {
                 if (!g_prob.message.empty()) ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.6f, 1.0f), "%s", g_prob.message.c_str());
                 ImGui::Spacing();
                 ImGui::BeginDisabled(g_prob.stale.empty());
-                if (ImGui::Button("Fix stale references", ImVec2(170, 0))) {
+                if (ImGui::Button("Fix stale references", ImVec2(UiPx(170), 0))) {
                     const okaypb::Result r = g_prob.browser->FixStaleRefs();
                     g_prob.message = r.ok ? ("Rewrote " + std::to_string(r.referencesRewritten) + " reference(s) in " + std::to_string(r.filesRewritten) + " file(s). A scene that is open in the editor keeps its old text until you open it again.") : r.error;
                     if (r.ok && g_prob.onFixed) g_prob.onFixed(r);
@@ -405,7 +406,7 @@ void DrawDialogs() {
                 ImGui::EndDisabled();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Rewrites only the path text in the files that use the old path. Ctrl+Z in the Project panel undoes it.\nMissing references cannot be fixed here: restore the file, or point the asset at another one.");
                 ImGui::SameLine();
-                if (ImGui::Button("Close", ImVec2(110, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) { g_prob.active = false; ImGui::CloseCurrentPopup(); }
+                if (ImGui::Button("Close", ImVec2(UiPx(110), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) { g_prob.active = false; ImGui::CloseCurrentPopup(); }
             }
             ImGui::EndPopup();
         } else g_prob.active = false;
@@ -415,23 +416,23 @@ void DrawDialogs() {
     if (g_pick.pending) { ImGui::OpenPopup("##projmove"); g_pick.pending = false; g_pick.active = true; }
     if (g_pick.active) {
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        ImGui::SetNextWindowSize(ImVec2(420, 0), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize(ImVec2(UiPx(420), 0), ImGuiCond_Appearing);
         if (ImGui::BeginPopupModal("##projmove", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) {
             if (g_pick.items.size() == 1) ImGui::Text("Move \"%s\" to...", NameOf(g_pick.items[0]).c_str());
             else ImGui::Text("Move %d items to...", (int)g_pick.items.size());
             ImGui::TextDisabled("Pick a folder. A name that is taken gets a number, and links to what moves are updated.");
             ImGui::Spacing();
-            ImGui::BeginChild("##movetree", ImVec2(0, 260), true);
+            ImGui::BeginChild("##movetree", ImVec2(0, UiPx(260)), true);
             PickNode(g_pick.root, true);
             ImGui::EndChild();
             g_pick.firstFrame = false;
             ImGui::TextDisabled("%s", g_pick.selected.empty() ? "No folder picked yet." : ("To: " + okaypb::ctx::AssetsRelativeText(g_pick.browser->ProjectDir(), g_pick.selected)).c_str());
             ImGui::Spacing();
             ImGui::BeginDisabled(g_pick.selected.empty());
-            const bool go = ImGui::Button("Move", ImVec2(110, 0));
+            const bool go = ImGui::Button("Move", ImVec2(UiPx(110), 0));
             ImGui::EndDisabled();
             ImGui::SameLine();
-            const bool cancel = ImGui::Button("Cancel", ImVec2(110, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape);
+            const bool cancel = ImGui::Button("Cancel", ImVec2(UiPx(110), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape);
             if (go && !g_pick.selected.empty()) {
                 auto fn = std::move(g_pick.onPick);
                 const std::string dest = g_pick.selected;
@@ -446,15 +447,15 @@ void DrawDialogs() {
     if (g_props.pending) { ImGui::OpenPopup("##projprops"); g_props.pending = false; g_props.active = true; }
     if (g_props.active) {
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        ImGui::SetNextWindowSize(ImVec2(560, 0), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize(ImVec2(UiPx(560), 0), ImGuiCond_Appearing);
         if (ImGui::BeginPopupModal("##projprops", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::Text("Properties: %s", g_props.title.c_str());
             ImGui::Spacing();
             DrawPropertyRows(g_props.rows);
             ImGui::Spacing();
-            if (ImGui::Button("Copy Path", ImVec2(110, 0))) ImGui::SetClipboardText(g_props.copyPath.c_str());
+            if (ImGui::Button("Copy Path", ImVec2(UiPx(110), 0))) ImGui::SetClipboardText(g_props.copyPath.c_str());
             ImGui::SameLine();
-            if (ImGui::Button("Close", ImVec2(110, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) { g_props.active = false; ImGui::CloseCurrentPopup(); }
+            if (ImGui::Button("Close", ImVec2(UiPx(110), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) { g_props.active = false; ImGui::CloseCurrentPopup(); }
             ImGui::EndPopup();
         } else g_props.active = false;
     }

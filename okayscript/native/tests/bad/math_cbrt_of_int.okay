@@ -1,0 +1,8 @@
+module math_cbrt_of_int
+import okay.math
+
+// design note 170: the new functions take float or double only, like Sqrt (no int version: write 27.0)
+function main() {
+    int n = 27
+    print(math.Cbrt(n))
+}

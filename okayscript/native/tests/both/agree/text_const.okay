@@ -1,0 +1,12 @@
+// Design note 150: text constants, the same on both sides.
+const string_view TITLE = "Okay Quest"
+const GREETING = "hello"
+const string_view ALSO = TITLE
+function Rank() -> string_view {
+    const string_view R = "Captain"
+    return R
+}
+print(TITLE)
+print(GREETING)
+print(ALSO)
+print(Rank())

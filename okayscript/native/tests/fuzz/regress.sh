@@ -17,21 +17,22 @@ trap 'rm -rf "$T"' EXIT
 python3 - "$T" <<'PY'
 import sys
 d = sys.argv[1]
-def w(name, body): open(f"{d}/{name}.okay", "w").write("module deep\n\nvoid main() {\n" + body + "\n}\n")
+# `function main()`: the old `void main()` form is refused (OS2101) before the body is read, which hid every shape.
+def w(name, body): open(f"{d}/{name}.okay", "w").write("module deep\n\nfunction main() {\n" + body + "\n}\n")
 n = 100000
-w("parens", "    int x = " + "(" * n + "1" + ")" * n)
-w("parens_unclosed", "    int x = " + "(" * n + "1")
-w("chain", "    i32 x = 1" + " + 1 * 2 - x" * 50000)
-w("unary", "    i32 x = " + "- " * n + "1")
+w("parens", "    long x = " + "(" * n + "1" + ")" * n)
+w("parens_unclosed", "    long x = " + "(" * n + "1")
+w("chain", "    long x = 1" + " + 1 * 2 - x" * 50000)
+w("unary", "    long x = " + "- " * n + "1")
 w("not", "    bool b = " + "!" * n + "true")
 w("blocks", "{" * 30000 + "print(1)" + "}" * 30000)
 w("ifs", "if (true) {" * 20000 + "print(1)" + "}" * 20000)
 w("calls", "    f" + "()" * 50000)
-w("index", "    i32 x = a" + "[0]" * 50000)
-w("fields", "    i32 x = a" + ".b" * 50000)
-w("casts", "    i32 x = 1" + " as i32" * 50000)
-w("types", "    " + "ptr<" * 50000 + "i32" + ">" * 50000 + " p")
-w("calls_nested", "    i32 x = " + "f(" * 50000 + "1" + ")" * 50000)
+w("index", "    long x = a" + "[0]" * 50000)
+w("fields", "    long x = a" + ".b" * 50000)
+w("casts", "    long x = 1" + " as long" * 50000)
+w("types", "    " + "ptr<" * 50000 + "long" + ">" * 50000 + " p")
+w("calls_nested", "    long x = " + "f(" * 50000 + "1" + ")" * 50000)
 PY
 pass=0; fail=0
 for f in "$T"/*.okay; do

@@ -1,0 +1,155 @@
+module okay.web.websocket
+import okay.http.websocket as websocket
+import okay.mem as mem
+import okay.web as web
+
+// okay.web.websocket: okay.http.websocket.client in the browser (docs/design/okayscript_web.md, stage W10: "WebSocket
+// client"). A program built for wasm32 opens a WebSocket with the browser's own WebSocket object and sends and gets
+// the same websocket.Message values a native client reads, with the same calls where a page can make them:
+//
+//   websocket.Client s = try socket.Dial("/chat")        // or "ws://host/chat", "wss://..."; a relative address is
+//   s.OnOpen(own () => { s.SendText("hello") catch {} })  // read against the page's (http -> ws, https -> wss)
+//   s.OnMessage(own (websocket.Message m) => { ... })     // Text, Binary, and last a Close with its code and reason
+//
+// The page cannot wait, so Read is not here: each message comes to the OnMessage handlers as it arrives, as an event
+// does (okay.web's On), and the last one is a Close message: the server's code and reason, 1005 when it gave none, or
+// 1006 when the connection failed or ended without a Close (RFC 6455 7.1.5, 7.4.1). Ping is not here either (a
+// browser answers pings itself and sends none), nor timeouts. The browser does the handshake, the masking and the
+// UTF-8 checks; wss:// is the browser's TLS.
+//
+// Errors are okay.http.websocket's WsError: Dial gives BadHandshake for an address the browser refuses (not ws, wss,
+// http or https, or with a fragment); SendText, SendBinary and Close give Closed when the socket is not open (still
+// connecting, or closing); Close gives Protocol for a code a program may not send (IsSendableCloseCode) or a reason over
+// 123 bytes.
+//
+// For wasm32 only (it imports okay.web). Our own code, written from the WHATWG WebSockets Living Standard (the
+// WebSocket interface: its constructor, readyState, send, close, binaryType, the open, message and close events), RFC
+// 6455 (close codes) and the WHATWG URL standard (a relative address read against the page's).
+
+when os == web {
+    extern "C" {
+        function okay_web_socket_open(ptr<unsigned char> url, unsigned long urlLength, ptr<unsigned char> protocol,
+                                      unsigned long protocolLength) -> unsigned int
+        function okay_web_socket_on(unsigned int socket, int kind, unsigned long code, unsigned long env)
+        function okay_web_socket_send(unsigned int socket, int kind, ptr<unsigned char> data, unsigned long length) -> int
+        function okay_web_socket_close(unsigned int socket, int code, ptr<unsigned char> reason, unsigned long length) -> int
+        function okay_web_socket_state(unsigned int socket) -> int
+        function okay_web_socket_buffered(unsigned int socket) -> double
+        function okay_web_socket_protocol(unsigned int socket) -> long
+        function okay_web_socket_message() -> int
+        function okay_web_socket_message_code() -> int
+        function okay_web_socket_message_data() -> long
+    }
+}
+
+// A WebSocket of the page (Dial makes one). A small number the loader gives: copies are the same socket.
+public struct Client {
+    internal unsigned int id
+
+    // Whether it is open: the handshake is done and no Close was sent or read (readyState OPEN).
+    public function IsOpen(this) -> bool {
+        unsafe {
+            return okay_web_socket_state(id) == 1
+        }
+    }
+    // Whether it is still connecting (readyState CONNECTING): sends are refused until the OnOpen handlers run.
+    public function IsConnecting(this) -> bool {
+        unsafe {
+            return okay_web_socket_state(id) == 0
+        }
+    }
+    // The subprotocol the server chose ("" for none, and before the socket is open).
+    public function Protocol(this) -> string {
+        string out = string("")
+        unsafe {
+            web.Take(okay_web_socket_protocol(id), ref out)
+        }
+        return out
+    }
+    // Bytes given to SendText and SendBinary that the browser has not sent yet (bufferedAmount).
+    public function Buffered(this) -> unsigned long {
+        unsafe {
+            return okay_web_socket_buffered(id) as unsigned long
+        }
+    }
+    // `handler` runs once the handshake is done.
+    public function OnOpen(this, own () => void handler) {
+        unsafe {
+            ptr<unsigned long> h = mem.Alloc(16) as ptr<unsigned long>   // kept for as long as the page, as okay.web's
+            *(h as ptr<() => void>) = handler
+            okay_web_socket_on(id, 0, h[0], h[1])
+        }
+    }
+    // `handler` runs with each message as it comes, and last with the Close (see above).
+    public function OnMessage(this, own (websocket.Message) => void handler) {
+        () => void each = own () => {
+            websocket.Message m = Current()
+            handler(m)
+        }
+        unsafe {
+            ptr<unsigned long> h = mem.Alloc(16) as ptr<unsigned long>
+            *(h as ptr<() => void>) = each
+            okay_web_socket_on(id, 1, h[0], h[1])
+        }
+    }
+    // A Text message (UTF-8).
+    public function SendText(this, string_view s) throws websocket.WsError {
+        try Send(websocket.kText as int, s)
+    }
+    // A Binary message.
+    public function SendBinary(this, string_view bytes) throws websocket.WsError {
+        try Send(websocket.kBinary as int, bytes)
+    }
+    // A Close with `code` and `reason`; the OnMessage handlers get the server's Close when it answers. Closing a socket
+    // that is closing or closed already does nothing.
+    public function Close(this, int code = 1000, string_view reason = "") throws websocket.WsError {
+        if (code != 1000 && (code < 3000 || code > 4999)) {
+            throw websocket.WsError.Protocol("a close code a page may not send (1000, or 3000 to 4999)")
+        }
+        if (reason.length > 123) {
+            throw websocket.WsError.Protocol("a close reason over 123 bytes")
+        }
+        unsafe {
+            if (okay_web_socket_close(id, code, reason.Data(), reason.Length()) != 0) {
+                throw websocket.WsError.Protocol("the browser refused the close code or reason")
+            }
+        }
+    }
+    internal function Send(this, int kind, string_view data) throws websocket.WsError {
+        unsafe {
+            if (okay_web_socket_send(id, kind, data.Data(), data.Length()) == 0) {
+                throw websocket.WsError.Closed
+            }
+        }
+    }
+}
+
+// A WebSocket to `url` ("ws://host[:port]/path", "wss://...", an http(s) address, or one relative to the page's, such
+// as "/chat"), asking for `protocol` when it is not "". It starts connecting at once: OnOpen's handlers run when the
+// handshake is done, OnMessage's with a Close (1006) when it failed. BadHandshake when the browser refuses the address.
+public function Dial(string_view url, string_view protocol = "") -> Client throws websocket.WsError {
+    unsafe {
+        unsigned int id = okay_web_socket_open(url.Data(), url.Length(), protocol.Data(), protocol.Length())
+        if (id == 0) {
+            throw websocket.WsError.BadHandshake("an address the browser refuses for a WebSocket")
+        }
+        return Client { id = id }
+    }
+}
+
+// The message the handler is running for.
+function Current() -> websocket.Message {
+    websocket.Message m = websocket.Message()
+    int kind = 0
+    unsafe {
+        kind = okay_web_socket_message()
+        m.code = okay_web_socket_message_code()
+        web.Take(okay_web_socket_message_data(), ref m.data)
+    }
+    if (kind == websocket.kBinary as int) {
+        m.kind = websocket.Kind.Binary
+    } else if (kind == websocket.kClose as int) {
+        m.kind = websocket.Kind.Close
+    }
+    return m
+}

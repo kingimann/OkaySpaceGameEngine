@@ -1,0 +1,11 @@
+bad/meant_keyword_alone.okay:9:9: error OS2013: this statement does nothing
+            brek
+            ^
+    did you mean `break`?
+bad/meant_keyword_alone.okay:11:5: error OS2013: this statement does nothing
+        a
+        ^
+bad/meant_keyword_alone.okay:12:5: error OS2013: this statement does nothing
+        retun
+        ^
+    did you mean `return`?

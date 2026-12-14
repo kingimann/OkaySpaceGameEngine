@@ -1,5 +1,6 @@
 #pragma once
-// Helpers shared by the batch-B reader tests (3MF / AMF / X3D / DXF / LWO): a model sanity check, small zip and
+// Helpers shared by the batch-B reader tests (3MF / AMF / X3D / DXF / LWO) and the modeling tests: a mesh's volume and
+// closedness, a model sanity check, small zip and
 // deflate writers for synthetic packages, a deterministic random source. Synthetic fixtures are built in memory
 // so nothing binary is committed.
 #include "okay/Render/ModelData.hpp"
@@ -8,10 +9,38 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <tuple>
+#include <utility>
 #include <string>
 #include <vector>
 
 namespace fx {
+
+// The signed volume a mesh encloses, in doubles (positive when its faces point out).
+inline double MeshVolume(const okay::Mesh& m) {
+    double v = 0;
+    for (std::size_t i = 0; i + 2 < m.triangles.size(); i += 3) {
+        const okay::Vec3 a = m.vertices[(std::size_t)m.triangles[i]], b = m.vertices[(std::size_t)m.triangles[i + 1]], c = m.vertices[(std::size_t)m.triangles[i + 2]];
+        v += ((double)a.x * ((double)b.y * c.z - (double)b.z * c.y) - (double)a.y * ((double)b.x * c.z - (double)b.z * c.x) + (double)a.z * ((double)b.x * c.y - (double)b.y * c.x)) / 6.0;
+    }
+    return v;
+}
+// Closed and two-manifold with corners joined only at exactly the same place: every edge used once each way.
+inline bool ClosedByPlace(const okay::Mesh& m) {
+    if (m.triangles.empty()) return false;
+    std::map<std::tuple<float, float, float>, int> id;
+    std::vector<int> w(m.vertices.size());
+    for (std::size_t i = 0; i < m.vertices.size(); ++i) w[i] = id.emplace(std::make_tuple(m.vertices[i].x, m.vertices[i].y, m.vertices[i].z), (int)id.size()).first->second;
+    std::map<std::pair<int, int>, int> dir;
+    for (std::size_t i = 0; i + 2 < m.triangles.size(); i += 3)
+        for (int k = 0; k < 3; ++k) dir[{w[(std::size_t)m.triangles[i + (std::size_t)k]], w[(std::size_t)m.triangles[i + (std::size_t)((k + 1) % 3)]]}] += 1;
+    for (const auto& kv : dir) {
+        auto r = dir.find({kv.first.second, kv.first.first});
+        if (kv.second != 1 || r == dir.end() || r->second != 1) return false;
+    }
+    return true;
+}
 
 inline bool Fin(const okay::Vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 inline bool Bad(int line) { std::fprintf(stderr, "  Sane failed at condition %d\n", line); return false; }

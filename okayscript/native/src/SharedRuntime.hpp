@@ -16,12 +16,14 @@
 // strings and check records, and the kernel32 adapters of windows-x64 objects.
 // Our own code, from the ELF gABI's symbol binding and visibility rules and our own object writers.
 #include "Check.hpp"
+#include "Diag.hpp"
 #include "Target.hpp"
 
 #include "ir/ir.hpp"
 
 #include <set>
 #include <string>
+#include <vector>
 
 namespace okayscript {
 namespace native {
@@ -40,6 +42,19 @@ void PartitionSystemObject(const Program& p, okaycodegen::Module& m, const std::
 // files named, each built to its own object): keep only the functions the systems reach (so the runtime is not every
 // function of every module they import).
 void PruneRuntime(const Program& p, okaycodegen::Module& m, const std::set<std::string>& systems);
+
+// An executable, before optimizing: drop the functions main cannot reach (most of the standard library in a small
+// program), so they are not optimized and written for nothing (design note 115).
+// `roots`: more functions to keep with what they reach (a wasm32 module's exports for JavaScript).
+void PruneExecutable(okaycodegen::Module& m, const std::set<std::string>& roots = {});
+
+// --freestanding (design note 123), before optimizing: keep only what `entry` (none for an object), the global
+// initializers and finalizers and the `export "C"` functions reach, and the data they name.
+void PruneFreestanding(okaycodegen::Module& m, const std::string& entry);
+// Then each place in the program's own code (not the standard library's) whose call reaches the operating system:
+// a system call, a thread started, or a C function the standard library expects from a C library. Empty when none.
+// Each place once, in file order, OS2241, saying what the call reaches and which system call that makes.
+std::vector<Diagnostic> FreestandingOsUses(const Program& p, const okaycodegen::Module& m, Target target);
 
 // --emit runtime, after optimizing: take out the systems' own code and data (each is in its own object), make the rest
 // global and hidden (the standard library, and an engine module a system imports that is not one of the systems named,

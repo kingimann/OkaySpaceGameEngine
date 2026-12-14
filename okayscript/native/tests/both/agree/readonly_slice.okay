@@ -1,0 +1,20 @@
+// `const T[]` (design note 210): a read-only slice parameter. A constant array, an array and a plain slice may be
+// given to it; it is given on to another read-only one.
+const double[4] kTable = [1.0, 2.0, 4.0, 8.0]
+
+function Sum(const double[] c) -> double {
+    double s = 0.0
+    foreach (x in c) {
+        s += x
+    }
+    return s
+}
+
+function Total(const double[] c) -> double {
+    return Sum(c) + c[0]
+}
+
+double[3] mine = [0.5, 0.25, 0.125]
+print(Sum(kTable))
+print(Total(kTable))
+print(Sum(mine))

@@ -10,6 +10,7 @@
 #include "obj/image.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -32,5 +33,24 @@ void dwarfOpReg(std::vector<unsigned char>& e, int dwarfReg);
 void dwarfOpBreg(std::vector<unsigned char>& e, int dwarfReg, std::int64_t offset);
 void dwarfOpFbreg(std::vector<unsigned char>& e, std::int64_t offset);
 void dwarfOpDeref(std::vector<unsigned char>& e);
+
+// Where a target's selector keeps a function's values, in DWARF register numbers (the target's psABI mapping), for
+// recordDebugFunction. Every value has a stack slot `slot(v)` bytes from the frame base register; intReg and fpReg give
+// the DWARF number of v's integer or float home register, or -1 when it has none.
+struct DebugFrameMap {
+    int frameReg = -1;
+    std::function<int(int)> intReg;
+    std::function<int(int)> fpReg;
+    std::function<int(int)> slot;
+};
+
+// The debugger's view of function f just selected into im (Image::debugFuncs), shared by the x86-64 and AArch64
+// selectors: its range [start, the end of im.bytes), the frame base (the frame register), and where each named variable
+// (Function::debugVars) lives: its value's home register over that value's live interval (a location list), else its
+// stack slot; a variable held by address is the memory at that address (a Local's own place in the frame, at localOff
+// in the order of the Local instructions, when the address is one). A variable whose value no instruction mentions any
+// more (the optimizer folded it away) or that is a vector gets no location.
+void recordDebugFunction(Image& im, const Function& f, std::size_t start, const std::vector<int>& localOff,
+                         const RegHomes& homes, const DebugFrameMap& map);
 
 }  // namespace okaycodegen

@@ -7,8 +7,10 @@
 
 namespace okay {
 
-void LODGroup::Generate(const Mesh& src) {
-    optimize::LodChain chain = optimize::GenerateLodChain(src, {1.0f, 0.5f, 0.25f, 0.1f});
+void LODGroup::Generate(const Mesh& src, const std::vector<float>& ratios) {
+    std::vector<float> use(ratios.begin(), ratios.begin() + (std::ptrdiff_t)std::min<std::size_t>(ratios.size(), (std::size_t)kMaxLevels));
+    if (use.empty()) use = {1.0f};
+    optimize::LodChain chain = optimize::GenerateLodChain(src, use);
     levels.clear();
     lodMeshes.clear();
     const int n = std::max(1, (int)chain.levels.size());
@@ -25,6 +27,7 @@ void LODGroup::Generate(const Mesh& src) {
         levels[(std::size_t)i].ratio = have ? chain.levels[(std::size_t)i].ratio : 1.0f;
         if (i > 0 && have) lodMeshes.push_back(chain.levels[(std::size_t)i].mesh);
     }
+    for (Mesh& m : lodMeshes) m.InheritParts(src);   // each level keeps the model's parts (Mesh::triPart)
     // Distances must grow, or SelectLod never walks down the chain.
     for (int i = 1; i < (int)levels.size(); ++i)
         if (!(levels[(std::size_t)i].distance > levels[(std::size_t)i - 1].distance + 0.05f))
@@ -36,7 +39,28 @@ void LODGroup::Generate(const Mesh& src) {
     cullScreen = std::max(0.0f, levels.back().screenSize * 0.45f);
     useScreenSize = false;
     forceLevel = -1;
-    lodState = -1;
+    ForgetLevels();
+}
+
+LODGroup::ViewLevel& LODGroup::LevelFor(int view) {
+    static unsigned uses = 0;   // only orders the entries by age: a race between threads costs at most one memory
+    ++uses;
+    std::size_t oldest = 0;
+    for (std::size_t i = 0; i < viewLevels.size(); ++i) {
+        if (viewLevels[i].view == view) { viewLevels[i].used = uses; return viewLevels[i]; }
+        if (viewLevels[i].used < viewLevels[oldest].used) oldest = i;
+    }
+    if ((int)viewLevels.size() >= kMaxViews) viewLevels.erase(viewLevels.begin() + (std::ptrdiff_t)oldest);
+    ViewLevel v;
+    v.view = view;
+    v.used = uses;
+    viewLevels.push_back(v);
+    return viewLevels.back();
+}
+
+int LODGroup::ActiveLevelFor(int view) const {
+    for (const ViewLevel& v : viewLevels) if (v.view == view) return v.level;
+    return -1;
 }
 
 void LODGroup::RebuildFromRatios(const Mesh& src) {

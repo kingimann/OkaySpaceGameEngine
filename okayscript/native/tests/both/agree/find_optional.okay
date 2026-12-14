@@ -1,0 +1,30 @@
+// `xs.Find(f)` gives a `T?` on both sides (design note 135): it prints `Has(item)` or `None`, `is None` and `is Has`
+// test it, and `??` takes the item out (a found 0 or false is kept).
+List<long> xs = [0, 3, 7]
+print(xs.Find((x) => x == 3))
+print(xs.Find((x) => x > 50))
+print(xs.Find((x) => x == 0))
+var none = xs.Find((x) => x > 50)
+var zero = xs.Find((x) => x == 0)
+print(none is None)
+print(zero is None)
+print(zero is Has)
+print(none is Has)
+print(zero ?? 9)
+print(none ?? 9)
+List<bool> bs = [true, false]
+print(bs.Find((b) => !b))
+print(bs.Find((b) => !b) ?? true)
+List<string_view> names = ["ann", "bo"]
+print(names.Find((n) => n == "bo"))
+print(names.Find((n) => n == "cy") ?? "nobody")
+struct P {
+    public long x
+}
+List<P> ps = [P { x = 1 }, P { x = 2 }]
+var found = ps.Find((p) => p.x == 2)
+print(found is Has)
+var p = found ?? P { x = 0 }
+p.x = 20
+print(ps[1].x)
+print((ps.Find((q) => q.x == 9) ?? P { x = -1 }).x)

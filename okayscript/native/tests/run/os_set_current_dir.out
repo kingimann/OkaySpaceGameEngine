@@ -1,0 +1,6 @@
+inside: inner
+found by the full path: true
+back up: true
+missing folder: no such file or folder
+a file: not a folder
+unchanged after the failures: true

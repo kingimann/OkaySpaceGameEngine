@@ -1,0 +1,1 @@
+bad/freestanding_top_level.okay:1:1: error OS2113: a --freestanding program starts at the function `--entry` names, so top-level statements would never run: write a module file and put them in that function

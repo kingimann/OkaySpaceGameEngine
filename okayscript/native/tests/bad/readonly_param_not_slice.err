@@ -1,0 +1,1 @@
+bad/readonly_param_not_slice.okay:4:16: error OS2002: `const` before a parameter's type is for a slice (`const T[] xs`, a read-only view of items); a parameter of any other type is already read-only

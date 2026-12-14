@@ -1,0 +1,4 @@
+// Cases of two enums compared (design note 193): natively "`==` compares Color and Size".
+enum Color { Red, Green }
+enum Size { Small, Big }
+print(Color.Red == Size.Small)

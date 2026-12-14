@@ -5,6 +5,8 @@
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Modules/ModuleRegistry.hpp"
 #include "okay/VisualScript/VsCustomNodes.hpp"   // the custom-node scripts a graph names (nodelib lines)
+#include "okay/VisualScript/VsTypes.hpp"         // StripEditorRecords: a shipped graph has no editor records
+#include "okay/Core/FileCopy.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -14,6 +16,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <sstream>
@@ -362,6 +365,31 @@ WalkResult WalkAssets(const std::vector<AssetRef>& roots, const WalkSettings& s)
             if (!f.path.empty() && f.path != "-") queue.push_back({f.path, src});
     }
     return res;
+}
+
+bool ShipFile(const std::filesystem::path& src, const std::filesystem::path& dst, std::error_code& ec) {
+    namespace fs = std::filesystem;
+    ec.clear();
+    std::string ext = src.extension().string();
+    for (char& c : ext) c = (char)std::tolower((unsigned char)c);
+    if (ext == ".okayvs") {
+        std::ifstream in(src, std::ios::binary);
+        if (!in) { ec = std::make_error_code(std::errc::no_such_file_or_directory); return false; }
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const std::string shipped = vs::StripEditorRecords(text);
+        if (shipped.size() != text.size()) {
+            // Written beside the target, then renamed over it, so a failed write never leaves half a file (as CopyFileOver).
+            fs::path tmp = dst; tmp += ".okayship";
+            {
+                std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+                if (!(out << shipped) || !out.flush()) { std::error_code e; fs::remove(tmp, e); ec = std::make_error_code(std::errc::io_error); return false; }
+            }
+            fs::rename(tmp, dst, ec);
+            if (ec) { std::error_code e; fs::remove(tmp, e); return false; }
+            return true;
+        }
+    }
+    return CopyFileOver(src, dst, ec);
 }
 
 std::vector<std::string> ScriptRefsInSceneText(const std::string& sceneText) {

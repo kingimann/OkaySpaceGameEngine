@@ -1,0 +1,1 @@
+built with clang, the C++ one-pole filter ends some NaN results with 7fc00000 where OkayScript (and g++) give ffc00000: which NaN sign comes out is the compiler's choice of operand order in the float maths (IEEE 754 does not fix it), not a random-draw order problem (every other line of its output matches mixer_math_compare.out under clang).

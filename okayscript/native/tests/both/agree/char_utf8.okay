@@ -1,0 +1,1 @@
+print('é'); print('\u{1F600}'); print('\u{48}')

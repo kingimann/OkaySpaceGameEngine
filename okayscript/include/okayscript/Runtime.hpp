@@ -11,6 +11,7 @@
 #include "okayscript/Environment.hpp"
 #include "okayscript/Error.hpp"
 #include "okayscript/Native.hpp"
+#include "okayscript/detail/TypedNumbers.hpp"   // TypedNumbersOn (Limits::nativeNumbers)
 #include <atomic>
 #include <deque>
 #include <exception>
@@ -39,6 +40,12 @@ constexpr unsigned char kDeclared = 0x80;
 
 /// One scope. A function's or lambda's locals are slots in its frame (`slots`, named by `chunk`->slotNames); names
 /// declared any other way (top-level code, a host) are in `vars`.
+namespace detail {
+/// The names a lambda's and a generator's call scopes carry (Env::fnName); a named function's is its own name. Only a
+/// named function's call is a boundary of the name lookup under the typed number model (design note 194).
+inline const std::string& LambdaScopeName() { static const std::string k("lambda"); return k; }
+inline const std::string& GeneratorScopeName() { static const std::string k("generator"); return k; }
+} // namespace detail
 template <class V> struct BasicEnvironment {
     std::unordered_map<std::string, V> vars;
     std::unordered_map<std::string, unsigned char> kinds;   ///< typed / const variables only
@@ -112,6 +119,16 @@ struct Limits {
     int maxCallDepth = 200;                    ///< deeper script recursion is a runtime error, not a crash
     long long maxLoopIterations = 1000000;     ///< per loop run; 0 = no limit
     bool runtimeErrorLines = true;             ///< give runtime errors the line they happened on (the engine: off)
+    /// Reading a plain name that nothing declared is a runtime error with its line and column, as the native compiler
+    /// refuses it (OS2001), instead of reading as 0. The okayscript command line: on. The engine (whose scripts treat
+    /// an unset name as null) and the library's default: off.
+    bool unknownNamesAreErrors = false;
+    /// The typed number model (detail/TypedNumbers.hpp; LANGUAGE_COMPLETENESS U-1): whole numbers with the native
+    /// compiler's types and IEEE doubles and floats instead of 32-bit floats, declared types kept exactly, and the
+    /// native division, overflow and divide-by-zero rules (a panic). The okayscript command line: on. The engine (whose
+    /// scenes keep their numbers as 32-bit floats: changing that is the owner's decision) and the library's default:
+    /// off. It decides how code is compiled, so set it before Run. Only the standalone value has these numbers.
+    bool nativeNumbers = false;
     /// Per Interpreter::Run or Call (LimitScope): how many bytecode instructions it may run, counting every function
     /// it calls; 0 = no limit. While a budget is set, the machine counts each instruction (a little slower).
     long long maxInstructions = 0;
@@ -144,6 +161,7 @@ inline long long& StepBudget() { return Budgets().steps; }
 class LimitScope {
 public:
     explicit LimitScope(const Limits& l) {
+        if (l.nativeNumbers) { m_typedSaved = detail::TypedNumbersOn(); detail::TypedNumbersOn() = true; m_typed = true; }
         RunBudgets& b = Budgets();
         if (l.maxInstructions > 0 && b.instructions < 0) { b.instructions = l.maxInstructions; m_instructions = true; }
         if (l.maxMemoryBytes > 0 && l.memoryMeter && !b.meter) {
@@ -155,6 +173,7 @@ public:
         }
     }
     ~LimitScope() {
+        if (m_typed) detail::TypedNumbersOn() = m_typedSaved;
         RunBudgets& b = Budgets();
         if (m_instructions) b.instructions = -1;
         if (m_memory) { b.meter = nullptr; b.memoryLimit = 0; b.memoryGiven = 0; }
@@ -164,6 +183,7 @@ public:
 
 private:
     bool m_instructions = false, m_memory = false;
+    bool m_typed = false, m_typedSaved = false;
 };
 
 /// `exit(code)` from a script: stops the program; Run lets it through so the host can end with that code.
@@ -180,11 +200,15 @@ struct TryHandler { int pc, sp, mode; };
 
 /// One running foreach: the collection, where it is, and a map's keys. kind 1: a generator; 2: an iterator object
 /// (MoveNext / Current).
+/// A running query (detail/Query.ipp, design note 231): its source, where it is, and its steps.
+template <class V> struct QueryCursor;
+/// kind 3: a query view, walked by `query`.
 template <class V> struct ForEachState {
     V coll;
     std::size_t i = 0, n = 0;
     std::vector<std::string> keys;
     int kind = 0;
+    std::shared_ptr<QueryCursor<V>> query;
 };
 
 /// A paused generator body: its frame and everything RunChunk had in flight at the `yield` (detail/Vm.ipp).
@@ -325,25 +349,56 @@ public:
     std::unordered_map<std::string, V> classStatics;
     const UserClass* FindClass(const std::string& name) const;
     const UserClass* BaseOf(const UserClass& c) const;
+    /// For a generic function's constraints (design note 153): class `type` (or a base) has the method `name`; it
+    /// implements the interface `iface` (design note 156).
+    bool ClassHasMethod(const std::string& type, const char* name) const {
+        const UserClass* c = FindClass(type);
+        return c && FindMethod(c, name);
+    }
+    bool ClassImplements(const std::string& type, const std::string& iface) const;
+    V IfaceValue(const V& v, const std::string& iface);
     /// The method `name` of class c or a class it extends; `owner` is the class that has it.
     const MethodDef* FindMethod(const UserClass* c, const std::string& name, const UserClass** owner = nullptr) const;
+    /// OS2065 when the method `method` of c cannot be the operator `op` (design note 197; natively OperatorCall).
+    void OperatorShape(const UserClass* c, const char* method, const char* op);
     const FieldDef* FindField(const UserClass* c, const std::string& name, const UserClass** owner = nullptr) const;
     /// Whether the running code may use a member of class `owner` (design note 75): a public or internal one anywhere
     /// in the script; a private one in the code of `owner` or of a class that extends it, on any object.
     bool MaySee(bool isPublic, bool isInternal, const UserClass* owner) const;
     /// The static field `name` of class c or a base: its value's place (made on first use), or nullptr.
     V* StaticField(const UserClass* c, const std::string& name);
+    /// v as the static field `name` of c (or a base) keeps it: its declared type and item type, typed model only.
+    V StaticValue(const UserClass* c, const std::string& name, const V& v);
     /// ClassName.Method(args): a static method. False when `cls` is no class or has no such static method.
     bool CallStatic(const std::string& cls, const std::string& method, std::vector<V>& args, V& out);
     /// `a op b` with a class object on either side that defines `operator op`: true with out set.
     bool ClassOperator(Tok op, const V& a, const V& b, V& out);
+    /// `-v` for a class object with a `Negate` method (design note 191): true with v replaced by its result.
+    bool NegateObject(V& v);
     /// A binary operator off the number fast path: class operators, then the language's rules (detail::Arith).
     V BinarySlow(Tok op, const V& a, const V& b);
+    /// AppendSlot's long form (design note 241): `cur + add` as LoadSlot and Binary + work it out (`cur` is the slot's
+    /// value when `declared`, else the name `name` is read). Kept out of the machine's loop.
+    V AppendSum(bool declared, const V& cur, const V& add, const std::string& name, NameCache* cache, int column);
     /// `v is type`: a class v's class is or extends, or a kind of value (number, int, string, bool, list, map,
     /// function, event, vector, generator, null, object).
     bool IsType(const V& v, const std::string& type);
     /// v as text: a class object with a ToString() method prints what it returns.
     std::string Text(const V& v);
+    /// A method a struct has from okay.core's interface it lists (T-60, design note 224): Equals (Equality), Compare
+    /// (Ordered), Hash (Hashing), Copy (Copying), made from its fields as natively; false when it has none.
+    bool DerivedMethod(const V& inst, const UserClass* c, const std::string& method, std::vector<V>& args, V& out);
+    static bool ListsInterface(const UserClass* c, const char* iface);
+    /// Queries (L-60, design note 231; detail/Query.ipp): `src.m(args)` when m is a query step on a query source (a
+    /// view, or a result worked out); false when it is not a query.
+    bool QueryMethod(const V& src, const std::string& m, std::vector<V>& args, V& out);
+    std::shared_ptr<QueryCursor<V>> QueryStart(const V& view);
+    std::shared_ptr<QueryCursor<V>> QuerySource(const V& src, bool reversed);
+    bool QuerySourceNext(QueryCursor<V>& q, std::vector<V>& item);
+    bool QueryNext(QueryCursor<V>& q, std::vector<V>& item);
+    V QueryApply(const V& f, const std::vector<V>& item, const std::string& op, const V* acc = nullptr);
+    /// `xs.Sort()` of a List of struct values: by their Compare (their own, or the one Ordered makes), as natively.
+    bool SortObjects(const V& v, const std::string& m, std::vector<V>& a);
     /// super(args) / super.Method(args) inside a method or constructor.
     V CallSuper(const std::string& name, std::vector<V>& args, int line);
     UserClass* ClassOf(const V& inst);
@@ -357,6 +412,23 @@ public:
     void SetMember(const V& inst, const std::string& name, const V& v, bool external);
     V CallMethod(const V& inst, const std::string& method, std::vector<V>& args, bool external);
     V MakeInstance(const std::string& type, std::vector<V>& args, const std::vector<std::string>* names = nullptr);
+    /// `P(1, y: 2)` for a class with no constructor: the values go to its fields (design note 125).
+    void FromFields(const UserClass& c, V& inst, std::vector<V>& args, const std::vector<std::string>* names);
+    /// `v with { y = 0 }`: a copy of the object v with those fields changed (design note 127).
+    V WithFields(const V& v, std::vector<V>& vals);
+    /// v itself, or a copy when it is an object of a `struct` (design note 129): a new object with the same fields,
+    /// those that are struct objects copied too (natively a struct holds its struct fields in place); a field that
+    /// holds a class object or a list still shares it, as natively.
+    V CopyStruct(const V& v);
+    /// A kept value's own copy: a struct (CopyStruct) or a fixed array `T[N]` with its items (design note 212).
+    V CopyKept(const V& v);
+    /// Op::PlaceGuard (design note 134): walk the dotted name `path` from a parameter or `foreach` name (kind 0, 1) or
+    /// from the `this` of a struct method (kind 2); true while every value walked is a struct object. `obj` is the
+    /// last value walked.
+    bool GuardWalk(const std::string& path, int kind, V& obj);
+    /// The end of a PlaceGuard: when `on`, the place written (`obj`; for a method call, the `ref this` method
+    /// `method` of `obj`) belongs to a struct the body can only read: the native error (OS2006).
+    void GuardEnd(bool on, const V& obj, const std::string& root, int kind, const std::string* method, int line);
 
     // ---- Destructors: `destructor() { ... }` in a class (2026-12-05), kept as the method named "~" ----
     /// The objects whose last reference has gone, each waiting for its destructor (its fields, "__class" among them).
@@ -415,6 +487,13 @@ public:
     /// The variable `n` in the scopes or the statics (one search), or nullptr. Not a class field. When it is found in
     /// a scope and `cache` is given, the cache is filled in (bytecode Load and Store).
     const V* Lookup(const std::string& n, NameCache* cache = nullptr) const;
+    /// A named function's or method's call scope under the typed number model (`okayscript script`): a name not found
+    /// in it is looked for in the globals next, not in its callers' scopes (design note 194: a method's field read found
+    /// a caller's local of the same name). Lambdas and generators, and the engine's rules, keep dynamic scoping.
+    bool CallBoundary(const Env& e) const {
+        return limits.nativeNumbers && e.fnName && e.fnName != &detail::LambdaScopeName() &&
+               e.fnName != &detail::GeneratorScopeName();
+    }
     /// Assign, and fill `cache` in when the value landed in a scope with no type or const rule on it.
     void AssignCached(const std::string& n, const V& v, NameCache& cache);
     /// Changes whenever a scope opens or closes or a variable is declared: cached variable places are then stale.
@@ -535,14 +614,23 @@ public:
     /// `emit ev(args)` and `ev(args)`: the handlers in the order they were added. One removed during the emit is not
     /// called if it has not run yet; one added during it is not called by it.
     void EmitEvent(const V& ev, std::vector<V>& args, int line);
+    /// An event's Count(), Clear(), Subscribe(f), Cancel(id), Unsubscribe(f) (design note 232); false for another name.
+    bool EventMethod(const V& ev, const std::string& name, std::vector<V>& args, V& out);
     int fireDepth = 0;   ///< FireSubs runs going on: RemoveSub marks instead of erasing until the outermost ends
 
     // ---- Modules (import "file.okay") ----
     std::shared_ptr<ModuleSystem<V>> modules;
     int moduleId = 0;          ///< 0: the main program; else its index in modules->byId
     std::string currentFile;   ///< the file this runtime's program came from (imports are found from it)
-    /// Load (once) and return the module `path`'s exports: a map of its globals and functions.
-    V Import(const std::string& path, int line);
+    /// Load (once) and return the module `path`'s exports: a map of its globals and functions. `library`: an
+    /// `import okay.<name>` of the standard library, answered from `library` below.
+    V Import(const std::string& path, int line, bool library = false);
+    /// The standard library modules a script may import as `import okay.<name>` (U-16): for each name, its exports (a
+    /// map of constants and function values {"__fn": "okay.<name>.<Function>"}, the functions being natives). The host
+    /// fills it (Stdlib.cpp, InstallLibraryModules); imported modules share it. A value that is a map with "__lib":
+    /// "<type>" is a library object: `x.M(args)` calls the native "<type>.M" with x first (LibraryMethod).
+    std::shared_ptr<std::map<std::string, V>> library;
+    bool LibraryMethod(const V& obj, const std::string& method, std::vector<V>& args, V& out);
     /// Add a parsed program's functions, classes and local names (Interpreter::Run and modules).
     void AddProgram(const Program& prog, const std::string& source);
     /// A function value {"__fn", "__mod"} or lambda of another module: run it in that module's runtime.
@@ -555,12 +643,16 @@ public:
     V CallMethodOn(const V& v, const std::string& name, int line, std::vector<V>& vals);
     // What the nodes do once their operands are worked out (detail/Eval.ipp); the instructions call these.
     void LoadName(const std::string& n, NameCache* cache, V& out);
+    void LoadNameAt(const std::string& n, NameCache* cache, V& out, int col, bool emitTarget);
+    /// The error for reading a name nothing declared (Limits::unknownNamesAreErrors).
+    std::string UnknownNameMessage(const std::string& n) const;
     V ReadQualified(const std::string& n);
     void WriteQualified(const std::string& n, const V& v);
     V ReadMember(const V& v, const std::string& name, int line);
     void WriteMember(const V& target, const std::string& name, int line, const V& v);
     static V CastValue(const std::string& type, const V& v);
-    V MakeLambda(const std::shared_ptr<const LambdaProto>& proto);
+    V MakeLambda(const std::shared_ptr<const LambdaProto>& proto, bool owning = false);
+    V OwnedEnv(const V& env);   ///< `own (..) => ..`: copies of the boxes it sees (design note 232)
     V IndexCompound(const V& a, const V& rhs, const V& index, Tok op);
     V Subscribe(const std::string& event, bool remove, const V& fn);
     bool SubscribeByName(const std::string& event, const std::string& fnName, bool remove, V& out);

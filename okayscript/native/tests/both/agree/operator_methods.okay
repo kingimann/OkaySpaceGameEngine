@@ -1,0 +1,40 @@
+// Operators on structs are methods with fixed names, read the same on both sides (design note 191): Plus, Minus,
+// Times, Divide, Remainder, Negate, Equals (`==` and `!=`) and Compare (`<`, `<=`, `>`, `>=` against 0).
+struct V2 {
+    public double x
+    public double y
+    public function Plus(V2 o) -> V2 { return V2 { x = x + o.x, y = y + o.y } }
+    public function Minus(V2 o) -> V2 { return V2 { x = x - o.x, y = y - o.y } }
+    public function Times(double s) -> V2 { return V2 { x = x * s, y = y * s } }
+    public function Divide(double s) -> V2 { return V2 { x = x / s, y = y / s } }
+    public function Negate() -> V2 { return V2 { x = -x, y = -y } }
+    public function Equals(V2 o) -> bool { return x == o.x && y == o.y }
+}
+struct Money {
+    public long cents
+    public function Compare(Money o) -> int {
+        if (cents < o.cents) return -1
+        if (cents > o.cents) return 1
+        return 0
+    }
+    public function Remainder(long n) -> Money { return Money { cents = cents % n } }
+}
+var a = V2 { x = 1.0, y = 2.0 }
+var b = V2 { x = 0.5, y = 4.0 }
+var c = a + b * 2.0 - -a
+print(c.x)
+print(c.y)
+var d = c / 2.0
+print(d.y)
+print(a == a)
+print(a != b)
+print(a + b == b + a)
+c += a
+print(c.x)
+var m1 = Money { cents = 150 }
+var m2 = Money { cents = 275 }
+print(m1 < m2)
+print(m1 <= m2)
+print(m1 > m2)
+print(m1 >= m1)
+print((m2 % 100).cents)

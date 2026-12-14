@@ -1,0 +1,23 @@
+module err_catch_clause_unused
+
+// Each `catch` clause needs something in the block that can fail with its type (OS2094, at that clause).
+enum E {
+    Fail,
+}
+enum F {
+    Other,
+}
+
+function Get() -> int throws E {
+    throw E.Fail
+}
+
+function main() {
+    try {
+        print(try Get())
+    } catch (E a) {
+        print(1)
+    } catch (F b) {
+        print(2)
+    }
+}

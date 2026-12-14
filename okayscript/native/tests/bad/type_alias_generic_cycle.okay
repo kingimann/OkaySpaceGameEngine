@@ -1,0 +1,7 @@
+module bad
+
+type Wrap<T> = Wrap<ptr<T>>
+
+function main() {
+    Wrap<int> w = 1
+}

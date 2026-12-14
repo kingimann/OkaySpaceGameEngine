@@ -10,6 +10,21 @@ namespace okay::str {
 
 // ASCII-only lowercase: bytes 'A'..'Z' become 'a'..'z', every other byte (UTF-8 included) is left as it is.
 // Locale-independent, unlike std::tolower with a non-"C" locale.
+/// The extension of a file name, the way std::filesystem::path::extension reads a POSIX path: the last part after a '/'
+/// (and after a '\\' too when `backslashSplits`), from its last '.' unless that '.' starts the part; "." and ".." have none.
+/// Plain bytes, so it gives the same answer on every platform and never throws on text that is not UTF-8 (building a
+/// std::filesystem::path from such text throws on Windows).
+inline std::string_view NameExtension(std::string_view name, bool backslashSplits = false) {
+    std::size_t start = 0;
+    for (std::size_t i = name.size(); i > 0; --i)
+        if (name[i - 1] == '/' || (backslashSplits && name[i - 1] == '\\')) { start = i; break; }
+    const std::string_view part = name.substr(start);
+    if (part == "." || part == "..") return {};
+    const std::size_t dot = part.rfind('.');
+    if (dot == std::string_view::npos || dot == 0) return {};
+    return part.substr(dot);
+}
+
 inline std::string LowerAscii(std::string s) {
     for (char& c : s)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');

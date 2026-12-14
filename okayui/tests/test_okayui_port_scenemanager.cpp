@@ -19,6 +19,7 @@ namespace fs = std::filesystem;
 namespace oked {   // what main.cpp provides to the panel
 bool g_showScenes = true;
 bool g_showConsole = true, g_paused = false, g_consoleCollapse = false, g_clearConsoleOnPlay = false;   // (the Console options menu toggles a real bool now)
+float g_uiScaleAll = 1.0f;   // the UI scale (oked::UiPx in editor/EditorWidgets.cpp); 100% here
 void SaveSettings() {}
 void ActivateBoundConsoleSource(const okay::ConsoleSource&) {}
 void OpenScriptFileInEditorAt(const std::string&, int) {}

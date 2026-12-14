@@ -1,0 +1,12 @@
+// A command-line tool: `okayscript run` runs it, `okayscript run Ada` passes "Ada" as its first argument.
+import okay.os
+import greeting
+
+function main() {
+    List<string> args = os.Args()
+    if (args.Length() >= 2) {
+        print(greeting.Hello(args[1].AsStr()))
+    } else {
+        print(greeting.Hello("world"))
+    }
+}

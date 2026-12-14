@@ -1,0 +1,14 @@
+module layout_c
+import engine.ui.layout as lay
+
+// The C interface of layout.okay (an `export "C"` list), as the other ports' `*_c.okay`.
+//   float okay_ui_layout_keyboard_lift(float top, float bottom, float screenH, float keyboardH, float margin)
+// Our own code.
+
+function KeyboardLift(float top, float bottom, float screenH, float keyboardH, float margin) -> float {
+    return lay.KeyboardLift(top, bottom, screenH, keyboardH, margin)
+}
+
+export "C" "okay_ui_layout_" {
+    keyboard_lift = KeyboardLift
+}

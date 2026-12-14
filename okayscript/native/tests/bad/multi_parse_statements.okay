@@ -1,0 +1,21 @@
+// Several syntax mistakes in one function body (step 13, 2026-12-12): the parser goes on at the next statement, so
+// each of the three independent mistakes in Mixed is reported with its own line and column, and the one in Later too.
+module multi_parse_statements
+
+function Mixed(int a) -> int {
+    int b = a * )
+    print(b)
+    if (a > 1 {
+        print("big")
+    }
+    int c = a + 2 3
+    return c
+}
+
+function Later() -> int {
+    return (4 +
+}
+
+function main() {
+    print(Mixed(2))
+}

@@ -1,0 +1,19 @@
+// The mixes the native compiler allows read the same on both sides (design note 147): a whole literal takes the other
+// side's type, signed whole numbers of different widths, float and double, two literals in arithmetic.
+long a = 3
+int i = 2
+double d = 1.5
+float f = 2
+unsigned int u = 4
+unsigned long w = 5
+print(a + i)
+print(d + 1)
+print(f + 1.5)
+print(d * f)
+print(u + w)
+print(1 + 1.5)
+print(i < a)
+print(d == 1.5)
+print(a + 1 > 3)
+bool b = a > 2 && i < 3
+print(b)

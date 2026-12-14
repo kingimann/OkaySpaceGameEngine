@@ -1,4 +1,5 @@
 #include "okay/Scene/GameObject.hpp"
+#include "okay/Scene/ComponentListLogic.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/Transform.hpp"
 #include "okay/Components/SpriteAnimator.hpp"
@@ -17,8 +18,7 @@ namespace {
 // Scenes can be built on loader threads (scene thumbnails, async loads), so the
 // id registry is guarded.
 std::mutex g_registryMutex;
-std::unordered_map<std::uint64_t, GameObject*> g_registry;
-std::uint64_t g_nextInstanceId = 1;
+component_list::InstanceTable<GameObject> g_registry;   // ids from 1, never reused (ComponentListLogic.hpp)
 
 std::mutex g_rulesMutex;
 std::atomic<bool> g_anyRules{false};
@@ -40,9 +40,7 @@ std::string NewGuid() {   // caller holds g_registryMutex
 
 void ComponentRules::AddRequirement(std::type_index owner, Requirement req) {
     std::lock_guard<std::mutex> lock(g_rulesMutex);
-    auto& v = g_requirements[owner];
-    for (const auto& r : v) if (r.type == req.type) return;   // already declared
-    v.push_back(req);
+    if (!component_list::AddRequirementTo(g_requirements[owner], req)) return;   // already declared
     g_anyRules = true;
     g_rulesGeneration.fetch_add(1, std::memory_order_relaxed);
 }
@@ -82,32 +80,18 @@ SceneFileLoadScope::~SceneFileLoadScope() { --g_sceneFileLoad; }
 
 void GameObject::ApplyRequirements(std::type_index owner) {
     if (g_sceneFileLoad > 0) return;   // the file already lists what the object has
-    for (const auto& t : t_applying) if (t == owner) return;   // A needs B needs A: stop the loop
-    const auto reqs = ComponentRules::RequirementsOf(owner);
-    if (reqs.empty()) return;
-    t_applying.push_back(owner);
-    for (const auto& r : reqs) {
-        bool inProgress = false;   // that type is itself being added further up: it is coming
-        for (const auto& t : t_applying) if (t == r.type) inProgress = true;
-        if (!inProgress && !r.has(*this)) r.add(*this);
-    }
-    t_applying.pop_back();
+    component_list::ApplyRequirements(
+        t_applying, owner, [](std::type_index o) { return ComponentRules::RequirementsOf(o); },
+        [this](const ComponentRules::Requirement& r) { return r.has(*this); },
+        [this](const ComponentRules::Requirement& r) { r.add(*this); });
 }
 
 Component* GameObject::RequiredBy(const Component* component) const {
     if (!component || !ComponentRules::Any()) return nullptr;
-    for (const auto& c : m_components) {
-        if (c.get() == component) continue;
-        for (const auto& r : ComponentRules::RequirementsOf(typeid(*c)))
-            if (r.type == std::type_index(typeid(*component))) {
-                // Only blocks if no other component could still satisfy it.
-                int providers = 0;
-                for (const auto& o : m_components)
-                    if (o.get() != component && std::type_index(typeid(*o)) == r.type) ++providers;
-                if (providers == 0) return c.get();
-            }
-    }
-    return nullptr;
+    return component_list::RequiredBy<Component*>(
+        m_components, const_cast<Component*>(component), [](const std::unique_ptr<Component>& c) { return c.get(); },
+        [](const Component* c) { return std::type_index(typeid(*c)); },
+        [](std::type_index t) { return ComponentRules::RequirementsOf(t); });
 }
 
 bool GameObject::SetGuid(const std::string& guid) {
@@ -121,20 +105,19 @@ bool GameObject::SetGuid(const std::string& guid) {
 GameObject::GameObject(Scene* scene, std::string name)
     : name(std::move(name)), m_scene(scene) {
     std::lock_guard<std::mutex> lock(g_registryMutex);
-    m_instanceId = g_nextInstanceId++;
+    m_instanceId = g_registry.Add(this);
     m_guid = NewGuid();
-    g_registry[m_instanceId] = this;
 }
 
 GameObject::~GameObject() {
     std::lock_guard<std::mutex> lock(g_registryMutex);
-    g_registry.erase(m_instanceId);
+    g_registry.Remove(m_instanceId);
 }
 
 GameObject* GameObject::FromInstanceId(std::uint64_t id) {
     std::lock_guard<std::mutex> lock(g_registryMutex);
-    auto it = g_registry.find(id);
-    return (it == g_registry.end() || it->second->m_destroyed) ? nullptr : it->second;
+    GameObject* g = g_registry.Find(id);
+    return (!g || g->m_destroyed) ? nullptr : g;
 }
 
 bool GameObject::HasLiveComponentInHierarchy() const {
@@ -199,48 +182,23 @@ void GameObject::NotifyComponentAdded(Component* component) {
 
 void GameObject::MoveComponent(Component* component, int delta) {
     if (!component || component == transform || delta == 0) return;
-    int index = -1;
-    for (int i = 0; i < static_cast<int>(m_components.size()); ++i) {
-        if (m_components[i].get() == component) { index = i; break; }
-    }
-    if (index < 0) return;
-    int target = index + delta;
+    auto get = [](const std::unique_ptr<Component>& c) { return c.get(); };
+    const int index = component_list::IndexOf(m_components, component, get);
     // Transform stays pinned at index 0; nothing else may occupy it.
-    if (target < 1 || target >= static_cast<int>(m_components.size())) return;
-    auto owned = std::move(m_components[index]);
-    m_components.erase(m_components.begin() + index);
-    m_components.insert(m_components.begin() + target, std::move(owned));
+    const int target = component_list::MoveTarget(index, delta, static_cast<int>(m_components.size()));
+    if (target < 0) return;
+    component_list::MoveItem(m_components, index, target);
     m_customOrder = true;   // arranged on purpose: the scene file keeps it
     if (m_scene) m_scene->MarkStructureChanged();   // lists of components kept by order (CachedComponents) are rebuilt
 }
 
 bool GameObject::ReorderComponents(const std::vector<Component*>& first) {
-    std::vector<Component*> want;   // this object's own components named in `first`, once each, never the Transform
-    for (Component* c : first) {
-        if (!c || c == static_cast<Component*>(transform)) continue;
-        if (std::find(want.begin(), want.end(), c) != want.end()) continue;
-        bool mine = false;
-        for (const auto& own : m_components) if (own.get() == c) { mine = true; break; }
-        if (mine) want.push_back(c);
-    }
-    if (want.empty()) return false;
+    // This object's own components named in `first` come right after the Transform, once each (ComponentListLogic.hpp).
+    const int r = component_list::Reorder<Component*>(m_components, static_cast<Component*>(transform), first,
+                                                      [](const std::unique_ptr<Component>& c) { return c.get(); });
+    if (r < 0) return false;
     m_customOrder = true;
-    Component* const pinned = transform;   // stays first
-    std::vector<Component*> order;
-    order.reserve(m_components.size());
-    if (pinned) order.push_back(pinned);
-    for (Component* w : want) order.push_back(w);
-    for (const auto& c : m_components)
-        if (c.get() != pinned && std::find(want.begin(), want.end(), c.get()) == want.end()) order.push_back(c.get());
-    bool changed = false;
-    for (std::size_t i = 0; i < order.size(); ++i) if (order[i] != m_components[i].get()) { changed = true; break; }
-    if (!changed) return false;
-    std::vector<std::unique_ptr<Component>> next;
-    next.reserve(m_components.size());
-    for (Component* o : order)
-        for (auto& c : m_components)
-            if (c.get() == o) { next.push_back(std::move(c)); break; }
-    m_components.swap(next);
+    if (r == 0) return false;
     if (m_scene) m_scene->MarkStructureChanged();   // lists of components kept by order (CachedComponents) are rebuilt
     return true;
 }

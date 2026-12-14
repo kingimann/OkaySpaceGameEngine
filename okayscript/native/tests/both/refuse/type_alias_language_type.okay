@@ -1,0 +1,3 @@
+// Design note 150: refused on both sides, at the same line.
+type int = long
+print(1)

@@ -1,0 +1,96 @@
+find /abc/ "xxabcxx": 2..5 abc
+find /a.c/ "abc a": 0..3 abc
+find /a.c/ "a
+c": none
+find /[a-c]+/ "xxbcaay": 2..6 bcaa
+find /[^0-9]+/ "123abc456": 3..6 abc
+find /\d+/ "ab 2024-12": 3..7 2024
+find /\w+/ "  hello_9 world": 2..9 hello_9
+find /\s+/ "a  b": 1..3   
+find /\D+/ "12ab34": 2..4 ab
+find /\W+/ "ab, cd": 2..4 , 
+find /\S+/ "  xy z": 2..4 xy
+find /[]a]+/ "x]a]": 1..4 ]a]
+find /[a-]+/ "b-a-": 1..4 -a-
+find /[\d.]+/ "v1.25": 1..5 1.25
+find /[^\s]+/ " ab ": 1..3 ab
+find /\x41/ "zA": 1..2 A
+find /\.\*\+\?\(\)\[\]\{\}\|\^\$\\/ "x.*+?()[]{}|^$\": 1..15 .*+?()[]{}|^$\
+find /^ab/ "ab ab": 0..2 ab
+find /^ab/ "cab": none
+find /ab$/ "ab ab": 3..5 ab
+find /^$/ "": 0..0 
+find /^$/ "a": none
+find /\bcat\b/ "concat cat": 7..10 cat
+find /\Bcat/ "cat concat": 7..10 cat
+find /(\w+)@(\w+)\.com/ "mail bob@site.com now": 5..17 bob@site.com|bob|site
+find /(?:ab)+(c)/ "xababcx": 1..6 ababc|c
+find /cat|dog|bird/ "hotdog": 3..6 dog
+find /a|ab/ "ab": 0..1 a
+find /ab|a/ "ab": 0..2 ab
+find /(a)|b/ "b": 0..1 b|-
+find /(a|b)*c/ "abac": 0..4 abac|a
+find /(a*)*b/ "aaab": 0..4 aaab|aaa
+find /x(y(z))?/ "xyz": 0..3 xyz|yz|z
+find /x(y(z))?/ "xy": 0..1 x|-|-
+find /a.*b/ "aXbYb": 0..5 aXbYb
+find /a.*?b/ "aXbYb": 0..3 aXb
+find /a+?/ "aaa": 0..1 a
+find /a??b/ "ab": 0..2 ab
+find /a{3}/ "aaaa": 0..3 aaa
+find /a{2,}/ "aaaa": 0..4 aaaa
+find /a{1,2}/ "aaa": 0..2 aa
+find /a{1,2}?/ "aaa": 0..1 a
+find /x{0}y/ "xy": 1..2 y
+find /(ab){2}/ "abababx": 0..4 abab|ab
+find /(ab){2,}?/ "abababx": 0..4 abab|ab
+find /./ "é": 0..2 é
+find /[^a]/ "aé": 1..3 é
+find /é+/ "xééy": 1..5 éé
+find /a\W/ "aé": 0..3 aé
+match /\d{3}-\d{4}/ "555-1234": true
+match /\d{3}-\d{4}/ "555-12345": false
+match /\d{3}-\d{4}/ "x555-1234": false
+match /a|ab/ "ab": true
+match // "": true
+match /(a|b)*/ "abba": true
+all /\d+/ "a1b22c333": 1..2 3..5 6..9
+all /a*/ "baaac": 0..0 1..4 5..5
+all /x/ "abc":
+all // "ab": 0..0 1..1 2..2
+replace /(\w+)@(\w+)/ "bob@site, amy@home" with "$2 at $1": "site at bob, home at amy" first "site at bob, amy@home"
+replace /a*/ "baac" with "-": "-b-c-" first "-baac"
+replace /o/ "foo boo" with "0": "f00 b00" first "f0o boo"
+replace /(\d)/ "a1b2" with "<$$${1}0>": "a<$10>b<$20>" first "a<$10>b2"
+replace /(x)?y/ "y" with "[$1|$9|$]": "[||$]" first "[||$]"
+(a*)*b on 20000 a's: false
+(a|aa)+$ on 20000 a's: true
+(a+)+b on 20000 a's and c: false
+(?:a?){30}a{30} on 30 a's: true
+in time: true
+bad /a**/: at byte 2: a quantifier cannot follow another quantifier (put the first in a group)
+bad /a*??/: at byte 3: a quantifier cannot follow another quantifier (put the first in a group)
+bad /*a/: at byte 0: nothing to repeat before this quantifier
+bad /a|*/: at byte 2: nothing to repeat before this quantifier
+bad /(*)/: at byte 1: nothing to repeat before this quantifier
+bad /^*/: at byte 1: ^, $, \b and \B cannot be repeated
+bad /(ab/: at byte 0: this ( has no )
+bad /a(b(c)/: at byte 1: this ( has no )
+bad /ab)/: at byte 2: this ) has no (
+bad /[ab/: at byte 0: this [ has no ]
+bad /[z-a]/: at byte 1: the range ends before it starts
+bad /[é]/: at byte 1: a class can hold ASCII characters only
+bad /a{3,2}/: at byte 1: in {n,m}, m is below n
+bad /a{1001}/: at byte 1: a count can be at most 1000
+bad /a{/: at byte 1: a { must start a count: {n}, {n,} or {n,m} (write \{ for the character)
+bad /a{2/: at byte 1: a { must start a count: {n}, {n,} or {n,m} (write \{ for the character)
+bad /a{,2}/: at byte 1: a { must start a count: {n}, {n,} or {n,m} (write \{ for the character)
+bad /\1/: at byte 0: back-references are not supported (they cannot be matched in linear time)
+bad /\q/: at byte 0: unknown escape
+bad /ab\/: at byte 2: the pattern ends with a \ that escapes nothing
+bad /\xZZ/: at byte 0: \x needs two hexadecimal digits
+bad /(?=a)/: at byte 0: only (?: ) groups can start with (? (no look-around or named groups)
+bad /(a{1000}){1000}/: at byte 9: the pattern is too big (more than 20000 steps once its counts are written out)
+bad /((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((/: at byte 256: groups are nested more than 256 deep
+a 20000-byte pattern: at byte 16384: the pattern is longer than 16384 bytes
+bad /(a)(?:b)((c)|d)/: compiled (3 groups)

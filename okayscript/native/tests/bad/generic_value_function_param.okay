@@ -1,0 +1,7 @@
+// Design note 151: a type parameter that is a function type is made from the lambda a call gives, so such a
+// generic has no copy to name as a value. OS2011.
+function Run<F: (int) => int>(F f) -> int {
+    return f(1)
+}
+var r = Run<(int) => int>
+print(r((int x) => x))

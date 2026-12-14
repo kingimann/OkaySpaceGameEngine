@@ -1,0 +1,89 @@
+// OkayRenderer: physically based bloom (CameraEffects.hpp has the sources and the CPU form). The frame halved five times,
+// then built back up, then a small share of the frame replaced by the result:
+//   MODE 0 (first halving) and 1 (the next ones): 13 bilinear reads around the texel (a 4 x 4 box from the four inner
+//          reads, weight 0.5, and four 3 x 3 boxes at the corners, 0.125 each: per read 1/8 for the centre and the inner
+//          four, 1/16 for the sides, 1/32 for the corners). MODE 0 weighs each read by 1 / (1 + its luma) and divides by
+//          the weights' sum, so one very bright pixel cannot make a flickering blob.
+//   MODE 2 (up): this level's halving plus the smaller level read with a 3 x 3 tent (1 2 1 / 2 4 2 / 1 2 1, sixteenths).
+//   MODE 3 (composite): mix(frame, bloom / levels, strength); the frame's alpha kept.
+// u_bloom: x the source's texel width, y its height, z strength (MODE 3), w levels (MODE 3). Our own code.
+shader "Okay/Bloom";
+program;
+define MODE = 0;
+
+attribute vec2 a_position;
+varying vec2 v_uv;
+uniform vec4 u_uvFlip;   // x = 1 when texture row 0 is the top
+uniform vec4 u_bloom;
+texture src;             // MODE 0, 1: the level to halve; MODE 2: the smaller level (built up); MODE 3: the frame
+texture own;             // MODE 2: this level's halving; MODE 3: the bloom (level 0 built up)
+
+vertex {
+    v_uv = a_position * 0.5 + 0.5;
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    vec2 fl = vec2(0.0, u_uvFlip.x);
+    vec2 one = vec2(1.0, 1.0 - 2.0 * u_uvFlip.x);
+    vec2 uv = v_uv;
+    vec2 t = u_bloom.xy;
+    if (MODE < 1.5) {
+        vec3 c = sampleLevel(src, fl + uv * one, 0.0).rgb;
+        vec3 a = sampleLevel(src, fl + (uv + t * vec2(-2.0, -2.0)) * one, 0.0).rgb;
+        vec3 b = sampleLevel(src, fl + (uv + t * vec2(0.0, -2.0)) * one, 0.0).rgb;
+        vec3 d = sampleLevel(src, fl + (uv + t * vec2(2.0, -2.0)) * one, 0.0).rgb;
+        vec3 e = sampleLevel(src, fl + (uv + t * vec2(-2.0, 0.0)) * one, 0.0).rgb;
+        vec3 f = sampleLevel(src, fl + (uv + t * vec2(2.0, 0.0)) * one, 0.0).rgb;
+        vec3 g = sampleLevel(src, fl + (uv + t * vec2(-2.0, 2.0)) * one, 0.0).rgb;
+        vec3 h = sampleLevel(src, fl + (uv + t * vec2(0.0, 2.0)) * one, 0.0).rgb;
+        vec3 k = sampleLevel(src, fl + (uv + t * vec2(2.0, 2.0)) * one, 0.0).rgb;
+        vec3 i1 = sampleLevel(src, fl + (uv + t * vec2(-1.0, -1.0)) * one, 0.0).rgb;
+        vec3 i2 = sampleLevel(src, fl + (uv + t * vec2(1.0, -1.0)) * one, 0.0).rgb;
+        vec3 i3 = sampleLevel(src, fl + (uv + t * vec2(-1.0, 1.0)) * one, 0.0).rgb;
+        vec3 i4 = sampleLevel(src, fl + (uv + t * vec2(1.0, 1.0)) * one, 0.0).rgb;
+        vec3 inner = (i1 + i2 + i3 + i4) * 0.25;
+        vec3 b0 = (a + b + e + c) * 0.25;
+        vec3 b1 = (b + d + c + f) * 0.25;
+        vec3 b2 = (e + c + g + h) * 0.25;
+        vec3 b3 = (c + f + h + k) * 0.25;
+        vec3 o = vec3(0.0);
+        if (MODE < 0.5) {
+            // Each read keeps its share of the filter (centre and inner reads 1/8, side reads 1/16, corner reads 1/32)
+            // times 1 / (1 + its luma), and the sum is divided by the weights: a lone very bright read counts little.
+            float wc = 0.125 / (1.0 + luminance(c));
+            float w1 = 0.125 / (1.0 + luminance(i1));
+            float w2 = 0.125 / (1.0 + luminance(i2));
+            float w3 = 0.125 / (1.0 + luminance(i3));
+            float w4 = 0.125 / (1.0 + luminance(i4));
+            float wa = 0.03125 / (1.0 + luminance(a));
+            float wd = 0.03125 / (1.0 + luminance(d));
+            float wg = 0.03125 / (1.0 + luminance(g));
+            float wk = 0.03125 / (1.0 + luminance(k));
+            float wb = 0.0625 / (1.0 + luminance(b));
+            float we = 0.0625 / (1.0 + luminance(e));
+            float wf = 0.0625 / (1.0 + luminance(f));
+            float wh = 0.0625 / (1.0 + luminance(h));
+            float wsum = wc + w1 + w2 + w3 + w4 + wa + wd + wg + wk + wb + we + wf + wh;
+            o = (c * wc + i1 * w1 + i2 * w2 + i3 * w3 + i4 * w4 + a * wa + d * wd + g * wg + k * wk + b * wb + e * we + f * wf + h * wh)
+                / max(wsum, 0.000001);
+        } else {
+            o = inner * 0.5 + (b0 + b1 + b2 + b3) * 0.125;
+        }
+        color = vec4(max(o, vec3(0.0)), 1.0);
+    }
+    if (MODE > 1.5 && MODE < 2.5) {
+        vec3 s = vec3(0.0);
+        for i in 0..9 {
+            float fi = i;
+            vec2 o = vec2(mod(fi, 3.0) - 1.0, floor(fi / 3.0) - 1.0);
+            float w = (2.0 - abs(o.x)) * (2.0 - abs(o.y));
+            s += sampleLevel(src, fl + (uv + o * t) * one, 0.0).rgb * w;
+        }
+        color = vec4(sampleLevel(own, fl + uv * one, 0.0).rgb + s / 16.0, 1.0);
+    }
+    if (MODE > 2.5) {
+        vec4 f = sampleLevel(src, fl + uv * one, 0.0);
+        vec3 bl = sampleLevel(own, fl + uv * one, 0.0).rgb / max(u_bloom.w, 1.0);
+        color = vec4(mix(f.rgb, bl, clamp(u_bloom.z, 0.0, 1.0)), f.a);
+    }
+}

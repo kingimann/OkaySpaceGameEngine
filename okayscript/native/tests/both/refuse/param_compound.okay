@@ -1,0 +1,7 @@
+// `n += 1` and `n++` change a parameter too (OS2006, design note 134).
+function Next(long n) -> long {
+    var k = n
+    n += 1
+    return k
+}
+print(Next(1))

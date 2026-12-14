@@ -368,7 +368,7 @@ std::string Build(EditorState& ed, const std::string& outDirAsTyped,
         const fs::path dst = data / fs::u8path(a.dest);
         std::error_code aec;
         if (dst.has_parent_path()) fs::create_directories(dst.parent_path(), aec);
-        okay::CopyFileOver(fs::path(a.src), dst, aec);
+        bp::ShipFile(fs::path(a.src), dst, aec);   // a visual script ships without its editor records
         if (aec) { R.r.Warn("Couldn't copy " + a.src + " (" + aec.message() + ")."); continue; }
         ++copied; assetBytes += a.bytes;
         shippedSources.push_back(a.src);
@@ -816,7 +816,7 @@ std::string ExportForPlatform(EditorState& ed, const std::string& outDirAsTyped,
         if (rel.empty()) rel = src.filename();
         fs::path dst = data / rel;
         if (dst.has_parent_path()) fs::create_directories(dst.parent_path(), aec);
-        okay::CopyFileOver(src, dst, aec);
+        okay::buildpipe::ShipFile(src, dst, aec);   // a visual script ships without its editor records
         if (!aec) ++copied;
         { std::error_code me; fs::path ms = src; ms += ".okaymeta";
           if (!aec && fs::is_regular_file(ms, me)) { fs::path md = dst; md += ".okaymeta"; okay::CopyFileOver(ms, md, me); } }

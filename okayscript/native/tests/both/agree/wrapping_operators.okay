@@ -1,0 +1,22 @@
+// `+%`, `-%`, `*%` and `+%=` wrap at the type's width on both sides (design note 142): no overflow panic.
+int a = 2147483647
+print(a +% 1)
+print(a *% 2)
+unsigned char b = 0
+print(b -% 1)
+long c = 5
+c +%= 3
+print(c)
+unsigned long big = 18446744073709551615
+print(big +% 2)
+short s = -32768
+print(s -% 1)
+List<int> hashes = [2147483647, 7]
+hashes[0] *%= 31
+hashes[1] -%= 10
+print(hashes)
+unsigned int h = 2166136261
+foreach (ch in [104, 105]) {
+    h = (h ^ ch as unsigned int) *% 16777619
+}
+print(h)

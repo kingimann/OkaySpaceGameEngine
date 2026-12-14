@@ -1,0 +1,259 @@
+module engine.visualscript.okayvs_text
+import engine.visualscript.value as vv
+
+// The text of a visual script's .okayvs file in OkayScript, a comparative port (docs/scripting/
+// okayscript_systems_design.md section 100): the quoting the runtime, the checker and the editor share
+// (engine/src/VisualScript/VsQuote.cpp: TokenizeLine, QuoteText, QuoteIfNeeded, ParseQuoted) and the object and asset
+// references stored in pin defaults and text fields (engine/include/okay/VisualScript/VsRefs.hpp: `@self`, `@other`,
+// `@guid:<hex>`, `@prefab:<path>`, `@material:`, `@audio:`, `@anim:`, `@scene:`, `@graph:`, `@asset:`).
+// A quoted field is "..." with \" for a quote and \\ for a backslash; '#' starts a comment outside quotes. Old files
+// (no escapes) still read the same: a line with a quote that never closes under the escape rules is read again the old
+// way. Not ported: VsUpgradeRefString's scene lookup (a name to the object's @guid: needs the scene), so the port's
+// UpgradeRef is the C++ with no scene.
+// Written from our own C++, the same steps in the same order. No outside source. Our own code. Its C interface is
+// okayvs_text_c.okay; tests/okayscript_compare/interop/visualscript_text_compare.cpp checks it against the C++.
+
+// One pass over a line. `escapes` reads \" and \\ inside quotes; `unterminated` is set when a quote never closes.
+function TokenizePass(string_view line, bool escapes, ref bool unterminated) -> List<string> {
+    var out = List<string>()
+    var cur = string()
+    bool have = false   // cur holds a token (an empty "" counts)
+    unsigned long n = line.length
+    unsigned long i = 0
+    while (i < n) {
+        unsigned char c = line[i]
+        if (c == 34) {
+            cur.PushByte(34)
+            have = true
+            i++
+            bool closed = false
+            while (i < n) {
+                unsigned char q = line[i]
+                if (escapes && q == 92 && i + 1 < n && (line[i + 1] == 34 || line[i + 1] == 92)) {
+                    cur.PushByte(line[i + 1])
+                    i = i + 2
+                    continue
+                }
+                if (q == 34) {
+                    closed = true
+                    i++
+                    break
+                }
+                cur.PushByte(q)
+                i++
+            }
+            // A quote that never closes is old content (the old editor wrote x"y bare): kept as written.
+            if (closed) { cur.PushByte(34) } else { unterminated = true }
+        } else if (c == 35) {
+            break   // a comment
+        } else if (vv.IsSpace(c)) {
+            if (have) {
+                out.Push(cur)
+                cur = string()
+                have = false
+            }
+            i++
+        } else {
+            cur.PushByte(c)
+            have = true
+            i++
+        }
+    }
+    if (have) { out.Push(cur) }
+    return out
+}
+
+// The line's tokens, comment removed. A quoted token comes back as `"` + its unescaped text + `"`.
+public function TokenizeLine(string_view line) -> List<string> {
+    bool bad = false
+    var t = TokenizePass(line, true, ref bad)
+    if (!bad) { return t }
+    bool again = false
+    return TokenizePass(line, false, ref again)   // an old file: no escapes
+}
+
+// `s` as one quoted field.
+public function QuoteText(string_view s) -> string {
+    var o = string()
+    o.PushByte(34)
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] == 34 || s[i] == 92) { o.PushByte(92) }
+        o.PushByte(s[i])
+    }
+    o.PushByte(34)
+    return o
+}
+
+// `s` as one field: bare when it can be, quoted when it holds a space, tab, '#' or '"' (or is empty).
+public function QuoteIfNeeded(string_view s) -> string {
+    if (s.length == 0) { return string("\"\"") }
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c == 32 || c == 9 || c == 35 || c == 34) { return QuoteText(s) }
+    }
+    return string(s)
+}
+
+// True if `field` is exactly one quoted field; `out` gets its text.
+public function ParseQuoted(string_view field, ref string out) -> bool {
+    if (field.length < 2 || field[0] != 34) { return false }
+    var t = TokenizeLine(field)
+    if (t.Length() != 1) { return false }
+    string_view f = t.Get(0).AsStr()
+    if (f.length < 2 || f[0] != 34 || f[f.length - 1] != 34) { return false }
+    out = string(f.ByteRange(1, f.length - 1))
+    return true
+}
+
+// ---- references (VsRefs.hpp)
+
+public const int REF_NONE = 0
+public const int REF_OBJECT = 1
+public const int REF_PREFAB = 2
+public const int REF_MATERIAL = 3
+public const int REF_AUDIO = 4
+public const int REF_ANIMATION = 5
+public const int REF_SCENE = 6
+public const int REF_GRAPH = 7
+public const int REF_ASSET = 8
+
+public function StartsWith(string_view s, string_view p) -> bool {
+    if (p.length > s.length) { return false }
+    for k in 0..p.length {
+        if (s[k] != p[k]) { return false }
+    }
+    return true
+}
+
+public function RefPrefix(int kind) -> string_view {
+    if (kind == REF_PREFAB) { return "@prefab:" }
+    if (kind == REF_MATERIAL) { return "@material:" }
+    if (kind == REF_AUDIO) { return "@audio:" }
+    if (kind == REF_ANIMATION) { return "@anim:" }
+    if (kind == REF_SCENE) { return "@scene:" }
+    if (kind == REF_GRAPH) { return "@graph:" }
+    if (kind == REF_ASSET) { return "@asset:" }
+    return ""
+}
+
+public function IsObjectRef(string_view s) -> bool { return s == "@self" || s == "@other" || StartsWith(s, "@guid:") }
+
+public function IsAssetRef(string_view s) -> bool {
+    return StartsWith(s, "@prefab:") || StartsWith(s, "@material:") || StartsWith(s, "@audio:") ||
+           StartsWith(s, "@anim:") || StartsWith(s, "@scene:") || StartsWith(s, "@graph:") || StartsWith(s, "@asset:")
+}
+
+public function GuidRef(string_view guid) -> string {
+    var o = string("@guid:")
+    o.Append(guid)
+    return o
+}
+
+public function AssetRef(int kind, string_view path) -> string {
+    string_view p = RefPrefix(if (kind == REF_NONE) REF_ASSET else kind)
+    if (p.length == 0) { p = "@asset:" }
+    var o = string(p)
+    o.Append(path)
+    return o
+}
+
+// The file path inside an asset reference, or `stored` when it is a plain path.
+public function BareAsset(string_view stored) -> string_view {
+    for kind in REF_PREFAB..REF_ASSET + 1 {
+        string_view p = RefPrefix(kind)
+        if (StartsWith(stored, p)) { return stored.ByteRange(p.length, stored.length) }
+    }
+    return stored
+}
+
+// The last '/' or '\\' in s, or s.length.
+function LastSlash(string_view s) -> unsigned long {
+    unsigned long i = s.length
+    while (i > 0) {
+        i--
+        if (s[i] == 47 || s[i] == 92) { return i }
+    }
+    return s.length
+}
+function LastDot(string_view s) -> unsigned long {
+    unsigned long i = s.length
+    while (i > 0) {
+        i--
+        if (s[i] == 46) { return i }
+    }
+    return s.length
+}
+
+// A clip node stores a name; a dropped animation file (.okayanim, .anim) uses the file's name.
+public function ClipToken(string_view stored) -> string {
+    string_view p = BareAsset(stored)
+    unsigned long slash = LastSlash(p)
+    string_view file = if (slash == p.length) p else p.ByteRange(slash + 1, p.length)
+    unsigned long dot = LastDot(file)
+    if (dot != file.length && dot > 0) {
+        var ext = vv.Lower(file.ByteRange(dot, file.length))
+        if (ext.AsStr() == ".okayanim" || ext.AsStr() == ".anim") { return string(file.ByteRange(0, dot)) }
+    }
+    return string(p)
+}
+
+public function RefKindName(int kind) -> string_view {
+    if (kind == REF_OBJECT) { return "an object" }
+    if (kind == REF_PREFAB) { return "a prefab (.okayprefab)" }
+    if (kind == REF_MATERIAL) { return "a material (.okaymat)" }
+    if (kind == REF_AUDIO) { return "a sound (.wav, .ogg, .mp3)" }
+    if (kind == REF_ANIMATION) { return "an animation (.okayanim)" }
+    if (kind == REF_SCENE) { return "a scene (.okayscene)" }
+    if (kind == REF_GRAPH) { return "a graph (.okayvs or .okaybt)" }
+    if (kind == REF_ASSET) { return "a file" }
+    return "a value"
+}
+
+// The extension from the last '.', in lower case ("" when there is no '.').
+public function ExtOf(string_view path) -> string {
+    unsigned long dot = LastDot(path)
+    if (dot == path.length) { return string() }
+    return vv.Lower(path.ByteRange(dot, path.length))
+}
+
+public function ExtOk(int kind, string_view path) -> bool {
+    var ext = ExtOf(path)
+    string_view e = ext.AsStr()
+    if (kind == REF_PREFAB) { return e == ".okayprefab" }
+    if (kind == REF_MATERIAL) { return e == ".okaymat" }
+    if (kind == REF_AUDIO) { return e == ".wav" || e == ".ogg" || e == ".mp3" }
+    if (kind == REF_ANIMATION) { return e == ".okayanim" || e == ".anim" }
+    if (kind == REF_SCENE) { return e == ".okayscene" }
+    if (kind == REF_GRAPH) { return e == ".okayvs" || e == ".okaybt" }
+    if (kind == REF_ASSET) { return e.length != 0 || path.length != 0 }
+    return false
+}
+
+function HasSlash(string_view s) -> bool {
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] == 47 || s[i] == 92) { return true }
+    }
+    return false
+}
+
+// VsUpgradeRefString with no scene: a legacy name or path rewritten as a reference when its kind (or the file
+// extension) says what it is. True when `text` changed.
+public function UpgradeRef(ref string t, int kind) -> bool {
+    string_view s = t.AsStr()
+    if (s.length == 0 || kind == REF_NONE || IsObjectRef(s) || IsAssetRef(s)) { return false }
+    if (kind == REF_OBJECT) {
+        if (s == "self") {
+            t = string("@self")
+            return true
+        }
+        if (s == "other") {
+            t = string("@other")
+            return true
+        }
+        return false
+    }
+    if (!ExtOk(kind, s) && !HasSlash(s)) { return false }
+    var r = AssetRef(kind, s)
+    t = r
+    return true
+}

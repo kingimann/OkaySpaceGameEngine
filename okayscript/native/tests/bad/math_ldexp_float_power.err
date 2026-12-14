@@ -1,0 +1,1 @@
+bad/math_ldexp_float_power.okay:7:27: error OS2002: expected long, found double

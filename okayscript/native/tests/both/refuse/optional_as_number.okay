@@ -1,0 +1,4 @@
+// A `T?` is not its item: take the value out with `??` or `match` (OS2002, design note 138).
+long? x = 5
+long y = x
+print(y)

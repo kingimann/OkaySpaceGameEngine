@@ -1,0 +1,32 @@
+module generic_scope_lambdas
+import okay.thread
+
+// A generic with an interface constraint whose body starts threads from inside a `thread.Scope` lambda (design note
+// 211): the copies made while the body is checked against its constraints only (never compiled) are never compiled
+// either. Before, the link failed with "missing symbol ..Serve<S>.lambda#2".
+interface Site {
+    function Name(this) -> long
+}
+struct A : Site {
+    public long v
+    public function Name(this) -> long {
+        return v
+    }
+}
+
+function Serve<S: Site>(S site, long n) {
+    thread.Scope((t) => {
+        t.Start(() => {
+            print(site.Name() + n)
+        })
+    })
+    thread.Scope((t) => {
+        t.Start(() => {
+            print(site.Name())
+        })
+    })
+}
+
+function main() {
+    Serve(A { v = 3 }, 2)
+}

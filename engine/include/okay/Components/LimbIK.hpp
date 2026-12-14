@@ -31,7 +31,7 @@
 
 namespace okay {
 
-class LimbIK : public Component {
+class LimbIK final : public Component {
 public:
     int ExecutionOrder() const override { return 105; }   // after the body solvers (FootIK 85, FullBodyIK 100)
     Transform* upper = nullptr;        ///< shoulder / hip

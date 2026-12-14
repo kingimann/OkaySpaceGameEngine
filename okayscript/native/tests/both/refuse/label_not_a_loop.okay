@@ -1,0 +1,2 @@
+// A name with a colon names a loop only (OS2260, design note 137).
+f: print(1)

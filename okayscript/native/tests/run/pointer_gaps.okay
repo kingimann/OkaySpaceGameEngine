@@ -1,0 +1,105 @@
+module pointer_gaps
+
+import okay.mem as mem
+
+// design note 116.6: `ptr<void>` is a pointer to memory of no known type (it cannot be read through, indexed or
+// moved; it is turned into a `ptr<T>` first); `q - p` is how many elements two pointers of one type are apart;
+// pointers of one type compare with == != < <= > >= (by address).
+
+struct Pixel {
+    public unsigned char r
+    public unsigned char g
+    public unsigned char b
+}
+
+struct Handle {
+    public ptr<void> data          // a field, as a C library's `void* user`
+    public long count
+}
+
+// what a C callback with a `void*` looks like from this side
+function SumInts(ptr<void> raw, long n) -> long {
+    long total = 0
+    unsafe {
+        ptr<int> p = raw as ptr<int>
+        for i in 0..n { total += p[i] }
+    }
+    return total
+}
+
+function Same(ptr<void> a, ptr<void> b) -> bool {
+    return a == b
+}
+
+// the items between two pointers, the way a C loop walks a range
+function CountBelow(ptr<long> first, ptr<long> end, long limit) -> long {
+    long n = 0
+    unsafe {
+        ptr<long> p = first
+        while (p < end) {
+            if (*p < limit) { n += 1 }
+            p += 1
+        }
+    }
+    return n
+}
+
+function main() {
+    int[5] xs = [10, 20, 30, 40, 50]
+    long[4] ls = [5, 50, 500, 5000]
+    Pixel[4] px = [Pixel { r = 1, g = 2, b = 3 }, Pixel { r = 4, g = 5, b = 6 }, Pixel { r = 7, g = 8, b = 9 }, Pixel { r = 10, g = 11, b = 12 }]
+    unsafe {
+        ptr<int> first = &xs[0]
+        ptr<int> last = &xs[4]
+        // pointer minus pointer: in elements, signed
+        print(last - first)                  // 4
+        print(first - last)                  // -4
+        print(first - first)                 // 0
+        print((first + 3) - (first + 1))     // 2
+        long gap = &ls[3] - &ls[1]
+        print(gap)                           // 2
+        print(&px[3] - &px[0])               // 3 (3-byte elements)
+        print((&px[3] as ptr<unsigned char>) - (&px[0] as ptr<unsigned char>))   // 9 bytes
+        // comparisons, by address
+        print(first < last)                  // true
+        print(first > last)                  // false
+        print(first <= first)                // true
+        print(last >= first)                 // true
+        print(first == &xs[0])               // true
+        print(first != last)                 // true
+        print(first + 4 == last)             // true
+        // ptr<void>: to and from ptr<T>, kept, passed, compared
+        ptr<void> raw = first as ptr<void>
+        print(SumInts(raw, 5))               // 150
+        Handle h = Handle { data = &ls[0] as ptr<void>, count = 4 }
+        ptr<long> back = h.data as ptr<long>
+        print(back[2])                       // 500
+        print(Same(raw, &xs[0] as ptr<void>))  // true
+        print(Same(raw, h.data))             // false
+        print(raw < (last as ptr<void>))     // true
+        print((raw as unsigned long) == (first as unsigned long))   // true
+        ptr<void> nothing = 0 as ptr<void>
+        print(nothing == raw)                // false
+        print((nothing as unsigned long) == 0)   // true
+        ptr<ptr<void>> slot = &raw           // a pointer to one is an ordinary pointer
+        print(*slot == raw)                  // true
+        print(SizeOf<ptr<void>>())           // 8
+        // memory from the allocator, seen untyped and typed
+        ptr<unsigned char> block = mem.Alloc(16)
+        ptr<void> v = block as ptr<void>
+        ptr<unsigned int> words = v as ptr<unsigned int>
+        words[0] = 7
+        words[3] = 9
+        print(words[0] + words[3])           // 16
+        print((&words[3] as ptr<unsigned char>) - block)   // 12
+        mem.Free(v as ptr<unsigned char>, 16)
+    }
+    long[] view = ls[0..4]
+    print(CountBelow(view.Data(), LsEnd(view), 100))       // 2
+}
+
+function LsEnd(long[] s) -> ptr<long> {
+    unsafe {
+        return s.Data() + (s.length as long)
+    }
+}

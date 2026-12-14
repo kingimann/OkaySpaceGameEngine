@@ -1,1 +1,1 @@
-bad/when_unknown_value.okay:3:12: error OS2099: `linxu` is not a value of `os` (linux or windows)
+bad/when_unknown_value.okay:3:12: error OS2099: `linxu` is not a value of `os` (linux, windows or web)

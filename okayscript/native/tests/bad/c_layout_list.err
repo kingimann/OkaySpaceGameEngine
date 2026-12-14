@@ -1,0 +1,1 @@
+bad/c_layout_list.okay:5:15: error OS2130: `items` of the @c_layout struct Bag cannot be a List<int>: it is a standard library type, which C does not have

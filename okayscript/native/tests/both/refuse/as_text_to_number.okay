@@ -1,0 +1,4 @@
+// `as` does not read a number from text (OS2016, design note 143: the VM gave 0 for "abc").
+string_view s = "abc"
+print(1)
+print(s as int)

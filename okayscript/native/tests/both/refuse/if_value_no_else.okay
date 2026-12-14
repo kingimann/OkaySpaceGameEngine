@@ -1,0 +1,4 @@
+// An `if` that gives a value needs `else` (OS2103, design note 143).
+long a = 3
+var m = if (a > 1) a
+print(m)

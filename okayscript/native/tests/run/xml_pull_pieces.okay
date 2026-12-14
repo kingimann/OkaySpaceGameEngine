@@ -1,0 +1,88 @@
+module xml_pull_pieces
+import okay.os
+import okay.xml
+
+// okay.xml's pull reader (2026-12-12) over a Source that hands the document over in pieces: 1 byte at a time and 7
+// bytes at a time must give exactly the events (kinds, names, attributes, text, depth, line and column) of the whole
+// text, though tags, references, CDATA sections, CR LF line ends and multi-byte UTF-8 characters are cut between
+// pieces. The events of the whole text are printed once (worked out by hand from XML 1.0 as in run/xml_pull_events),
+// then "same" for each piece size. Last, a Source that fails after 10 bytes: the events before, then its error.
+
+struct Pieces : xml.Source {
+    internal string_view data
+    internal unsigned long at
+    internal unsigned long step
+    internal unsigned long failAt  // 0: never fails
+    public function More(ref this, ref string out, unsigned long most) -> unsigned long throws os.IoError {
+        if (failAt > 0 && at >= failAt) {
+            throw os.IoError.DeviceFailed
+        }
+        unsigned long n = data.length - at
+        if (n > step) {
+            n = step
+        }
+        if (n > most) {
+            n = most
+        }
+        out.Append(ByteRange(data, at, at + n))
+        at = at + n
+        return n
+    }
+}
+
+function Dump(ref xml.Pull r) -> string {
+    string out = string()
+    try {
+        while (true) {
+            xml.Event e = try r.Next()
+            out.Append($"{r.Line()}:{r.Column()} d{r.Depth()} {e}")
+            if (e == xml.Event.StartElement) {
+                out.Append($" {r.Name()}")
+                for k in 0..r.AttributeCount() {
+                    out.Append($" {r.AttributeName(k)}=[{Replace(r.AttributeValue(k), "\n", "\\n")}]")
+                }
+            } else if (e == xml.Event.EndElement) {
+                out.Append($" {r.Name()}")
+            } else if (e == xml.Event.ProcessingInstruction) {
+                out.Append($" {r.Name()} [{Replace(r.Text(), "\n", "\\n")}]")
+            } else if (e != xml.Event.EndDocument) {
+                out.Append($" [{Replace(r.Text(), "\n", "\\n")}]")
+            }
+            out.Append("\n")
+            if (e == xml.Event.EndDocument) {
+                break
+            }
+        }
+    } catch (xml.ReadError e) {
+        out.Append(xml.Describe(e))
+        out.Append("\n")
+    }
+    return out
+}
+
+function Check(string_view doc) {
+    var whole = xml.PullOf(doc)
+    string want = Dump(ref whole)
+    os.Write(1, want.AsStr())
+    unsigned long[2] steps = [1, 7]
+    foreach (step in steps) {
+        var r = xml.PullSource(Pieces { data = doc, at = 0, step = step, failAt = 0 })
+        string got = Dump(ref r)
+        if (got.AsStr() == want.AsStr()) {
+            print($"{step}-byte pieces: same")
+        } else {
+            print($"{step}-byte pieces differ:")
+            os.Write(1, got.AsStr())
+        }
+    }
+}
+
+function main() {
+    Check("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<!-- é -->\r\n<名前 属性=\"値&#x263A;&lt;\" b='x\r\ny'>テキスト&amp;終わり\r\n<![CDATA[生 ]] > &amp;]]><?処理 データ ?><e/></名前>\r\n")
+    print("--")
+    Check("<a><b>&#x1F600;😀</b>x&#10;y<c d=\"&quot;&apos;\"/></a>")
+    print("-- a Source that fails after 10 bytes")
+    string doc = string("<a><b/><c>more</c></a>")
+    var r = xml.PullSource(Pieces { data = doc.AsStr(), at = 0, step = 5, failAt = 10 })
+    os.Write(1, Dump(ref r).AsStr())
+}

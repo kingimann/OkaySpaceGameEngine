@@ -1,0 +1,163 @@
+module engine.okayinput.controller_c
+import okay.mem
+import engine.okayinput.gamepad_info as gi
+import engine.okayinput.controller_mapping as cm
+import engine.okayinput.text_bytes as tb
+
+// The C interface of gamepad_info.okay and controller_mapping.okay (an `export "C"` list), in its own file as the
+// other ports' `*_c.okay`. Text in is a pointer and a count; text out a buffer and its room (as much as fits is written,
+// the whole length returned). Mapping and Logical have the C++ layouts (ControllerMapping, LogicalPadState); a raw state
+// is three arrays (axes int16_t, buttons uint8_t, hats uint8_t), each a pointer and a count. A setup is a handle.
+//   okay_input_pad_classify(vendor, product, name, sdlType, axes, buttons, hats, out): the GamepadInfo as
+//     "family style recognised caps(10 digits)|familyName|matchedBy"
+//   okay_input_pad_family_name(f, out), okay_input_pad_coarse(f) -> int32_t, okay_input_pad_usb_id(v, p, out),
+//   okay_input_pad_button_name(b, f, out), okay_input_pad_extra_name(e, f, out)
+//   okay_input_pad_map_serialize(const Mapping*, out), okay_input_pad_map_parse(text, Mapping*) -> bool,
+//   okay_input_pad_map_count(const Mapping*) -> int32_t, okay_input_pad_map_same(const Mapping*, const Mapping*) -> bool,
+//   okay_input_pad_map_apply(const Mapping*, raw, Logical*), okay_input_pad_map_generic(raw, Mapping*),
+//   okay_input_pad_device_key(v, p, axes, buttons, hats, out)
+//   okay_input_pad_setup_new() -> uint64_t, setup_free(h), setup_begin(h, raw, family), setup_feed(h, raw),
+//   setup_skip(h), setup_back(h), setup_cancel(h), setup_state(h, out) (controller_mapping.okay's StateText),
+//   setup_result(h, Mapping*)
+// Our own code.
+
+function Bit(ref string s, bool b) { s.PushByte(if (b) 49 else 48) }
+
+function Classify(unsigned short v, unsigned short p, unsigned char[] name, int sdlType, int axes, int buttons, int hats,
+                  unsigned char[] out) -> unsigned long {
+    gi.Identity id = gi.Identity()
+    id.vendor = v as unsigned int
+    id.product = p as unsigned int
+    id.name = tb.FromC(name)
+    id.sdlType = sdlType
+    id.axes = axes
+    id.buttons = buttons
+    id.hats = hats
+    gi.Info g = gi.Classify(id)
+    string s = string()
+    s.AppendI64(g.family as long)
+    s.PushByte(32)
+    s.AppendI64(g.style as long)
+    s.PushByte(32)
+    Bit(ref s, g.recognised)
+    s.PushByte(32)
+    Bit(ref s, g.touchpad)
+    Bit(ref s, g.gyro)
+    Bit(ref s, g.lightbar)
+    Bit(ref s, g.playerLeds)
+    Bit(ref s, g.adaptiveTriggers)
+    Bit(ref s, g.triggerRumble)
+    Bit(ref s, g.hdHaptics)
+    Bit(ref s, g.shareButton)
+    Bit(ref s, g.muteButton)
+    Bit(ref s, g.paddles)
+    s.PushByte(124)
+    s.Append(g.familyName)
+    s.PushByte(124)
+    s.Append(g.matchedBy)
+    return tb.ToC(s, out)
+}
+function FamilyName(int f, unsigned char[] out) -> unsigned long { return tb.ToC(gi.FamilyName(f), out) }
+function Coarse(int f) -> int { return gi.CoarseFamily(f) }
+function UsbId(unsigned short v, unsigned short p, unsigned char[] out) -> unsigned long {
+    string s = string()
+    gi.FormatUsbId(v as unsigned int, p as unsigned int, ref s)
+    return tb.ToC(s, out)
+}
+function ButtonName(int b, int f, unsigned char[] out) -> unsigned long { return tb.ToC(gi.PadButtonName(b, f), out) }
+function ExtraName(int e, int f, unsigned char[] out) -> unsigned long { return tb.ToC(gi.PadExtraName(e, f), out) }
+
+export "C" "okay_input_pad_" {
+    classify = Classify
+    family_name = FamilyName
+    coarse = Coarse
+    usb_id = UsbId
+    button_name = ButtonName
+    extra_name = ExtraName
+}
+
+// ---- the mapping
+
+public function RawOf(short[] axes, unsigned char[] buttons, unsigned char[] hats) -> cm.Raw {
+    cm.Raw r = cm.Raw()
+    for (unsigned long i = 0; i < axes.length; i++) { r.axes.Push(axes[i]) }
+    for (unsigned long i = 0; i < buttons.length; i++) { r.buttons.Push(buttons[i]) }
+    for (unsigned long i = 0; i < hats.length; i++) { r.hats.Push(hats[i]) }
+    return r
+}
+
+function Serialize(ref cm.Mapping m, unsigned char[] out) -> unsigned long {
+    string s = string()
+    cm.Serialize(m, ref s)
+    return tb.ToC(s, out)
+}
+function ParseMap(unsigned char[] t, ref cm.Mapping out) -> bool { return cm.Parse(tb.FromC(t), ref out) }
+function Count(ref cm.Mapping m) -> int { return cm.MappedCount(m) }
+function Same(ref cm.Mapping a, ref cm.Mapping b) -> bool { return cm.SameMapping(a, b) }
+function ApplyMap(ref cm.Mapping m, short[] axes, unsigned char[] buttons, unsigned char[] hats, ref cm.Logical out) {
+    out = cm.Apply(m, RawOf(axes, buttons, hats))
+}
+function Generic(short[] axes, unsigned char[] buttons, unsigned char[] hats, ref cm.Mapping out) {
+    out = cm.BuildGeneric(RawOf(axes, buttons, hats))
+}
+function DeviceKey(unsigned short v, unsigned short p, int axes, int buttons, int hats, unsigned char[] out) -> unsigned long {
+    string s = string()
+    cm.DeviceKey(v as unsigned int, p as unsigned int, axes, buttons, hats, ref s)
+    return tb.ToC(s, out)
+}
+
+export "C" "okay_input_pad_" {
+    map_serialize = Serialize
+    map_parse = ParseMap
+    map_count = Count
+    map_same = Same
+    map_apply = ApplyMap
+    map_generic = Generic
+    device_key = DeviceKey
+}
+
+// ---- Controller Setup
+
+function SetupNew() -> unsigned long {
+    unsafe {
+        ptr<cm.Setup> h = mem.Alloc(SizeOf<cm.Setup>()) as ptr<cm.Setup>
+        *h = cm.Setup()
+        return h as unsigned long
+    }
+}
+function SetupFree(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<cm.Setup> p = h as ptr<cm.Setup>
+        cm.Setup s = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<cm.Setup>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<cm.Setup> { return h as ptr<cm.Setup> }
+function SetupBegin(unsigned long h, short[] axes, unsigned char[] buttons, unsigned char[] hats, int family) {
+    unsafe { cm.Begin(ref *P(h), RawOf(axes, buttons, hats), family) }
+}
+function SetupFeed(unsigned long h, short[] axes, unsigned char[] buttons, unsigned char[] hats) {
+    unsafe { cm.Feed(ref *P(h), RawOf(axes, buttons, hats)) }
+}
+function SetupSkip(unsigned long h) { unsafe { cm.Skip(ref *P(h)) } }
+function SetupBack(unsigned long h) { unsafe { cm.Back(ref *P(h)) } }
+function SetupCancel(unsigned long h) { unsafe { cm.Cancel(ref *P(h)) } }
+function SetupState(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe { cm.StateText(*P(h), ref s) }
+    return tb.ToC(s, out)
+}
+function SetupResult(unsigned long h, ref cm.Mapping out) { unsafe { out = (*P(h)).map } }
+
+export "C" "okay_input_pad_" {
+    setup_new = SetupNew
+    setup_free = SetupFree
+    setup_begin = SetupBegin
+    setup_feed = SetupFeed
+    setup_skip = SetupSkip
+    setup_back = SetupBack
+    setup_cancel = SetupCancel
+    setup_state = SetupState
+    setup_result = SetupResult
+}

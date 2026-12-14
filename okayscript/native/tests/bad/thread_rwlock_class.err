@@ -1,0 +1,1 @@
+bad/thread_rwlock_class.okay:10:18: error OS2082: RwLock<Node>: what it holds is changed by one thread after another, and a Node cannot: Node is a class whose reference count is not atomic: write `shareable class Node` to use its objects from several threads

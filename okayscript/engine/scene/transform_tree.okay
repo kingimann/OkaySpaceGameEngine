@@ -1,0 +1,727 @@
+module transform_tree
+import okay.math
+import engine.math.vec3 as v3
+
+// The engine's transform hierarchy (engine/include/okay/Scene/Transform.hpp and engine/src/Scene/Transform.cpp,
+// okay::Transform) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 92;
+// docs/status/okayscript_migration.md, "Scenes, objects and components"). The C++ stays the engine's code; nothing in
+// the engine calls this yet. A Tree holds transforms by number (0, 1, 2, ... in the order they were added) instead of
+// pointers; everything else is the C++'s steps in the C++'s order, so every float has the same bits:
+//   - local position, rotation and scale, and the world matrix, rotation and lossy scale built from them root first
+//     (Mat4::TRS, the parent's matrix times the local one, the parent's rotation times the local one normalized, the
+//     scales multiplied axis by axis);
+//   - the world cache: each transform keeps the local values (as bits) and the parent and parent stamp its cache was
+//     built from, so a read checks the chain up to the root and rebuilds only from the first level that changed (no
+//     dirty flag: the C++'s local fields are public and written directly everywhere). The stamps, the walk counter, the
+//     rebuild counter and the child-list counter move exactly as the C++'s do;
+//   - reparenting with and without keeping the world pose (the parent's inverse matrix when it has one, else the
+//     per-axis undo), cycles refused, and the child lists: a child that leaves a list of 64 or more leaves a hole that
+//     is swept out in bulk; sibling index, moves to an edge, reorders, detaching all children;
+//   - the conversions: points, directions and vectors to and from the world (the pseudo-inverse for a collapsed axis).
+// Not ported here (they need the scene or the C library's sin and cos): sibling order among a scene's root objects,
+// names and Find, LookAt, Rotate by angles, Translate in Self space (its two world reads are one C++ expression whose
+// order the compiler picks). Written from our own C++ and the maths it uses (4x4 affine matrices, column-major;
+// quaternions; the cofactor inverse). Our own code.
+
+public struct Quat {
+    public float x
+    public float y
+    public float z
+    public float w
+}
+
+// okay::Mat4: column-major, element (column, row) at m[column * 4 + row].
+public struct Mat4 {
+    public float[16] m
+}
+
+const float EPSILON = 0.000001        // Mathf::Epsilon
+const unsigned long HOLE_MIN = 64     // Transform::kHoleMin
+
+public function Q(float x, float y, float z, float w) -> Quat { return Quat { x = x, y = y, z = z, w = w } }
+public function QIdentity() -> Quat { return Q(0.0, 0.0, 0.0, 1.0) }
+
+public function QMul(Quat a, Quat q) -> Quat {
+    return Q(a.w * q.x + a.x * q.w + a.y * q.z - a.z * q.y,
+             a.w * q.y - a.x * q.z + a.y * q.w + a.z * q.x,
+             a.w * q.z + a.x * q.y - a.y * q.x + a.z * q.w,
+             a.w * q.w - a.x * q.x - a.y * q.y - a.z * q.z)
+}
+
+public function QRotate(Quat q, v3.Vec3 v) -> v3.Vec3 {
+    v3.Vec3 u = v3.V(q.x, q.y, q.z)
+    float s = q.w
+    return u * (2.0 * v3.Dot(u, v)) + v * (s * s - v3.Dot(u, u)) + v3.Cross(u, v) * (2.0 * s)
+}
+
+public function QNormalized(Quat q) -> Quat {
+    float m = math.Sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if (!(m >= EPSILON)) { return QIdentity() }   // tiny, zero or NaN
+    return Q(q.x / m, q.y / m, q.z / m, q.w / m)
+}
+
+public function QConjugate(Quat q) -> Quat { return Q(-q.x, -q.y, -q.z, q.w) }
+
+public function MIdentity() -> Mat4 {
+    var r = Mat4 { m = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+    return r
+}
+
+public function MMul(Mat4 a, Mat4 b) -> Mat4 {
+    var r = MIdentity()
+    for (int c = 0; c < 4; c++) {
+        for (int row = 0; row < 4; row++) {
+            float sum = 0.0
+            for (int k = 0; k < 4; k++) { sum += a.m[k * 4 + row] * b.m[c * 4 + k] }
+            r.m[c * 4 + row] = sum
+        }
+    }
+    return r
+}
+
+// Mat4 * Vec4 (x, y, z, w): each row's four products summed left to right.
+function MulRow(Mat4 a, int row, float x, float y, float z, float w) -> float {
+    return a.m[row] * x + a.m[4 + row] * y + a.m[8 + row] * z + a.m[12 + row] * w
+}
+
+public function MultiplyPoint(Mat4 a, v3.Vec3 p) -> v3.Vec3 {
+    float rx = MulRow(a, 0, p.x, p.y, p.z, 1.0)
+    float ry = MulRow(a, 1, p.x, p.y, p.z, 1.0)
+    float rz = MulRow(a, 2, p.x, p.y, p.z, 1.0)
+    float rw = MulRow(a, 3, p.x, p.y, p.z, 1.0)
+    if (math.Abs(rw) > EPSILON && rw != 1.0) {
+        float inv = 1.0 / rw
+        return v3.V(rx * inv, ry * inv, rz * inv)
+    }
+    return v3.V(rx, ry, rz)
+}
+
+public function MultiplyVector(Mat4 a, v3.Vec3 v) -> v3.Vec3 {
+    return v3.V(MulRow(a, 0, v.x, v.y, v.z, 0.0), MulRow(a, 1, v.x, v.y, v.z, 0.0), MulRow(a, 2, v.x, v.y, v.z, 0.0))
+}
+
+// Mat4::TRS: Translate(t) * Rotate(r) * Scale(s), the rotation from the normalized quaternion
+// (SetRotationFromUnitQuat).
+public function TRS(v3.Vec3 t, Quat r, v3.Vec3 s) -> Mat4 {
+    var tm = MIdentity()
+    tm.m[12] = t.x
+    tm.m[13] = t.y
+    tm.m[14] = t.z
+    Quat n = QNormalized(r)
+    float x = n.x
+    float y = n.y
+    float z = n.z
+    float w = n.w
+    var rm = MIdentity()
+    rm.m[0] = 1.0 - 2.0 * (y * y + z * z)
+    rm.m[4] = 2.0 * (x * y - w * z)
+    rm.m[8] = 2.0 * (x * z + w * y)
+    rm.m[1] = 2.0 * (x * y + w * z)
+    rm.m[5] = 1.0 - 2.0 * (x * x + z * z)
+    rm.m[9] = 2.0 * (y * z - w * x)
+    rm.m[2] = 2.0 * (x * z - w * y)
+    rm.m[6] = 2.0 * (y * z + w * x)
+    rm.m[10] = 1.0 - 2.0 * (x * x + y * y)
+    var sm = MIdentity()
+    sm.m[0] = s.x
+    sm.m[5] = s.y
+    sm.m[10] = s.z
+    return MMul(MMul(tm, rm), sm)
+}
+
+// Mat4::Determinant: the first column against its cofactors.
+public function Determinant(Mat4 m) -> float {
+    float[16] a = m.m
+    float s0 = a[5]*a[10]*a[15] - a[5]*a[11]*a[14] - a[9]*a[6]*a[15] + a[9]*a[7]*a[14] + a[13]*a[6]*a[11] - a[13]*a[7]*a[10]
+    float s1 = a[4]*a[10]*a[15] - a[4]*a[11]*a[14] - a[8]*a[6]*a[15] + a[8]*a[7]*a[14] + a[12]*a[6]*a[11] - a[12]*a[7]*a[10]
+    float s2 = a[4]*a[9]*a[15] - a[4]*a[11]*a[13] - a[8]*a[5]*a[15] + a[8]*a[7]*a[13] + a[12]*a[5]*a[11] - a[12]*a[7]*a[9]
+    float s3 = a[4]*a[9]*a[14] - a[4]*a[10]*a[13] - a[8]*a[5]*a[14] + a[8]*a[6]*a[13] + a[12]*a[5]*a[10] - a[12]*a[6]*a[9]
+    return a[0] * s0 - a[1] * s1 + a[2] * s2 - a[3] * s3
+}
+
+// Hadamard's bound: the product of the four column lengths.
+function ColumnBound(float[16] a) -> float {
+    float bound = 1.0
+    for (int c = 0; c < 4; c++) {
+        int b = 4 * c
+        bound *= math.Sqrt(a[b] * a[b] + a[b + 1] * a[b + 1] + a[b + 2] * a[b + 2] + a[b + 3] * a[b + 3])
+    }
+    return bound
+}
+
+// Mat4::Inverse: the cofactor inverse; the identity when |det| is not above 1e-9 times the bound (or is NaN).
+public function Inverse(Mat4 m) -> Mat4 {
+    float[16] a = m.m
+    var out = MIdentity()
+    out.m[0] = a[5]*a[10]*a[15] - a[5]*a[11]*a[14] - a[9]*a[6]*a[15] + a[9]*a[7]*a[14] + a[13]*a[6]*a[11] - a[13]*a[7]*a[10]
+    out.m[4] = -a[4]*a[10]*a[15] + a[4]*a[11]*a[14] + a[8]*a[6]*a[15] - a[8]*a[7]*a[14] - a[12]*a[6]*a[11] + a[12]*a[7]*a[10]
+    out.m[8] = a[4]*a[9]*a[15] - a[4]*a[11]*a[13] - a[8]*a[5]*a[15] + a[8]*a[7]*a[13] + a[12]*a[5]*a[11] - a[12]*a[7]*a[9]
+    out.m[12] = -a[4]*a[9]*a[14] + a[4]*a[10]*a[13] + a[8]*a[5]*a[14] - a[8]*a[6]*a[13] - a[12]*a[5]*a[10] + a[12]*a[6]*a[9]
+    out.m[1] = -a[1]*a[10]*a[15] + a[1]*a[11]*a[14] + a[9]*a[2]*a[15] - a[9]*a[3]*a[14] - a[13]*a[2]*a[11] + a[13]*a[3]*a[10]
+    out.m[5] = a[0]*a[10]*a[15] - a[0]*a[11]*a[14] - a[8]*a[2]*a[15] + a[8]*a[3]*a[14] + a[12]*a[2]*a[11] - a[12]*a[3]*a[10]
+    out.m[9] = -a[0]*a[9]*a[15] + a[0]*a[11]*a[13] + a[8]*a[1]*a[15] - a[8]*a[3]*a[13] - a[12]*a[1]*a[11] + a[12]*a[3]*a[9]
+    out.m[13] = a[0]*a[9]*a[14] - a[0]*a[10]*a[13] - a[8]*a[1]*a[14] + a[8]*a[2]*a[13] + a[12]*a[1]*a[10] - a[12]*a[2]*a[9]
+    out.m[2] = a[1]*a[6]*a[15] - a[1]*a[7]*a[14] - a[5]*a[2]*a[15] + a[5]*a[3]*a[14] + a[13]*a[2]*a[7] - a[13]*a[3]*a[6]
+    out.m[6] = -a[0]*a[6]*a[15] + a[0]*a[7]*a[14] + a[4]*a[2]*a[15] - a[4]*a[3]*a[14] - a[12]*a[2]*a[7] + a[12]*a[3]*a[6]
+    out.m[10] = a[0]*a[5]*a[15] - a[0]*a[7]*a[13] - a[4]*a[1]*a[15] + a[4]*a[3]*a[13] + a[12]*a[1]*a[7] - a[12]*a[3]*a[5]
+    out.m[14] = -a[0]*a[5]*a[14] + a[0]*a[6]*a[13] + a[4]*a[1]*a[14] - a[4]*a[2]*a[13] - a[12]*a[1]*a[6] + a[12]*a[2]*a[5]
+    out.m[3] = -a[1]*a[6]*a[11] + a[1]*a[7]*a[10] + a[5]*a[2]*a[11] - a[5]*a[3]*a[10] - a[9]*a[2]*a[7] + a[9]*a[3]*a[6]
+    out.m[7] = a[0]*a[6]*a[11] - a[0]*a[7]*a[10] - a[4]*a[2]*a[11] + a[4]*a[3]*a[10] + a[8]*a[2]*a[7] - a[8]*a[3]*a[6]
+    out.m[11] = -a[0]*a[5]*a[11] + a[0]*a[7]*a[9] + a[4]*a[1]*a[11] - a[4]*a[3]*a[9] - a[8]*a[1]*a[7] + a[8]*a[3]*a[5]
+    out.m[15] = a[0]*a[5]*a[10] - a[0]*a[6]*a[9] - a[4]*a[1]*a[10] + a[4]*a[2]*a[9] + a[8]*a[1]*a[6] - a[8]*a[2]*a[5]
+    float det = a[0] * out.m[0] + a[1] * out.m[4] + a[2] * out.m[8] + a[3] * out.m[12]
+    float bound = ColumnBound(a)
+    if (!(math.Abs(det) > 0.000000001 * bound)) { return MIdentity() }   // singular (or NaN)
+    float invDet = 1.0 / det
+    for (int i = 0; i < 16; i++) { out.m[i] *= invDet }
+    return out
+}
+
+// TryInvert (Transform.cpp): the inverse of an affine matrix, false when it has none.
+public function TryInvert(Mat4 m, ref Mat4 out) -> bool {
+    float det = Determinant(m)
+    float bound = ColumnBound(m.m)
+    if (!(math.Abs(det) > 0.000000001 * bound)) { return false }
+    out = Inverse(m)
+    return true
+}
+
+// Undo a scale axis by axis; a collapsed axis (0) reads `whenCollapsed`.
+function Unscale(float v, float scale, float whenCollapsed) -> float {
+    return if (math.Abs(scale) > 0.000000000001) v / scale else whenCollapsed
+}
+
+function SameBits3(v3.Vec3 a, v3.Vec3 b) -> bool {
+    return math.Bits(a.x) == math.Bits(b.x) && math.Bits(a.y) == math.Bits(b.y) && math.Bits(a.z) == math.Bits(b.z)
+}
+function SameBitsQ(Quat a, Quat b) -> bool {
+    return math.Bits(a.x) == math.Bits(b.x) && math.Bits(a.y) == math.Bits(b.y) && math.Bits(a.z) == math.Bits(b.z) &&
+           math.Bits(a.w) == math.Bits(b.w)
+}
+
+struct Node {
+    internal v3.Vec3 lp            // localPosition
+    internal Quat lr               // localRotation
+    internal v3.Vec3 ls            // localScale
+    internal int parent            // -1: a root
+    internal List<int> kids        // children in order; -1 is a hole (see DropChild)
+    internal unsigned long slot    // this transform's index in its parent's kids
+    internal unsigned int tombs    // holes in kids
+    // the world cache and what it was built from
+    internal Mat4 world
+    internal Quat wRot
+    internal v3.Vec3 wScale
+    internal v3.Vec3 wP
+    internal Quat wR
+    internal v3.Vec3 wS
+    internal int wParent
+    internal unsigned long wParentStamp
+    internal unsigned long wStamp
+    internal bool wValid
+}
+
+public struct Tree {
+    internal List<Node> nodes
+    internal unsigned long stamp       // g_worldStamp
+    public unsigned long walkSteps     // Transform::WorldWalkSteps
+    public unsigned long rebuilds      // Transform::WorldRebuilds
+    public unsigned long childWork     // Transform::ChildListWork
+
+    // A new root transform at the origin, unturned, scale 1; its number.
+    public function Add(ref this) -> int {
+        nodes.Push(Node { lp = v3.V(0.0, 0.0, 0.0), lr = QIdentity(), ls = v3.V(1.0, 1.0, 1.0), parent = -1,
+                          kids = List<int>(), slot = 0, tombs = 0, world = MIdentity(), wRot = QIdentity(),
+                          wScale = v3.V(1.0, 1.0, 1.0), wP = v3.V(0.0, 0.0, 0.0), wR = QIdentity(),
+                          wS = v3.V(0.0, 0.0, 0.0), wParent = -1, wParentStamp = 0, wStamp = 0, wValid = false })
+        return (nodes.Length() - 1) as int
+    }
+
+    public function Count(this) -> int { return nodes.Length() as int }
+    public function Parent(this, int i) -> int { return nodes[i as unsigned long].parent }
+    public function LocalPosition(this, int i) -> v3.Vec3 { return nodes[i as unsigned long].lp }
+    public function LocalRotation(this, int i) -> Quat { return nodes[i as unsigned long].lr }
+    public function LocalScale(this, int i) -> v3.Vec3 { return nodes[i as unsigned long].ls }
+    // The public fields, written directly (as `t->localPosition = ...` in C++).
+    public function SetLocalPosition(ref this, int i, v3.Vec3 p) { nodes[i as unsigned long].lp = p }
+    public function SetLocalRotation(ref this, int i, Quat r) { nodes[i as unsigned long].lr = r }
+    public function SetLocalScale(ref this, int i, v3.Vec3 s) { nodes[i as unsigned long].ls = s }
+
+    // ---- the world cache ----
+
+    // RefreshWorld: bring transform i's own cache up to date; its parent's must be current.
+    function RefreshWorld(ref this, int i) {
+        int p = nodes[i as unsigned long].parent
+        unsigned long ps = 0
+        if (p >= 0) { ps = nodes[p as unsigned long].wStamp }
+        if (nodes[i as unsigned long].wValid && nodes[i as unsigned long].wParent == p && nodes[i as unsigned long].wParentStamp == ps && SameBits3(nodes[i as unsigned long].wP, nodes[i as unsigned long].lp) &&
+            SameBitsQ(nodes[i as unsigned long].wR, nodes[i as unsigned long].lr) && SameBits3(nodes[i as unsigned long].wS, nodes[i as unsigned long].ls)) {
+            return
+        }
+        rebuilds++
+        v3.Vec3 lp = nodes[i as unsigned long].lp
+        Quat lr = nodes[i as unsigned long].lr
+        v3.Vec3 ls = nodes[i as unsigned long].ls
+        Mat4 local = TRS(lp, lr, ls)
+        if (p >= 0) {
+            nodes[i as unsigned long].world = MMul(nodes[p as unsigned long].world, local)
+            nodes[i as unsigned long].wRot = QNormalized(QMul(nodes[p as unsigned long].wRot, lr))
+            v3.Vec3 pws = nodes[p as unsigned long].wScale
+            nodes[i as unsigned long].wScale = v3.V(pws.x * ls.x, pws.y * ls.y, pws.z * ls.z)
+        } else {
+            nodes[i as unsigned long].world = local
+            nodes[i as unsigned long].wRot = lr
+            nodes[i as unsigned long].wScale = ls
+        }
+        nodes[i as unsigned long].wP = lp
+        nodes[i as unsigned long].wR = lr
+        nodes[i as unsigned long].wS = ls
+        nodes[i as unsigned long].wParent = p
+        nodes[i as unsigned long].wParentStamp = ps
+        stamp++
+        nodes[i as unsigned long].wStamp = stamp
+        nodes[i as unsigned long].wValid = true
+    }
+
+    // ChainIsCurrent: every transform from i to the root matches what its cache was built from.
+    function ChainIsCurrent(ref this, int i) -> bool {
+        unsigned long steps = 0
+        bool current = true
+        int t = i
+        while (t >= 0) {
+            steps++
+            int p = nodes[t as unsigned long].parent
+            if (!nodes[t as unsigned long].wValid || nodes[t as unsigned long].wParent != p || (p >= 0 && nodes[t as unsigned long].wParentStamp != nodes[p as unsigned long].wStamp) ||
+                !SameBits3(nodes[t as unsigned long].wP, nodes[t as unsigned long].lp) || !SameBitsQ(nodes[t as unsigned long].wR, nodes[t as unsigned long].lr) ||
+                !SameBits3(nodes[t as unsigned long].wS, nodes[t as unsigned long].ls)) {
+                current = false
+                break
+            }
+            t = p
+        }
+        walkSteps += steps
+        return current
+    }
+
+    // WorldCache: check the chain; if anything changed, rebuild root first down to i.
+    function WorldCache(ref this, int i) -> Mat4 {
+        if (ChainIsCurrent(i)) { return nodes[i as unsigned long].world }
+        var chain = List<int>()
+        int t = i
+        while (t >= 0) {
+            chain.Push(t)
+            t = nodes[t as unsigned long].parent
+        }
+        walkSteps += chain.Length()
+        unsigned long k = chain.Length()
+        while (k > 1) {
+            k--
+            RefreshWorld(chain[k])
+        }
+        RefreshWorld(i)
+        return nodes[i as unsigned long].world
+    }
+
+    public function LocalToWorldMatrix(ref this, int i) -> Mat4 { return WorldCache(i) }
+    public function WorldVersion(ref this, int i) -> unsigned long {
+        WorldCache(i)
+        return nodes[i as unsigned long].wStamp
+    }
+
+    public function Position(ref this, int i) -> v3.Vec3 {
+        int p = nodes[i as unsigned long].parent
+        if (p < 0) { return nodes[i as unsigned long].lp }
+        return MultiplyPoint(WorldCache(p), nodes[i as unsigned long].lp)
+    }
+    public function Rotation(ref this, int i) -> Quat {
+        if (nodes[i as unsigned long].parent < 0) { return nodes[i as unsigned long].lr }
+        WorldCache(i)
+        return nodes[i as unsigned long].wRot
+    }
+    public function LossyScale(ref this, int i) -> v3.Vec3 {
+        if (nodes[i as unsigned long].parent < 0) { return nodes[i as unsigned long].ls }
+        WorldCache(i)
+        return nodes[i as unsigned long].wScale
+    }
+
+    // ReadWorldPose: the three with one check of the chain.
+    function ReadWorldPose(ref this, int i, ref v3.Vec3 pos, ref Quat rot, ref v3.Vec3 scale) {
+        int p = nodes[i as unsigned long].parent
+        if (p < 0) {
+            pos = nodes[i as unsigned long].lp
+            rot = nodes[i as unsigned long].lr
+            scale = nodes[i as unsigned long].ls
+            return
+        }
+        pos = MultiplyPoint(WorldCache(p), nodes[i as unsigned long].lp)
+        RefreshWorld(i)
+        rot = nodes[i as unsigned long].wRot
+        scale = nodes[i as unsigned long].wScale
+    }
+
+    // WorldToParentLocal: a world point in the parent's frame.
+    function WorldToParentLocal(ref this, int i, v3.Vec3 worldPos) -> v3.Vec3 {
+        int p = nodes[i as unsigned long].parent
+        var inv = MIdentity()
+        if (TryInvert(WorldCache(p), ref inv)) { return MultiplyPoint(inv, worldPos) }
+        v3.Vec3 parentPos = Position(p)
+        Quat invRotation = QConjugate(Rotation(p))
+        v3.Vec3 parentScale = LossyScale(p)
+        v3.Vec3 rel = QRotate(invRotation, worldPos - parentPos)
+        v3.Vec3 lp = nodes[i as unsigned long].lp
+        return v3.V(Unscale(rel.x, parentScale.x, lp.x), Unscale(rel.y, parentScale.y, lp.y),
+                    Unscale(rel.z, parentScale.z, lp.z))
+    }
+
+    // ---- world-space setters and conversions ----
+
+    public function SetPosition(ref this, int i, v3.Vec3 worldPos) {
+        if (nodes[i as unsigned long].parent < 0) {
+            nodes[i as unsigned long].lp = worldPos
+            return
+        }
+        nodes[i as unsigned long].lp = WorldToParentLocal(i, worldPos)
+    }
+    public function SetRotation(ref this, int i, Quat worldRot) {
+        int p = nodes[i as unsigned long].parent
+        if (p < 0) {
+            nodes[i as unsigned long].lr = QNormalized(worldRot)
+            return
+        }
+        nodes[i as unsigned long].lr = QNormalized(QMul(QConjugate(Rotation(p)), worldRot))
+    }
+    public function SetLossyScale(ref this, int i, v3.Vec3 worldScale) {
+        int p = nodes[i as unsigned long].parent
+        v3.Vec3 ps = if (p >= 0) LossyScale(p) else v3.V(1.0, 1.0, 1.0)
+        if (ps.x != 0.0) { nodes[i as unsigned long].ls.x = worldScale.x / ps.x }
+        if (ps.y != 0.0) { nodes[i as unsigned long].ls.y = worldScale.y / ps.y }
+        if (ps.z != 0.0) { nodes[i as unsigned long].ls.z = worldScale.z / ps.z }
+    }
+    // Translate in Local (0) or World (1) space.
+    public function Translate(ref this, int i, v3.Vec3 delta, int space) {
+        if (space == 0) {
+            nodes[i as unsigned long].lp = nodes[i as unsigned long].lp + delta
+        } else if (space == 1) {
+            v3.Vec3 moved = Position(i) + delta
+            SetPosition(i, moved)
+        }
+    }
+
+    public function TransformPoint(ref this, int i, v3.Vec3 local) -> v3.Vec3 { return MultiplyPoint(WorldCache(i), local) }
+    public function TransformVector(ref this, int i, v3.Vec3 local) -> v3.Vec3 { return MultiplyVector(WorldCache(i), local) }
+    public function TransformDirection(ref this, int i, v3.Vec3 dir) -> v3.Vec3 { return QRotate(Rotation(i), dir) }
+    public function InverseTransformDirection(ref this, int i, v3.Vec3 dir) -> v3.Vec3 {
+        return QRotate(QConjugate(Rotation(i)), dir)
+    }
+    public function InverseTransformPoint(ref this, int i, v3.Vec3 world) -> v3.Vec3 {
+        Mat4 m = WorldCache(i)
+        var inv = MIdentity()
+        if (TryInvert(m, ref inv)) { return MultiplyPoint(inv, world) }
+        v3.Vec3 rel = QRotate(QConjugate(Rotation(i)), world - v3.V(m.m[12], m.m[13], m.m[14]))
+        v3.Vec3 sc = LossyScale(i)
+        return v3.V(Unscale(rel.x, sc.x, 0.0), Unscale(rel.y, sc.y, 0.0), Unscale(rel.z, sc.z, 0.0))
+    }
+    public function InverseTransformVector(ref this, int i, v3.Vec3 world) -> v3.Vec3 {
+        var inv = MIdentity()
+        if (TryInvert(WorldCache(i), ref inv)) { return MultiplyVector(inv, world) }
+        v3.Vec3 rel = QRotate(QConjugate(Rotation(i)), world)
+        v3.Vec3 sc = LossyScale(i)
+        return v3.V(Unscale(rel.x, sc.x, 0.0), Unscale(rel.y, sc.y, 0.0), Unscale(rel.z, sc.z, 0.0))
+    }
+
+    // ---- the child lists ----
+
+    function ReindexChildren(ref this, int i, unsigned long from) {
+        unsigned long n = nodes[i as unsigned long].kids.Length()
+        for (unsigned long k = from; k < n; k++) {
+            int c = nodes[i as unsigned long].kids[k]
+            if (c >= 0) { nodes[c as unsigned long].slot = k }
+        }
+        if (from < n) { childWork += n - from }
+    }
+
+    // SettleChildren: sweep the holes out and renumber the slots.
+    function SettleChildren(ref this, int i) {
+        if (nodes[i as unsigned long].tombs == 0) { return }
+        unsigned long n = nodes[i as unsigned long].kids.Length()
+        unsigned long w = 0
+        for (unsigned long r = 0; r < n; r++) {
+            int c = nodes[i as unsigned long].kids[r]
+            if (c < 0) { continue }
+            nodes[i as unsigned long].kids[w] = c
+            nodes[c as unsigned long].slot = w
+            w++
+        }
+        childWork += n
+        while (nodes[i as unsigned long].kids.Length() > w) { nodes[i as unsigned long].kids.Pop() }
+        nodes[i as unsigned long].tombs = 0
+    }
+
+    // DropChild: `child` leaves i's list; the order of the rest is kept.
+    function DropChild(ref this, int i, int child) {
+        unsigned long n = nodes[i as unsigned long].kids.Length()
+        unsigned long at = nodes[child as unsigned long].slot
+        if (at >= n || nodes[i as unsigned long].kids[at] != child) {
+            childWork += n
+            bool found = false
+            for (unsigned long k = 0; k < n; k++) {
+                if (nodes[i as unsigned long].kids[k] == child) {
+                    at = k
+                    found = true
+                    break
+                }
+            }
+            if (!found) { return }
+        }
+        childWork++
+        unsigned int holes = nodes[i as unsigned long].tombs
+        if (at + 1 == n) {   // the last one: nothing to move (and the holes just before it go with it)
+            nodes[i as unsigned long].kids.Pop()
+            unsigned int left = holes
+            while (nodes[i as unsigned long].kids.Length() > 0 && nodes[i as unsigned long].kids[nodes[i as unsigned long].kids.Length() - 1] < 0) {
+                nodes[i as unsigned long].kids.Pop()
+                left--
+                childWork++
+            }
+            if (left != holes) { nodes[i as unsigned long].tombs = left }
+            return
+        }
+        if (holes == 0 && n < HOLE_MIN) {   // a short list: erase
+            for (unsigned long k = at; k + 1 < n; k++) { nodes[i as unsigned long].kids[k] = nodes[i as unsigned long].kids[k + 1] }
+            nodes[i as unsigned long].kids.Pop()
+            childWork += (n - 1) - at
+            ReindexChildren(i, at)
+            return
+        }
+        nodes[i as unsigned long].kids[at] = -1   // a long list: leave a hole, sweep the holes out in bulk
+        nodes[i as unsigned long].tombs = holes + 1
+        if (((holes + 1) as unsigned long) * 2 > n) { SettleChildren(i) }
+    }
+
+    public function ChildCount(this, int i) -> int { return (nodes[i as unsigned long].kids.Length() as int) - (nodes[i as unsigned long].tombs as int) }
+    // The child at `index` in sibling order, or -1.
+    public function GetChild(ref this, int i, int index) -> int {
+        SettleChildren(i)
+        if (index >= 0 && index < (nodes[i as unsigned long].kids.Length() as int)) { return nodes[i as unsigned long].kids[index as unsigned long] }
+        return -1
+    }
+
+    // SetParent (-1: make it a root). False (nothing changes) for itself or one of its descendants.
+    public function SetParent(ref this, int i, int parent, bool worldPositionStays) -> bool {
+        if (parent == nodes[i as unsigned long].parent) { return true }
+        if (parent >= 0) {
+            if (parent == i) { return false }
+            if (ChildCount(i) > 0) {
+                int t = parent
+                while (t >= 0) {
+                    if (t == i) { return false }
+                    t = nodes[t as unsigned long].parent
+                }
+            }
+        }
+        v3.Vec3 world = v3.V(0.0, 0.0, 0.0)
+        v3.Vec3 worldScale = v3.V(0.0, 0.0, 0.0)
+        Quat worldRot = QIdentity()
+        if (worldPositionStays) { ReadWorldPose(i, ref world, ref worldRot, ref worldScale) }
+        if (nodes[i as unsigned long].parent >= 0) { DropChild(nodes[i as unsigned long].parent, i) }
+        nodes[i as unsigned long].parent = parent
+        if (parent >= 0) {
+            nodes[i as unsigned long].slot = nodes[parent as unsigned long].kids.Length()
+            nodes[parent as unsigned long].kids.Push(i)
+        }
+        if (worldPositionStays) {
+            v3.Vec3 ps = v3.V(1.0, 1.0, 1.0)
+            if (parent >= 0) {
+                Mat4 parentWorld = WorldCache(parent)
+                var inverse = MIdentity()
+                nodes[i as unsigned long].lp = if (TryInvert(parentWorld, ref inverse)) MultiplyPoint(inverse, world) else WorldToParentLocal(i, world)
+                nodes[i as unsigned long].lr = QNormalized(QMul(QConjugate(nodes[parent as unsigned long].wRot), worldRot))
+                ps = nodes[parent as unsigned long].wScale
+            } else {
+                nodes[i as unsigned long].lp = world
+                nodes[i as unsigned long].lr = QNormalized(worldRot)
+            }
+            if (ps.x != 0.0) { nodes[i as unsigned long].ls.x = worldScale.x / ps.x }
+            if (ps.y != 0.0) { nodes[i as unsigned long].ls.y = worldScale.y / ps.y }
+            if (ps.z != 0.0) { nodes[i as unsigned long].ls.z = worldScale.z / ps.z }
+        }
+        return true
+    }
+
+    // Position among the siblings; -1 for a root (a root's order is the scene's, which this tree does not hold).
+    public function GetSiblingIndex(ref this, int i) -> int {
+        int p = nodes[i as unsigned long].parent
+        if (p < 0) { return -1 }
+        SettleChildren(p)
+        unsigned long n = nodes[p as unsigned long].kids.Length()
+        unsigned long s = nodes[i as unsigned long].slot
+        if (s < n && nodes[p as unsigned long].kids[s] == i) { return s as int }
+        for (unsigned long k = 0; k < n; k++) {
+            if (nodes[p as unsigned long].kids[k] == i) { return k as int }
+        }
+        return -1
+    }
+
+    // Move to sibling position `index` (clamped), keeping the others' order.
+    public function SetSiblingIndex(ref this, int i, int index) {
+        int cur = GetSiblingIndex(i)
+        if (cur < 0) { return }
+        int p = nodes[i as unsigned long].parent
+        int last = (nodes[p as unsigned long].kids.Length() as int) - 1
+        int to = if (index < 0) 0 else (if (index > last) last else index)
+        if (to == cur) { return }
+        // erase at cur, insert at to
+        if (to < cur) {
+            for (int k = cur; k > to; k--) { nodes[p as unsigned long].kids[k as unsigned long] = nodes[p as unsigned long].kids[(k - 1) as unsigned long] }
+        } else {
+            for (int k = cur; k < to; k++) { nodes[p as unsigned long].kids[k as unsigned long] = nodes[p as unsigned long].kids[(k + 1) as unsigned long] }
+        }
+        nodes[p as unsigned long].kids[to as unsigned long] = i
+        int lo = if (cur < to) cur else to
+        int hi = if (cur < to) to else cur
+        for (int k = lo; k <= hi; k++) { nodes[nodes[p as unsigned long].kids[k as unsigned long] as unsigned long].slot = k as unsigned long }
+        childWork += (hi - lo + 1) as unsigned long
+    }
+
+    // Swap `child` with its neighbour before (dir < 0) or after it.
+    public function MoveChild(ref this, int i, int child, int dir) {
+        if (child < 0) { return }
+        SettleChildren(i)
+        unsigned long n = nodes[i as unsigned long].kids.Length()
+        unsigned long at = nodes[child as unsigned long].slot
+        if (at >= n || nodes[i as unsigned long].kids[at] != child) {
+            bool found = false
+            for (unsigned long k = 0; k < n; k++) {
+                if (nodes[i as unsigned long].kids[k] == child) {
+                    at = k
+                    found = true
+                    break
+                }
+            }
+            if (!found) { return }
+        }
+        unsigned long j = at
+        if (dir < 0) {
+            if (at != 0) { j = at - 1 }
+        } else if (at + 1 < n) {
+            j = at + 1
+        }
+        if (at == j) { return }
+        int a = nodes[i as unsigned long].kids[at]
+        nodes[i as unsigned long].kids[at] = nodes[i as unsigned long].kids[j]
+        nodes[i as unsigned long].kids[j] = a
+        nodes[nodes[i as unsigned long].kids[at] as unsigned long].slot = at
+        nodes[nodes[i as unsigned long].kids[j] as unsigned long].slot = j
+    }
+
+    function FindKid(this, int i, int child, ref unsigned long at) -> bool {
+        for (unsigned long k = 0; k < nodes[i as unsigned long].kids.Length(); k++) {
+            if (nodes[i as unsigned long].kids[k] == child) {
+                at = k
+                return true
+            }
+        }
+        return false
+    }
+
+    function EraseKid(ref this, int i, unsigned long at) {
+        unsigned long n = nodes[i as unsigned long].kids.Length()
+        for (unsigned long k = at; k + 1 < n; k++) { nodes[i as unsigned long].kids[k] = nodes[i as unsigned long].kids[k + 1] }
+        nodes[i as unsigned long].kids.Pop()
+    }
+
+    function InsertKid(ref this, int i, unsigned long at, int child) {
+        nodes[i as unsigned long].kids.Push(child)
+        unsigned long k = nodes[i as unsigned long].kids.Length() - 1
+        while (k > at) {
+            nodes[i as unsigned long].kids[k] = nodes[i as unsigned long].kids[k - 1]
+            k--
+        }
+        nodes[i as unsigned long].kids[at] = child
+    }
+
+    // Move `child` to the front or the back of i's children.
+    public function MoveChildToEdge(ref this, int i, int child, bool toFront) {
+        SettleChildren(i)
+        unsigned long from = 0
+        if (!FindKid(i, child, ref from)) { return }
+        EraseKid(i, from)
+        if (toFront) {
+            InsertKid(i, 0, child)
+        } else {
+            nodes[i as unsigned long].kids.Push(child)
+        }
+        ReindexChildren(i, if (toFront) 0 else from)
+    }
+
+    // Put `child` just before or after `anchor` (at the end when `anchor` is not a child).
+    public function ReorderChild(ref this, int i, int child, int anchor, bool after) {
+        if (child == anchor) { return }
+        SettleChildren(i)
+        unsigned long rm = 0
+        if (!FindKid(i, child, ref rm)) { return }
+        EraseKid(i, rm)
+        unsigned long at = 0
+        if (!FindKid(i, anchor, ref at)) {
+            nodes[i as unsigned long].kids.Push(child)
+        } else {
+            if (after) { at++ }
+            InsertKid(i, at, child)
+        }
+        ReindexChildren(i, 0)
+    }
+
+    // Make every child a root, keeping each one's world pose.
+    public function DetachChildren(ref this, int i) {
+        SettleChildren(i)
+        unsigned long n = nodes[i as unsigned long].kids.Length()
+        if (n == 0) { return }
+        var pos = List<v3.Vec3>()
+        var scl = List<v3.Vec3>()
+        var rot = List<Quat>()
+        for (unsigned long k = 0; k < n; k++) {
+            int c = nodes[i as unsigned long].kids[k]
+            pos.Push(Position(c))
+            scl.Push(LossyScale(c))
+            rot.Push(Rotation(c))
+        }
+        var kids = List<int>()
+        for (unsigned long k = 0; k < n; k++) { kids.Push(nodes[i as unsigned long].kids[k]) }
+        while (nodes[i as unsigned long].kids.Length() > 0) { nodes[i as unsigned long].kids.Pop() }
+        for (unsigned long k = 0; k < n; k++) {
+            int c = kids[k]
+            nodes[c as unsigned long].parent = -1
+            nodes[c as unsigned long].lp = pos[k]
+            nodes[c as unsigned long].lr = QNormalized(rot[k])
+            nodes[c as unsigned long].ls = scl[k]
+        }
+        childWork += n
+    }
+
+    public function IsChildOf(this, int i, int ancestor) -> bool {
+        if (ancestor < 0) { return false }
+        int t = i
+        while (t >= 0) {
+            if (t == ancestor) { return true }
+            t = nodes[t as unsigned long].parent
+        }
+        return false
+    }
+    public function Root(this, int i) -> int {
+        int t = i
+        while (nodes[t as unsigned long].parent >= 0) { t = nodes[t as unsigned long].parent }
+        return t
+    }
+    public function Depth(this, int i) -> int {
+        int n = 0
+        int t = nodes[i as unsigned long].parent
+        while (t >= 0) {
+            n++
+            t = nodes[t as unsigned long].parent
+        }
+        return n
+    }
+}
+
+public function NewTree() -> Tree {
+    return Tree { nodes = List<Node>(), stamp = 0, walkSteps = 0, rebuilds = 0, childWork = 0 }
+}

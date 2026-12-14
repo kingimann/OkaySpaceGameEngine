@@ -1,0 +1,1 @@
+bad/fs_walk_without_try.okay:3:15: error OS2090: `Walk` can fail with IoError, and the error cannot be ignored: write `try Walk(..)` to pass it on, or `Walk(..) catch value` to use a value instead

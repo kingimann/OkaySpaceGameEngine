@@ -1,0 +1,51 @@
+// design note 155 (C-2): a constant array declared inside a function, as one declared outside: read only, `length`,
+// `foreach`, copied into a variable to be changed; its name is seen to the end of its block.
+const int BASE = 10
+
+struct P {
+    public int x
+    public int y
+}
+
+function Score(int i) -> int {
+    const int[] kTable = [3, 1, 4, 1, 5]
+    return kTable[i] * BASE
+}
+
+function Sum() -> long {
+    const long[4] kW = [1, 2, 3, BASE]
+    long s = 0
+    foreach (w in kW) {
+        s += w
+    }
+    return s
+}
+
+function Points() -> int {
+    const P[] kPoints = [P { x = 1, y = 2 }, P { x = 3, y = 4 }]
+    return kPoints[1].x + kPoints[0].y + kPoints.length as int
+}
+
+function Twice() -> int {
+    if (BASE > 0) {
+        const int[] kTable = [7, 8]   // another constant of the same name, in another block
+        var copy = kTable
+        copy[0] = 70
+        return copy[0] + kTable[0]
+    }
+    return 0
+}
+
+function Apply(int k) -> int {
+    var f = (int v) => {
+        const int[] kSteps = [1, 10, 100]
+        return v * kSteps[2]
+    }
+    return f(k)
+}
+
+print(Score(2))
+print(Sum())
+print(Points())
+print(Twice())
+print(Apply(3))

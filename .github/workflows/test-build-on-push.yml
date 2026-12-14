@@ -1,7 +1,8 @@
 # Starts a test build (dev-build.yml, the dev channel) by itself, so the owner gets a new test build as work lands
 # (owner, 2026-11-25: "i want new test runs consistently as your pushing prs"):
-#   * every push to main: a test build of main;
-#   * every pull request push whose PR checks finished green (the "CI" run of the pull_request event): a test build of that PR's branch.
+#   * every push to main: a test build of main.
+# Green pull requests no longer start one by themselves (owner, 2026-12-07: they piled up on GitHub's machines and made the owner's
+# own test build wait for hours). A test build of a branch is started by hand (dev-build.yml, workflow_dispatch).
 # It only dispatches dev-build.yml from main (the reviewed copy, which alone may publish; docs/release/release_channels.md "Test builds").
 # workflow_run and push both run THIS file as it is on main, so a pull request cannot change what this starts. Nothing typed by anyone is
 # pasted into a shell script: the branch and the title go through environment variables and are reduced to plain letters before use.
@@ -14,9 +15,6 @@ name: Start test builds
 on:
   push:
     branches: [main]
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
 
 permissions:
   actions: write          # to dispatch dev-build.yml
@@ -27,12 +25,8 @@ jobs:
     name: Start a test build
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # A push to main, or a green PR check run from a branch of this repository (never a fork).
-    if: >-
-      github.event_name == 'push' ||
-      (github.event.workflow_run.event == 'pull_request' &&
-       github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+    # A push to main only.
+    if: github.event_name == 'push'
     steps:
       # The scripts of main (this file's own commit), never the pull request's copy.
       - uses: actions/checkout@v6

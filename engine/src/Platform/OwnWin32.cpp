@@ -640,6 +640,11 @@ public:
         CloseClipboard();
         return ok;
     }
+    // The Mouse settings' double-click speed (user32's GetDoubleClickTime, milliseconds; 500 by default, 200 to 5000 allowed there).
+    double DoubleClickSeconds() override {
+        const UINT ms = GetDoubleClickTime();
+        return (ms >= 50 && ms <= 10000) ? ms / 1000.0 : 0.5;
+    }
     std::string GetClipboardText() override {
         std::string out;
         if (!m_inited || !OpenClipboard(nullptr)) return out;

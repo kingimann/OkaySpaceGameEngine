@@ -1,0 +1,9 @@
+// Two loops of one name, one inside the other, in a function that never runs (OS2260, design note 141).
+function Never() {
+    a: for i in 0..2 {
+        a: for j in 0..2 {
+            print(j)
+        }
+    }
+}
+print("ran")

@@ -145,7 +145,10 @@ done
 # files are also copied to Tools\okay\ for reading and for the VS Code extension. If it cannot be built here, the script
 # runner above stays and says plainly that `build` is not in it. OKAY_DIST_NATIVE_OKAYSCRIPT=0 skips it.
 if [ "${OKAY_DIST_NATIVE_OKAYSCRIPT:-1}" != "0" ]; then
-    if OKAYSCRIPT_OUT="$(cd "$BUILD_DIR" && pwd)/okayscript-native" JOBS="$JOBS" bash okayscript/native/build.sh --windows &&
+    # the host okayscript the CMake build made (cmake/OkayScriptSystems.cmake) writes okay.math's object (design note 235)
+    host=""
+    if [ -x "$BUILD_DIR/okayscript-native/okayscript" ]; then host="$(cd "$BUILD_DIR" && pwd)/okayscript-native/okayscript"; fi
+    if OKAYSCRIPT_HOST="$host" OKAYSCRIPT_OUT="$(cd "$BUILD_DIR" && pwd)/okayscript-native" JOBS="$JOBS" bash okayscript/native/build.sh --windows &&
        [ "$(head -c2 "$BUILD_DIR/okayscript-native/okayscript.exe")" = "MZ" ]; then
         cp "$BUILD_DIR/okayscript-native/okayscript.exe" "$OUT_DIR/Tools/okayscript.exe"
         mkdir -p "$OUT_DIR/Tools/okay"
@@ -233,10 +236,14 @@ node_playground
 obj_texture_paths
 okayscript_ai
 okayscript_async
+okayscript_audio
+okayscript_core
 okayscript_bytecode
 okayscript_native
 okayscript_old_project
+okayscript_stream
 okayscript_net
+okayscript_scene
 old_project
 own_readers
 own_wav
@@ -282,6 +289,30 @@ done
 # are for objects linked into C++ only.
 cp okayscript/engine/ai/grid_path.okay okayscript/engine/ai/perception.okay okayscript/engine/ai/navmesh.okay \
    "$OUT_DIR/examples/okayscript_ai/"
+# examples/okayscript_audio/audio_demo.okay imports the audio ports (spatial effects, mixer arithmetic) the same way
+# (docs/try_it/osaudio-*.md; the WAV decoder is okay.audio, in the standard library); again not their *_c.okay C interfaces.
+cp okayscript/engine/audio/spatial_fx.okay okayscript/engine/audio/mixer_math.okay "$OUT_DIR/examples/okayscript_audio/"
+# examples/okayscript_stream/stream_demo.okay imports the engine's OkayScript ports of the streaming grid, LOD choice and
+# mip budget the same way (docs/try_it.md, "osstream"); not their *_c.okay C interfaces.
+cp okayscript/engine/stream/streaming_grid.okay okayscript/engine/stream/lod.okay okayscript/engine/stream/mip_budget.okay \
+   "$OUT_DIR/examples/okayscript_stream/"
+# examples/okayscript_core imports the engine's OkayScript Core ports: text_demo.okay the text helpers and the CSS colour
+# reader (`import engine.core.text_util`), config_demo.okay JSON, the tolerant float reader and the command line,
+# timers_demo.okay the Countdown and Cooldown timers, assets_demo.okay the save-file text, the import settings and data assets
+# (`import engine.core.save_text`), found in engine/core beside the programs (docs/try_it/oscore-*.md, oscore2-*.md, oscore3-*.md). Not their
+# *_c.okay C interfaces: those are for objects linked into C++ only.
+mkdir -p "$OUT_DIR/examples/okayscript_core/engine/core"
+cp okayscript/engine/core/text_util.okay okayscript/engine/core/css_color.okay okayscript/engine/core/save_text.okay \
+   okayscript/engine/core/import_settings.okay okayscript/engine/core/cxx_stream.okay okayscript/engine/core/data_asset.okay \
+   okayscript/engine/core/json.okay okayscript/engine/core/tolerant_numbers.okay okayscript/engine/core/command_line.okay \
+   okayscript/engine/core/countdown.okay "$OUT_DIR/examples/okayscript_core/engine/core/"
+# examples/okayscript_scene/transform_demo.okay imports the engine's OkayScript transform port (`import transform_tree`),
+# objects_demo.okay its object ids and component lists (`import component_lists`),
+# and the vector maths it uses (`import engine.math.vec3`, found as engine/math/vec3.okay beside the importing file),
+# docs/try_it/osscene-*.md.
+cp okayscript/engine/scene/transform_tree.okay okayscript/engine/scene/component_lists.okay "$OUT_DIR/examples/okayscript_scene/"
+mkdir -p "$OUT_DIR/examples/okayscript_scene/engine/math"
+cp okayscript/engine/math/vec3.okay "$OUT_DIR/examples/okayscript_scene/engine/math/"
 # The texture the obj_texture_paths cubes name (the same starter file that ships in Assets/Textures).
 cp assets/textures/grid.png "$OUT_DIR/examples/obj_texture_paths/"
 
@@ -350,7 +381,7 @@ examples/ example scenes to try: in the editor use File > Open and pick
                         examples\ui_text\ui_text.okayscene (a nameplate over each of
                         two characters and a sign with rich text; keys 1 2 3 H), or
                         examples\ui_quality\ui_quality.okayscene (the same UI card at 1x, 1.5x
-                        and 2x; Lighting > UI Font > UI Quality switches the old look back on).
+                        and 2x; UI Theme > Text in this scene > UI quality switches the old look back on).
                         examples\wind\wind.okayscene (trees, grass, a flag and leaves in the
                         wind, a box the gusts push, and a wind sound).
                         examples\active_ragdoll\active_ragdoll.okayscene (a character that

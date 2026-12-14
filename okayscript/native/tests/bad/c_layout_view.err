@@ -1,0 +1,1 @@
+bad/c_layout_view.okay:6:17: error OS2130: `name` of the @c_layout struct Named cannot be a string_view: a string_view is a pointer and a length, two values C has no one type for; use ptr<unsigned char> and a length

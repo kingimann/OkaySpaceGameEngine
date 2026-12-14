@@ -1,0 +1,103 @@
+module okay.http.pattern
+
+// okay.http.pattern: the path patterns of okay.http.router (a server's routes) and okay.web.route (a page's routes in
+// the browser), so both read and match a pattern by the same rules:
+//
+//   List<string> parts = List<string>()
+//   pattern.Parse("/users/:id/files/*rest", ref parts)   true: the pattern is good
+//   pattern.Params p = pattern.Params()
+//   pattern.Matches(parts, segments, ref p)               segments: the path cut by okay.http.form's Segments
+//   p.Get("id")
+//
+// A pattern is a path ("/...") whose segments are words to match exactly, ":name" (any one segment) or, as the last
+// segment, "*name" (the rest of the path, its segments joined with '/', maybe empty). Empty segments ("//", a trailing
+// '/') are left out, as form.Segments leaves them out of a path.
+//
+// Our own code and design (it was okay.http.router's, moved here so the browser's router uses the same rules).
+
+// The named parts of the path a pattern matched.
+public struct Params {
+    internal List<string> names
+    internal List<string> values
+
+    public constructor() {
+        names = List<string>()
+        values = List<string>()
+    }
+    public function Count(this) -> unsigned long {
+        return names.Length()
+    }
+    // The part called `name` (":name" or "*name" in the pattern), or none.
+    public function Get(this, string_view name) -> string_view? {
+        for (unsigned long i = 0; i < names.Length(); i++) {
+            if (names[i].AsStr() == name) {
+                return values[i].AsStr()
+            }
+        }
+        return None
+    }
+}
+
+// The segments of `pattern` added to `out` (":name" and "*name" as written). False (and `out` unchanged) when the
+// pattern is not a path ("/..."), has an empty name (":" or "*" alone), or a "*name" before its last segment.
+public function Parse(string_view pattern, ref List<string> out) -> bool {
+    if (pattern.length == 0 || pattern[0] != 47) {
+        return false
+    }
+    List<string> parts = List<string>()
+    unsigned long start = 1
+    while (start <= pattern.length) {
+        unsigned long end = start
+        while (end < pattern.length && pattern[end] != 47) {
+            end++
+        }
+        if (end > start) {
+            string_view seg = pattern[start..end]
+            if ((seg[0] == 58 || seg[0] == 42) && seg.length == 1) {
+                return false
+            }
+            parts.Push(string(seg))
+        }
+        start = end + 1
+    }
+    for (unsigned long i = 0; i + 1 < parts.Length(); i++) {
+        if (parts[i].AsStr()[0] == 42) {
+            return false
+        }
+    }
+    foreach (part in parts) {
+        out.Push(string(part.AsStr()))
+    }
+    return true
+}
+
+// Do the path's segments match the pattern's parts (from Parse)? The named parts go into `p`.
+public function Matches(List<string> parts, List<string> segs, ref Params p) -> bool {
+    unsigned long i = 0
+    while (i < parts.Length()) {
+        string_view part = parts[i].AsStr()
+        if (part[0] == 42) {
+            string rest = string("")
+            for (unsigned long k = i; k < segs.Length(); k++) {
+                if (k > i) {
+                    rest.Append("/")
+                }
+                rest.Append(segs[k].AsStr())
+            }
+            p.names.Push(string(part[1..part.length]))
+            p.values.Push(rest)
+            return true
+        }
+        if (i >= segs.Length()) {
+            return false
+        }
+        if (part[0] == 58) {
+            p.names.Push(string(part[1..part.length]))
+            p.values.Push(string(segs[i].AsStr()))
+        } else if (part != segs[i].AsStr()) {
+            return false
+        }
+        i++
+    }
+    return i == segs.Length()
+}

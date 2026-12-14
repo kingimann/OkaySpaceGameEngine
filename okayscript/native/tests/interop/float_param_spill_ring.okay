@@ -1,0 +1,43 @@
+module float_param_spill_ring
+
+// A switch on module constants (a jump table) whose one case passes the float parameter `t` on to a call, in a
+// function with few other values. x86-64 gave every value an 8-byte frame slot but counted only the values in integer
+// operands, not a float parameter or a call's float argument, so the spill of `t` before the call landed on the slot
+// that held the caller's rbx: the caller then read through a float's bits (the Game UI port's RingStep crash).
+
+public const int KEYBOARD = 0
+public const int POINTER = 1
+public const int SCRIPT = 2
+public const int RESET = 3
+public const int SET_PULSE = 4
+public const int CLEAR_PULSE = 5
+
+public struct State {
+    public int source
+    public bool manualPulse
+    public float pulseTime
+}
+
+public function Visible(State s) -> bool { return s.source == 1 || s.source == 3 }
+public function Reset(ref State s) {
+    s.source = 0
+    s.manualPulse = false
+    s.pulseTime = 0.0
+}
+public function SetPulseTime(ref State s, float seconds) {
+    s.manualPulse = true
+    s.pulseTime = seconds
+}
+public function ClearManualPulse(ref State s) { s.manualPulse = false }
+
+public function Step(ref State s, int op, float t) {
+    switch (op) {
+    case KEYBOARD: s.source = 1
+    case POINTER: s.source = 2
+    case SCRIPT: s.source = 3
+    case RESET: Reset(ref s)
+    case SET_PULSE: SetPulseTime(ref s, t)
+    case CLEAR_PULSE: ClearManualPulse(ref s)
+    default: return
+    }
+}

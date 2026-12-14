@@ -80,6 +80,8 @@ How to build a game with the editor and the ready-made parts.
 - [OkayScript](scripting/scripting.md): the language guide and function reference.
 - [OkayScript bytecode machine](scripting/okayscript_vm.md): design note for the compiler and stack machine.
 - [OkayScript systems language](scripting/okayscript_systems_design.md): design note and stages for static types, native code and self-hosting.
+- [OkayScript capability tracker](design/okayscript_capabilities.md): the one tracker of what OkayScript can build (web, desktop, mobile, games, backends, databases, systems, automation, science, library, tools, interop, docs), the toolchain audit, and the roadmap in phases.
+- [OkayScript language completeness](../okayscript/LANGUAGE_COMPLETENESS.md): every language, library and tool feature with its status, tests, platforms and work order (audit of 2026-12-08).
 - [Visual Script format](scripting/visual_scripting.md) and [Visual Script clarity](scripting/visual_script_clarity.md).
 - [engine_api.md](engine_api.md): every function scripts can call (generated).
 - [visual_scripting_nodes.md](visual_scripting_nodes.md): every Visual Script node (generated).
@@ -144,6 +146,7 @@ How builds reach players and how the online services run.
 - [The updater](release/updater.md): checksums, all-or-nothing swap, rollback.
 - [Install, update and uninstall](release/install.md) and [Launcher versions](release/launcher_versions.md).
 - [Releasing on Steam](release/steam_release.md).
+- [Publishing Manager](release/publishing_manager.md): the launcher admin's storefront publishing core (Steam first; design record).
 - [Security](online/security.md), [Crash reports](online/crash_reports.md), [Account data](online/account_data.md), [Password reset](online/password-reset.md), [Member moderation](online/member_moderation.md).
 - [Net providers](online/net_providers.md) and [Photon](online/photon.md): extension points only, off by default.
 - [sql/](sql/): the database scripts.
@@ -188,7 +191,7 @@ Each folder has a `README.md` that lists every page with one line each.
 | [content/](content/README.md) | Getting models in: import, our own model readers, real-file tests. |
 | [release/](release/README.md) | Getting builds to players: build pipeline, packaging, releasing, channels, the updater, installing, downloadable content. |
 | [verification/](verification/README.md) | The owner's test checklists for the Windows release (generated). |
-| [design/](design/modular_gameplay_contracts.md) | The modular engine: [the design](design/modular_gameplay_contracts.md) and [the state of each stage](design/modular_status.md); Live Updates: [the foundations](design/live_updates.md); [the editor redesign plan](design/editor_redesign.md) (2026-11-29) (no folder README). |
+| [design/](design/modular_gameplay_contracts.md) | The modular engine: [the design](design/modular_gameplay_contracts.md) and [the state of each stage](design/modular_status.md); Live Updates: [the foundations](design/live_updates.md); [the editor redesign plan](design/editor_redesign.md) (2026-11-29); OkayBuilder (guided generation of visual scripts): [the design](design/okaybuilder.md) and [the audit of what exists](design/okaybuilder_audit.md); Claude in the editor: [the audit, stage 1 and the plan](design/claude_integration_audit.md) (2026-12-09); the automation system's [capability tracker](design/automation_capabilities.md) (2026-12-10); the [modeling expansion audit and plan](design/modeling_expansion.md) (2026-12-11) and its [benchmark baseline](design/modeling_benchmark.md); OkayScript's [developer workflow](design/okayscript_workflow.md): projects, templates, packages, the REPL (2026-12-12); the [OkayScript standard library audit and plan](design/okayscript_stdlib.md) (2026-12-12) (no folder README). |
 | [feature_map/](feature_map/README.md) | The hand-written feature map pages, one per area; the source of FEATURE_MAP.md and SYSTEMS.md. |
 | [try_it/](try_it/) | Old "how to try it" entries, the source of try_it.md. |
 

@@ -1,0 +1,12 @@
+module b
+
+function Kind<const int N>() -> int {
+    when N == int {
+        return 1
+    }
+    return 0
+}
+
+function main() {
+    print(Kind<2>())
+}

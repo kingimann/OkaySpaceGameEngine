@@ -298,7 +298,7 @@ unsigned int GLRenderer::RenderFrame(const Scene& scene, const Mat4& vp, const V
 
     // LOD / occlusion / batching for this camera, before shadows so casters use
     // the same mesh the colour pass will (a culled LOD does not cast).
-    visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore);
+    visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore, visibility::RenderViewId());
 
     // ---- Shadow-map depth pre-passes -------------------------------------------
     // Sun: one ortho cascade per tile of the sun atlas. Local lights: one
@@ -646,7 +646,7 @@ unsigned int GLRenderer::RenderFrame(const Scene& scene, const Mat4& vp, const V
         ObjU1f(m_uShininess, mr->shininess);
         ObjU1f(m_uUnlit, unlit ? 1.0f : 0.0f);
         ObjU1f(m_uReceive, mr->receiveShadows ? 1.0f : 0.0f);
-        ObjU1f(m_uShaderMode, (cust || custBad) ? 0.0f : (float)(int)mr->shader);
+        ObjU1f(m_uShaderMode, (cust || custBad || mr->shader == MeshRenderer::Shader::Hair) ? 0.0f : (float)(int)mr->shader);   // (Hair: OkayRenderer only)
         ObjU1f(m_uToonBands, (float)mr->toonBands);
         ObjU1f(m_uRimStr, mr->rimStrength);
         ObjU3f(m_uRimColor, mr->rimColor.r, mr->rimColor.g, mr->rimColor.b);

@@ -1,0 +1,4 @@
+long n = 1
+var f = () => n * 10
+n = 2
+print(f())

@@ -1,0 +1,15 @@
+// A method an `extend` writes again is refused (T-49, design note 213).
+struct Point {
+    public long x
+    public function Size(this) -> long {
+        return x
+    }
+}
+
+extend Point {
+    public function Size(this) -> long {
+        return x * 2
+    }
+}
+
+print(Point { x = 1 }.Size())

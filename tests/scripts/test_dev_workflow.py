@@ -95,7 +95,7 @@ check(dev.get("permissions") == {"contents": "read"}, "workflow permissions are 
 check(build.get("permissions") == {"contents": "read"}, "the build job has contents: read and nothing else")
 check(publish.get("permissions") == {"contents": "read", "pull-requests": "read"}, "the publish job only reads (contents, and the PRs for What's New)")
 for jn, j in jobs.items():
-    check(isinstance(j.get("timeout-minutes"), int) and 0 < j["timeout-minutes"] <= 60, "job %s has a timeout" % jn)
+    check(isinstance(j.get("timeout-minutes"), int) and 0 < j["timeout-minutes"] <= 90, "job %s has a timeout" % jn)
 check(set(jobs) == {"windows-exe", "publish"}, "two jobs: the build and the publish")
 check(publish.get("needs") in ("windows-exe", ["windows-exe"]), "publish needs the build")
 check(publish.get("concurrency", {}).get("group") == "dev-build-publish" and publish["concurrency"].get("cancel-in-progress") is False,
@@ -199,10 +199,17 @@ for name in copied:
     if name in relsteps and name in bsteps:
         check(relsteps[name] == bsteps[name], "copied step %r has drifted from release.yml: change both" % name)
 rc, dc = relsteps.get("Restore compiler cache", {}), bsteps.get("Restore compiler cache", {})
-check(rc.get("uses") == "actions/cache@v5" and dc.get("uses") == "actions/cache/restore@v5" and rc.get("with") == dc.get("with"),
-      "the compiler cache is restored with release.yml's key, never saved")
-check(not any(s.get("uses", "").startswith("actions/cache@") or s.get("uses", "").startswith("actions/cache/save@") and s.get("name") != "Save downloaded apt packages" for s in build["steps"]),
-      "no step saves the compiler cache")
+dw = dc.get("with", {})
+check(dc.get("uses") == "actions/cache/restore@v5" and dw.get("path") == rc.get("with", {}).get("path") == ".ccache"
+      and str(dw.get("key", "")).startswith("ccache-devmingw-") and "ccache-devmingw-" in str(dw.get("restore-keys", ""))
+      and "ccache-mingw-" in str(dw.get("restore-keys", "")),
+      "the test build restores its own compiler cache first, then the release job's")
+check(not str(rc.get("with", {}).get("restore-keys", "")).startswith("ccache-devmingw") and "devmingw" not in str(rc.get("with", {})),
+      "the release job never reads a test build's compiler cache")
+saves = [st for st in build["steps"] if st.get("uses", "").startswith("actions/cache/save@") and st.get("name") != "Save downloaded apt packages"]
+check(len(saves) == 1 and str(saves[0].get("with", {}).get("key", "")).startswith("ccache-devmingw-")
+      and not any(st.get("uses", "").startswith("actions/cache@") for st in build["steps"]),
+      "the test build saves only its own compiler cache, never the release job's")
 renv, denv = rel["jobs"]["windows-exe"]["env"], build["env"]
 for k in ("CCACHE_DIR", "CCACHE_BASEDIR", "CCACHE_COMPRESS", "CCACHE_MAXSIZE", "OKAY_AC_TRUSTED_KEYS", "OKAY_UPDATE_TRUSTED_KEYS"):
     check(renv.get(k) == denv.get(k), "job env %s differs from release.yml" % k)

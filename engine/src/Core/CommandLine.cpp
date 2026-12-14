@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cfloat>
+#include <cmath>
 #include <cstdlib>
 
 namespace okay {
@@ -115,23 +117,57 @@ std::vector<std::string> CommandLine::GetAll(const std::string& name) const {
 }
 
 namespace {
-bool ParseIntStrict(const std::string& s, long& v) {
+// The numbers are read the same way on every platform. The C library still does the reading (strtoll, strtod), but what
+// the C standard leaves to each library is decided here: `long` is 64 bits on Linux and 32 on Windows, so the whole
+// number is read as a 64-bit `long long`; and whether strtod sets ERANGE when a result is tiny (C11 7.22.1.3p10:
+// implementation-defined) differs between glibc and MinGW's strtod (which accepted a hexadecimal subnormal such as
+// "-0xb8b596ecbC733A0Fp-1098" that glibc refuses), so the range is judged from the value, not from errno. Written from
+// the C standard (7.22.1.3, 7.22.1.4) and IEEE 754's number classes. test_command_line_strict pins the cases.
+bool ParseIntStrict(const std::string& s, long long& v) {
     if (s.empty()) return false;
     char* end = nullptr; errno = 0;
-    v = std::strtol(s.c_str(), &end, 10);
-    return errno == 0 && end && *end == '\0';
+    v = std::strtoll(s.c_str(), &end, 10);   // ERANGE on overflow is required of every C library (7.22.1.4p8)
+    // the whole value: `*end == '\0'` alone would stop at a NUL byte inside it ("5\0x" read as 5; test_command_line_strict)
+    return errno == 0 && end == s.c_str() + s.size();
 }
+// The significand of a number strtod read whole has a nonzero digit (it stops at the exponent: 'p' for hexadecimal,
+// 'e' for decimal).
+bool HasNonzeroDigit(const std::string& s) {
+    std::size_t i = 0;
+    while (i < s.size() && std::isspace((unsigned char)s[i])) ++i;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+    const bool hex = i + 1 < s.size() && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X');
+    if (hex) i += 2;
+    for (; i < s.size(); ++i) {
+        const char c = s[i];
+        if (hex ? (c == 'p' || c == 'P') : (c == 'e' || c == 'E')) break;
+        if ((c >= '1' && c <= '9') || (hex && std::isxdigit((unsigned char)c) && c != '0')) return true;
+    }
+    return false;
+}
+// The whole text is a number and in range: not a NaN; an infinity only when written as one ("inf", "infinity"), not a
+// finite text that overflowed; not a subnormal (below DBL_MIN, exact or not: out of range on every platform); and not
+// a nonzero text that rounded to zero.
 bool ParseFloatStrict(const std::string& s, double& v) {
     if (s.empty()) return false;
-    char* end = nullptr; errno = 0;
+    char* end = nullptr;
     v = std::strtod(s.c_str(), &end);
-    return errno == 0 && end && *end == '\0' && v == v;
+    if (end != s.c_str() + s.size() || v != v) return false;   // the whole value (see ParseIntStrict); no NaN
+    const double a = std::fabs(v);
+    if (a > DBL_MAX) {   // an infinity: written as a word, or an overflow
+        std::size_t i = 0;
+        while (i < s.size() && std::isspace((unsigned char)s[i])) ++i;
+        if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+        return i < s.size() && (s[i] == 'i' || s[i] == 'I');
+    }
+    if (a == 0) return !HasNonzeroDigit(s);
+    return a >= DBL_MIN;
 }
 }
 
 int CommandLine::GetInt(const std::string& name, int def) const {
-    long v = 0;
-    return ParseIntStrict(Get(name), v) && v >= -2147483647L - 1 && v <= 2147483647L ? (int)v : def;
+    long long v = 0;
+    return ParseIntStrict(Get(name), v) && v >= -2147483647LL - 1 && v <= 2147483647LL ? (int)v : def;
 }
 float CommandLine::GetFloat(const std::string& name, float def) const {
     double v = 0;
@@ -150,7 +186,7 @@ bool CommandLine::GetBool(const std::string& name, bool def) const {
 
 bool CommandLine::TryGetInt(const std::string& name, int lo, int hi, int& out) {
     if (!Has(name)) return true;
-    long v = 0;
+    long long v = 0;
     if (!ParseIntStrict(Get(name), v) || v < lo || v > hi)
         return Fail("--" + name + " needs a whole number from " + std::to_string(lo) + " to " + std::to_string(hi));
     out = (int)v; return true;

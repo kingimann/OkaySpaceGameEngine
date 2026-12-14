@@ -1,0 +1,54 @@
+module push_literal_reads_own
+import okay.collections
+
+// Design note 98.7 (a report from the Game UI port): a List's Push whose argument is a new struct, array or tuple
+// literal that reads another part of the same struct (`s.traps.Push(Trap { restore = s.focus })`). The literal is
+// built in its own place, and what it reads copied into it, before the push starts, so it is allowed.
+
+struct Vec2 {
+    public float x
+    public float y
+}
+struct Trap {
+    public int restore
+    public Vec2 at
+}
+struct Pair {
+    public Vec2 a
+    public Vec2 b
+}
+struct Graph {
+    public List<Trap> traps
+    public List<Pair> pairs
+    public List<Vec2[2]> rows
+    public List<(int, Vec2)> marks
+    public int focus
+    public Vec2 here
+    public Vec2[3] corners
+}
+
+function Basis(Vec2 n, ref Vec2 t1, ref Vec2 t2) {
+    t1.x = n.y
+    t2.y = n.x
+}
+
+function main() {
+    Graph g = Graph { traps = List<Trap>(), pairs = List<Pair>(), rows = List<Vec2[2]>(), marks = List<(int, Vec2)>(),
+        focus = 4, here = Vec2 { x = 1.5, y = 2.5 }, corners = [Vec2 { x = 0.0, y = 1.0 }, Vec2 { x = 2.0, y = 3.0 },
+        Vec2 { x = 4.0, y = 5.0 }] }
+    g.traps.Push(Trap { restore = g.focus, at = g.here })
+    g.traps.Push(Trap { restore = g.focus * 2 + 1, at = Vec2 { x = g.here.y, y = g.corners[2].x } })
+    g.pairs.Push(Pair { a = g.corners[1], b = g.here })
+    g.pairs.Push(Pair { a = g.pairs[0].b, b = Vec2 { x = g.pairs[0].a.y, y = 7.0 } })  // the same List's item, read
+    g.rows.Push([g.here, g.corners[0]])
+    g.marks.Push((g.focus, g.corners[2]))
+    foreach (t in g.traps) { print($"trap {t.restore} at {t.at.x} {t.at.y}") }
+    print($"pair {g.pairs[0].a.x} {g.pairs[0].b.y}")
+    print($"pair {g.pairs[1].a.x} {g.pairs[1].b.x} {g.pairs.Length()}")
+    print($"row {g.rows[0][0].x} {g.rows[0][1].y}")
+    var (mi, mv) = g.marks[0]
+    print($"mark {mi} {mv.y}")
+    // A ref call with a literal that reads the lent field: the copy is made first.
+    Basis(Vec2 { x = g.here.x, y = g.here.y }, ref g.here, ref g.corners[0])
+    print($"basis {g.here.x} {g.corners[0].y}")
+}

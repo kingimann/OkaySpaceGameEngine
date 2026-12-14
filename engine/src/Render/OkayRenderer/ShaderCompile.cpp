@@ -11,6 +11,7 @@
 #endif
 #include <windows.h>
 #include <d3dcompiler.h>
+#include "../RHI/D3DShared.hpp"   // CompileHlslCached: D3DCompile through the bytecode cache kept between runs
 #endif
 
 namespace okay {
@@ -29,22 +30,11 @@ bool CanCompileTarget(ShaderTarget target, std::string* why) {
 bool CompileHlsl(const std::string& hlsl, oshader::Stage stage, std::vector<std::uint8_t>& out, std::string& error) {
     out.clear();
 #ifdef OKAY_OKR_HAS_D3DCOMPILE
-    ID3DBlob* code = nullptr;
-    ID3DBlob* errs = nullptr;
-    const char* profile = stage == oshader::Stage::Vertex ? "vs_5_0" : "ps_5_0";
-    const HRESULT hr = D3DCompile(hlsl.data(), (SIZE_T)hlsl.size(), "okayshader", nullptr, nullptr, "main", profile,
-                                  D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errs);
-    if (FAILED(hr) || !code) {
-        error = "D3DCompile (" + std::string(profile) + ") failed";
-        if (errs) { error += ": " + std::string((const char*)errs->GetBufferPointer(), errs->GetBufferSize()); errs->Release(); }
-        if (code) code->Release();
-        return false;
-    }
-    const std::uint8_t* p = (const std::uint8_t*)code->GetBufferPointer();
-    out.assign(p, p + code->GetBufferSize());
-    code->Release();
-    if (errs) errs->Release();
-    return true;
+    const char* profile = stage == oshader::Stage::Vertex ? "vs_5_0" : stage == oshader::Stage::Fragment ? "ps_5_0" : "cs_5_0";
+    // Through the bytecode cache (rhi::d3d::CompileHlslCached): the same HLSL is compiled once per machine, not at every start.
+    if (rhi::d3d::CompileHlslCached(hlsl, "okayshader", "main", profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, out, error)) return true;
+    error = "D3DCompile (" + std::string(profile) + ") failed: " + error;
+    return false;
 #else
     (void)hlsl; (void)stage;
     CanCompileTarget(ShaderTarget::Dxbc, &error);
@@ -56,7 +46,7 @@ ProgramBinaries BuildProgram(const oshader::CompiledProgram& p, ShaderTarget tar
     ProgramBinaries b;
     b.target = target;
     if (!p.ok) { b.error = p.FirstError(); return b; }
-    if (target == ShaderTarget::Spirv && (p.vertex.spirv.empty() || p.fragment.spirv.empty())) {
+    if (target == ShaderTarget::Spirv && (p.isCompute ? p.compute.spirv.empty() : (p.vertex.spirv.empty() || p.fragment.spirv.empty()))) {
         b.error = "the program was compiled without SPIR-V (ProgramOptions::spirv)";
         return b;
     }
@@ -67,6 +57,18 @@ ProgramBinaries BuildProgram(const oshader::CompiledProgram& p, ShaderTarget tar
     b.info.hasSurface = p.hasSurface;
     b.info.surfaceUnlit = p.surfaceUnlit;
     b.info.surfaceWritesAlpha = p.surfaceWritesAlpha;
+    b.info.isCompute = p.isCompute;
+    b.info.buffers = p.buffers;
+    if (p.isCompute) {
+        std::vector<std::uint8_t> ccode;
+        if (target == ShaderTarget::Dxbc) {
+            std::string err;
+            if (!CompileHlsl(p.compute.hlsl, oshader::Stage::Compute, ccode, err)) { b.error = err; return b; }
+        }
+        b.compute = WriteShaderBinary(MakeStageBinary(p, oshader::Stage::Compute, target, ccode));
+        b.ok = true;
+        return b;
+    }
     std::vector<std::uint8_t> vcode, fcode;
     if (target == ShaderTarget::Dxbc) {
         std::string err;
@@ -109,19 +111,21 @@ bool ShaderTargetFor(Backend b, ShaderTarget& out) {
 
 std::vector<UniformDecl> UniformsOf(const ProgramBinaries& b) {
     std::vector<UniformDecl> out;
-    for (const std::vector<std::uint8_t>* file : {&b.vertex, &b.fragment}) {
+    for (const std::vector<std::uint8_t>* file : {&b.vertex, &b.fragment, &b.compute}) {
         ShaderBinary sb;
-        if (!ReadShaderBinary(file->data(), file->size(), sb)) continue;
+        if (file->empty() || !ReadShaderBinary(file->data(), file->size(), sb)) continue;
         for (const BinaryUniform& u : sb.uniforms) {
             if (IsPredefinedUniform(u.name)) continue;
+            if ((u.type & 0x0F) == kUniformBuffer && !(u.type & kUniformSamplerBit)) continue;   // a Vulkan storage buffer entry
             bool seen = false;
             for (const UniformDecl& d : out) if (d.name == u.name) seen = true;
             if (seen) continue;
             UniformDecl d;
             d.name = u.name;
             const std::uint8_t t = (std::uint8_t)(u.type & 0x0F);
-            d.type = (u.type & kUniformSamplerBit) || t == kUniformSampler ? UniformType::Sampler : t == kUniformMat4 ? UniformType::Mat4 : UniformType::Vec4;
-            d.count = d.type == UniformType::Sampler ? 1 : u.num;
+            d.type = (u.type & kUniformSamplerBit) || t == kUniformSampler ? ((u.type & kUniformCompareBit) ? UniformType::ShadowSampler : UniformType::Sampler)
+                     : t == kUniformMat4 ? UniformType::Mat4 : UniformType::Vec4;
+            d.count = d.type == UniformType::Sampler || d.type == UniformType::ShadowSampler ? 1 : u.num;
             out.push_back(d);
         }
     }
@@ -146,6 +150,17 @@ ProgramDesc ToProgramDesc(const ProgramBinaries& b) {
     pb.vertex = b.vertex;
     pb.fragment = b.fragment;
     d.binaries.push_back(std::move(pb));
+    d.uniforms = UniformsOf(b);
+    return d;
+}
+
+ComputeProgramDesc ToComputeProgramDesc(const ProgramBinaries& b) {
+    ComputeProgramDesc d;
+    d.name = b.info.name;
+    ComputeBinary cb;
+    cb.language = LanguageOf(b.target);
+    cb.code = b.compute;
+    d.binaries.push_back(std::move(cb));
     d.uniforms = UniformsOf(b);
     return d;
 }

@@ -1,0 +1,41 @@
+module readonly_slice
+
+// `const T[]` (design note 210): a read-only slice. A function that only reads its items takes one, so a constant array
+// (whose items never change), a part of one, an array and a plain slice may all be given to it.
+const double[5] kTable = [1.0, 2.0, 4.0, 8.0, 16.0]
+const int[] kSmall = [3, 1, 2]
+
+function Sum(const double[] c) -> double {
+    double s = 0.0
+    foreach (x in c) {
+        s += x
+    }
+    return s
+}
+
+// A read-only slice is given on to another read-only one, and a part of it is read-only too.
+function Middle(const double[] c) -> double {
+    return Sum(c[1..c.length - 1])
+}
+
+function First(const int[] xs) -> int {
+    return xs[0]
+}
+
+function Fill(int[] xs) {
+    xs[0] = 40
+}
+
+function main() {
+    print(Sum(kTable))
+    print(Middle(kTable))
+    print(Sum(kTable[2..5]))
+    print(First(kSmall))
+    double[3] mine = [0.5, 0.25, 0.125]
+    print(Sum(mine))
+    int[3] grown = [1, 2, 3]
+    Fill(grown)           // a plain slice still changes its items
+    print(First(grown))
+    var part = kTable[0..2]  // a part of a constant array: read-only
+    print(part[1] + part.length as double)
+}

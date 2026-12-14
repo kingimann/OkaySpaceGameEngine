@@ -1,0 +1,6 @@
+struct Box<T> {
+    public T v
+    public function Get(this) -> T { return v }
+}
+var b = Box<long> { v = 5 }
+print(b.Get())

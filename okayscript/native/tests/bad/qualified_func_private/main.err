@@ -1,0 +1,1 @@
+bad/qualified_func_private/main.okay:7:26: error OS2030: `Hidden` is private to module `lib`: add `public` to use it from another module

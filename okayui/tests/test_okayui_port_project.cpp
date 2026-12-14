@@ -11,6 +11,7 @@
 using namespace okayuitest;
 namespace UI = OkayUI;
 namespace pp = oked::projectpanel;
+namespace oked { float g_uiScaleAll = 1.0f; }   // the UI scale main.cpp keeps (oked::UiPx in editor/EditorWidgets.cpp); 100% for the goldens
 
 static void Golden(const char* name, const Bitmap& b) {
     std::string why; const bool ok = MatchesGolden(name, b, &why);

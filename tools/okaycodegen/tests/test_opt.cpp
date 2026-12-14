@@ -613,6 +613,30 @@ void algebraTests() {
         optimizeModule(m);
         check("mul by 3 kept", countOp(m.funcs[0], Op::Mul) == 1, text(m));
     }
+    {  // a narrowing move of a value loaded at that width or narrower, extended the same way, is a copy; of a signed
+       // byte zero-extended (or an unsigned 4-byte value sign-extended), it stays
+        auto build = [] {
+            return one(func("f", 1, {block("entry", {op(Op::Local, 1, n(16)), store(v(1), v(0), 8),
+                                                      withExtra(op(Op::Load, 2, v(1)), 1, true),
+                                                      withExtra(op(Op::Mov, 3, v(2)), 4, false),   // u8 as s32: copy
+                                                      withExtra(op(Op::Load, 4, v(1)), 1, false),
+                                                      withExtra(op(Op::Mov, 5, v(4)), 4, false),   // s8 as s32: copy
+                                                      withExtra(op(Op::Mov, 6, v(4)), 4, true),    // s8 as u32: stays
+                                                      withExtra(op(Op::Load, 7, v(1)), 4, true),
+                                                      withExtra(op(Op::Mov, 8, v(7)), 4, false),   // u32 as s32: stays
+                                                      op(Op::Add, 9, v(3), v(5)), op(Op::Add, 10, v(9), v(6)),
+                                                      op(Op::Add, 11, v(10), v(8)), ret(v(11))})}));
+        };
+        Module before = build(), m = build();
+        opt::foldAndPropagate(m.funcs[0]);
+        int narrow = 0;
+        for (const Inst& in : m.funcs[0].blocks[0].code) narrow += in.op == Op::Mov && in.extra < 8;
+        bool same = true;
+        for (std::int64_t x : {std::int64_t(0x7F), std::int64_t(0x80), std::int64_t(0xFF), std::int64_t(0x12345680),
+                               std::int64_t(0x80000001), std::int64_t(0xFFFFFFFF)})
+            same = same && runFunction(before, "f", {x}) == runFunction(m, "f", {x});
+        check("narrowing move of a narrow load: two copies, two kept", narrow == 2 && same, text(m));
+    }
     {  // x == x is 1 for integers
         Module m = one(func("f", 1, {block("entry", {op(Op::Ceq, 1, v(0), v(0)), ret(v(1))})}));
         optimizeModule(m);
@@ -864,6 +888,35 @@ void inlineTests() {
             same = same && runFunction(before, "joined", {x}) == runFunction(m, "joined", {x}) &&
                    runFunction(m, "joined", {x}) == runFunction(m, "split", {x});
         check("returned join: same results", same, text(m));
+    }
+    {  // a total for inlining (design note 115): a chain of small functions, each calling the next, once grew every
+       // function by up to the per-caller limit (here about 130,000 instructions added to a module of 2,000); the module's
+       // budget caps the sum at kMinModuleGrowth (40,000) or three times the module, whichever is more, and the
+       // results stay the same
+        const int depth = 400;
+        Module m;
+        for (int i = 0; i < depth; ++i) {
+            const std::string name = "c" + std::to_string(i);
+            if (i + 1 == depth) m.funcs.push_back(func(name, 1, {block("entry", {op(Op::Add, 1, v(0), n(1)), ret(v(1))})}));
+            else
+                m.funcs.push_back(func(name, 1, {block("entry", {call("c" + std::to_string(i + 1), 1, {v(0)}),
+                                                                 op(Op::Mul, 2, v(1), v(0)), op(Op::Xor, 3, v(2), v(0)),
+                                                                 op(Op::Sub, 4, v(3), v(1)), op(Op::Add, 5, v(4), v(0)),
+                                                                 ret(v(5))})}));
+        }
+        Module before = m;
+        long long size0 = 0, size1 = 0;
+        for (const Function& f : m.funcs) size0 += countInsts(f);
+        optimizeModule(m);
+        for (const Function& f : m.funcs) size1 += countInsts(f);
+        std::printf("inline chain: %lld -> %lld instructions\n", size0, size1);
+        check("inline chain: total growth capped", size1 <= size0 + 40000, std::to_string(size0) + " -> " + std::to_string(size1));
+        check("inline chain: still inlined", countOp(*find(m, "c0"), Op::Call) < 1 || size1 > size0, text(m).substr(0, 400));
+        bool same = true;
+        for (long long x : {0LL, 3LL, -7LL})
+            for (const char* f : {"c360", "c390", "c398"})  // the interpreter's depth limit is 60 calls
+                same = same && runFunction(before, f, {x}) == runFunction(m, f, {x});
+        check("inline chain: same results", same, "");
     }
     {  // a narrow return value keeps its narrowing through the inlined copy
         Module m;

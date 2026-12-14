@@ -375,7 +375,7 @@ int main() {
         CHECK(SameMesh(g1, g2));
         CHECK(g1.name.empty());
         Mesh w = Mesh::Cube();
-        CHECK(ApplyShapeOp(w, ShapeOp::Weld).find("Welded") == 0);
+        CHECK(ApplyShapeOp(w, ShapeOp::Weld).find("Joined") == 0);
         Mesh sub = Mesh::Cube(); const int t0 = sub.TriangleCount();
         ApplyShapeOp(sub, ShapeOp::Subdivide, {0});
         CHECK(sub.TriangleCount() > t0 && sub.TriangleCount() < t0 * 4);   // only the picked face

@@ -1,0 +1,1 @@
+bad/loop_label_unknown.okay:6:31: error OS2260: no loop around this `break` is named `cols` (a loop is named with `cols: for ..` before it)

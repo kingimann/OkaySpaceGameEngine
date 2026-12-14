@@ -1,0 +1,303 @@
+module engine.platform.social_rows
+import engine.core.json as js
+import engine.platform.account_text as at
+import engine.okayinput.text_bytes as tb
+
+// The community headers' small row readers and writers in OkayScript (design note 110 of
+// docs/scripting/okayscript_systems_design.md), a comparative port of the static helpers each of our own C++ headers
+// engine/include/okay/Platform/{Admin,Forums,Friends,Messages,Parties,Profiles,Servers,Workshop}.hpp carries:
+// SplitObjects (the top-level objects of a PostgREST answer), Field (one field of a row), JStr (a JSON string literal),
+// Url (a query value), Trim and Upper, and Profiles' RawField, FlatObject and Array. The headers' copies differ in small
+// ways, and each port follows its own C++, so the differences are kept here as a "kind" argument (FIELD_*, JSTR_*,
+// SPLIT_*), named after the headers that use them. tests/okayscript_compare/interop/platform_social_compare.cpp checks
+// every kind against its header. Written from our own C++, itself written from RFC 8259 (JSON) and RFC 3986
+// (percent-encoding); our own code.
+
+// ---- SplitObjects: the top-level {...} of a JSON text; braces inside strings do not count (a backslash in a string
+// skips the next byte).
+
+// Forums, Friends, Messages, Parties, Profiles, Servers, Workshop: a '}' with nothing open is ignored.
+public const int SPLIT_GUARDED = 0
+// Admin: a '}' with nothing open still counts down (the depth goes below 0 and the next '{' does not start an object).
+public const int SPLIT_ADMIN = 1
+
+public function SplitObjects(string_view json, int kind) -> List<string> {
+    List<string> out = List<string>()
+    long depth = 0
+    long start = -1
+    bool inStr = false
+    unsigned long i = 0
+    while (i < json.length) {
+        unsigned char c = json[i]
+        if (inStr) {
+            if (c == 92) {
+                i++
+            } else if (c == 34) {
+                inStr = false
+            }
+        } else if (c == 34) {
+            inStr = true
+        } else if (c == 123) {
+            if (depth == 0) { start = i as long }
+            depth++
+        } else if (c == 125 && (kind == SPLIT_ADMIN || depth > 0)) {
+            depth--
+            if (depth == 0 && start >= 0) {
+                out.Push(string(json.ByteRange(start as unsigned long, i + 1)))
+                start = -1
+            }
+        }
+        i++
+    }
+    return out
+}
+
+// ---- Field: the value of the first "key" in a row (the first place the quoted key appears, then the ':' after it):
+// a string with its escapes read, else the text up to the next ',' or '}' with its trailing spaces dropped; "null" is "".
+
+// Admin, Forums, Messages, Servers: spaces skipped before the value; "\n" and "\t" read, any other escaped byte kept.
+public const int FIELD_NT = 0
+// Friends (and Invites, which reads rows with Friends::Field): a string read with account::detail::JsonReadString.
+public const int FIELD_DECODE = 1
+// Parties: as FIELD_NT, but only "\n" is read ("\t" stays a 't').
+public const int FIELD_N = 2
+// Profiles: any white space skipped before the value, a string read as FIELD_NT, other values trimmed of white space.
+public const int FIELD_PROFILES = 3
+// Workshop: the row read as JSON (okay::json), the key matched exactly: a string decoded, a whole number as its digits
+// (else "%.17g"), true/false as words, anything else "".
+public const int FIELD_JSON = 4
+
+function Quoted(string_view key) -> string {
+    string n = string()
+    n.PushByte(34)
+    n.Append(key)
+    n.PushByte(34)
+    return n
+}
+function IsSpaceC(unsigned char c) -> bool { return tb.IsSpace(c) }
+
+// The place of the value after "key" and its ':' (spaces skipped, or any white space with `anySpace`), or -1.
+function ValueAt(string_view obj, string_view key, bool anySpace) -> long {
+    string k = Quoted(key)
+    long p = tb.FindText(obj, k, 0)
+    if (p < 0) { return -1 }
+    long colon = tb.FindByte(obj, 58, p as unsigned long + k.Length())
+    if (colon < 0) { return -1 }
+    unsigned long i = colon as unsigned long + 1
+    while (i < obj.length && (if (anySpace) IsSpaceC(obj[i]) else obj[i] == 32)) { i++ }
+    if (i >= obj.length) { return -1 }
+    return i as long
+}
+
+// A string at obj[p] == '"' read with the headers' simple escapes; `p` ends just past its closing quote.
+function ReadSimple(string_view s, ref unsigned long p, bool tabToo) -> string {
+    string v = string()
+    p++
+    while (p < s.length && s[p] != 34) {
+        if (s[p] == 92 && p + 1 < s.length) {
+            p++
+            unsigned char e = s[p]
+            if (e == 110) {
+                v.PushByte(10)
+            } else if (e == 116 && tabToo) {
+                v.PushByte(9)
+            } else {
+                v.PushByte(e)
+            }
+        } else {
+            v.PushByte(s[p])
+        }
+        p++
+    }
+    p++
+    return v
+}
+
+public function Trim(string_view s) -> string_view {
+    unsigned long a = 0
+    unsigned long e = s.length
+    while (a < e && IsSpaceC(s[a])) { a++ }
+    while (e > a && IsSpaceC(s[e - 1])) { e-- }
+    return s.ByteRange(a, e)
+}
+// Friends::Upper: ASCII letters to upper case (toupper in the C locale).
+public function Upper(string_view s) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        o.PushByte(if (c >= 97 && c <= 122) c - 32 else c)
+    }
+    return o
+}
+
+function FieldJson(string_view obj, string_view key) -> string {
+    js.Value v = js.Null()
+    string err = string()
+    bool ok = false
+    unsafe { ok = js.Parse(obj.Data()[0..obj.length], ref v, ref err) }
+    if (!ok || v.type != js.OBJECT) { return string() }
+    long k = js.Index(v, key)
+    if (k < 0) { return string() }
+    ref var f = v.object.Get(k as unsigned long).value
+    switch (f.type) {
+        case js.STRING: return f.text.Copy()
+        case js.BOOL: return string(if (f.boolean) "true" else "false")
+        case js.NUMBER: {
+            double n = f.number
+            string o = string()
+            if (n > -9.2e18 && n < 9.2e18 && n == ((n as long) as double)) {
+                o.AppendI64(n as long)
+            } else {
+                o.AppendGeneral(n, 17)
+            }
+            return o
+        }
+        default: return string()
+    }
+}
+
+public function Field(string_view obj, string_view key, int kind) -> string {
+    if (kind == FIELD_JSON) { return FieldJson(obj, key) }
+    long found = ValueAt(obj, key, kind == FIELD_PROFILES)
+    if (found < 0) { return string() }
+    unsigned long p = found as unsigned long
+    if (obj[p] == 34) {
+        if (kind == FIELD_DECODE) {
+            string v = string()
+            at.JsonReadString(obj, p, ref v)
+            return v
+        }
+        return ReadSimple(obj, ref p, kind != FIELD_N)
+    }
+    unsigned long e = p
+    while (e < obj.length && obj[e] != 44 && obj[e] != 125) { e++ }
+    string_view v = obj.ByteRange(p, e)
+    if (kind == FIELD_PROFILES) {
+        v = Trim(v)
+    } else {
+        unsigned long n = v.length
+        while (n > 0 && v[n - 1] == 32) { n-- }
+        v = v.ByteRange(0, n)
+    }
+    if (v == "null") { return string() }
+    return string(v)
+}
+
+// ---- JStr: a JSON string literal with its quotes
+
+// Friends: okay::json::Escape ('"', '\', \n, \r, \t, other control bytes as \u00xx).
+public const int JSTR_FULL = 0
+// Admin, Forums, Messages, Profiles, Servers, Workshop: '"', '\', \n and \t escaped, \r dropped, other bytes as they are.
+public const int JSTR_DROP_CR = 1
+// Parties: '"', '\' and \n escaped, \r dropped, a tab as it is.
+public const int JSTR_PARTIES = 2
+
+public function JStr(string_view s, int kind) -> string {
+    string o = string()
+    if (kind == JSTR_FULL) {
+        unsafe { js.Escape(s.Data()[0..s.length], ref o) }
+        return o
+    }
+    o.PushByte(34)
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c == 34 || c == 92) {
+            o.PushByte(92)
+            o.PushByte(c)
+        } else if (c == 10) {
+            o.Append("\\n")
+        } else if (c == 9 && kind == JSTR_DROP_CR) {
+            o.Append("\\t")
+        } else if (c != 13) {
+            o.PushByte(c)
+        }
+    }
+    o.PushByte(34)
+    return o
+}
+
+// Admin and Workshop's Url: letters, digits and -_.~ as they are, every other byte as %XX (upper-case hex).
+public function Url(string_view s) -> string { return at.PercentEncode(s) }
+
+// ---- Profiles' readers
+
+// RawField: the text of an object-valued field ({...}, braces in strings skipped), or "".
+public function RawField(string_view obj, string_view key) -> string {
+    long at0 = ValueAt(obj, key, true)
+    if (at0 < 0) { return string() }
+    unsigned long p = at0 as unsigned long
+    if (obj[p] != 123) { return string() }
+    long depth = 0
+    bool inStr = false
+    unsigned long i = p
+    while (i < obj.length) {
+        unsigned char c = obj[i]
+        if (inStr) {
+            if (c == 92) {
+                i++
+            } else if (c == 34) {
+                inStr = false
+            }
+        } else if (c == 34) {
+            inStr = true
+        } else if (c == 123) {
+            depth++
+        } else if (c == 125) {
+            depth--
+            if (depth == 0) { return string(obj.ByteRange(p, i + 1)) }
+        }
+        i++
+    }
+    return string()
+}
+
+public struct Pair {
+    public string key
+    public string value
+}
+// FlatObject: {"k": "v", ...} with string values as pairs (other values, and empty keys or values, left out).
+public function FlatObject(string_view o) -> List<Pair> {
+    List<Pair> out = List<Pair>()
+    unsigned long p = if (o.length == 0) 0 else 1
+    while (p < o.length) {
+        if (o[p] != 34) {
+            p++
+            continue
+        }
+        string k = ReadSimple(o, ref p, true)
+        while (p < o.length && (o[p] == 58 || IsSpaceC(o[p]))) { p++ }
+        if (p < o.length && o[p] == 34) {
+            string v = ReadSimple(o, ref p, true)
+            if (k.Length() > 0 && v.Length() > 0) { out.Push(Pair { key = k, value = v }) }
+        } else {
+            while (p < o.length && o[p] != 44 && o[p] != 125) { p++ }
+        }
+    }
+    return out
+}
+// Array: a flat array of strings or numbers after "key", as texts ("null" and empty items left out).
+public function Array(string_view obj, string_view key) -> List<string> {
+    List<string> out = List<string>()
+    long at0 = ValueAt(obj, key, true)
+    if (at0 < 0) { return out }
+    unsigned long p = at0 as unsigned long
+    if (obj[p] != 91) { return out }
+    p++
+    while (p < obj.length && obj[p] != 93) {
+        unsigned char c = obj[p]
+        if (c == 34) {
+            out.Push(ReadSimple(obj, ref p, true))
+            continue
+        }
+        if (c == 44 || IsSpaceC(c)) {
+            p++
+            continue
+        }
+        unsigned long e = p
+        while (e < obj.length && obj[e] != 44 && obj[e] != 93) { e++ }
+        string_view v = Trim(obj.ByteRange(p, e))
+        if (v.length > 0 && !(v == "null")) { out.Push(string(v)) }
+        p = e
+    }
+    return out
+}

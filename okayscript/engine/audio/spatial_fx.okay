@@ -1,0 +1,350 @@
+module spatial_fx
+import okay.math
+
+// The engine's distance, motion and room effects (engine/src/Audio/SpatialFx.cpp, engine/include/okay/Audio/SpatialFx.hpp:
+// PresetSettings, ReverbPresetName, the RoomReverb feedback delay network, DopplerRatio, DistanceLowPassHz and
+// OcclusionAttenuation) in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md, "Audio port";
+// docs/status/okayscript_migration.md, "Audio"). The C++ stays the engine's code; nothing in the engine calls this yet.
+//
+// Written from our own C++ (the same float and double operations in the same order, the same constants) and from what
+// SpatialFx.hpp cites for the reverb's design: delay lines fed back through a lossless Hadamard mix (Stautner and
+// Puckette, 1982), each line's loss set from the wanted decay time with a one-pole low-pass in each loop (Jot and
+// Chaigne, 1991), and two input all-pass diffusers (Schroeder, 1962). Every length, gain and mapping is the engine's own
+// choice, listed again below. No outside source. Our own code.
+//
+// One storage change, with the same results: the C++ keeps each delay line in its own std::vector; here the eight lines
+// and the two diffusers share one List<float>, each ring at its own start, with its own length and read position.
+// tests/okayscript_compare/interop/spatial_fx_compare.cpp checks every function and the reverb's output, sample by
+// sample, against the C++ (same bits). Its C interface is spatial_fx_c.okay beside it.
+
+public const float SPEED_OF_SOUND = 343.0   // kSpeedOfSound, metres per second
+
+// ReverbPreset: Room 0, Hall 1, Cave 2, Outdoor 3 (Count 4).
+public const int PRESET_ROOM = 0
+public const int PRESET_HALL = 1
+public const int PRESET_CAVE = 2
+public const int PRESET_OUTDOOR = 3
+public const int PRESET_COUNT = 4
+
+// okay::ReverbSettings, laid out the same (four floats).
+public struct ReverbSettings {
+    public float room
+    public float damp
+    public float wet
+    public float width
+}
+
+// okay::Vec3: three floats.
+public struct Vec3 {
+    public float x
+    public float y
+    public float z
+}
+
+// okay::OcclusionTone, laid out the same.
+public struct OcclusionTone {
+    public float volume
+    public float lowPassHz
+}
+
+public function DefaultSettings() -> ReverbSettings {
+    return ReverbSettings { room = 0.42, damp = 0.50, wet = 0.22, width = 0.55 }
+}
+
+public function PresetSettings(int preset) -> ReverbSettings {
+    if (preset == PRESET_HALL) { return ReverbSettings { room = 0.80, damp = 0.28, wet = 0.34, width = 1.00 } }
+    if (preset == PRESET_CAVE) { return ReverbSettings { room = 0.96, damp = 0.10, wet = 0.52, width = 1.00 } }
+    if (preset == PRESET_OUTDOOR) { return ReverbSettings { room = 0.10, damp = 0.80, wet = 0.05, width = 0.25 } }
+    return DefaultSettings()   // Room, and anything out of range
+}
+
+public function ReverbPresetName(int preset) -> string_view {
+    if (preset == PRESET_HALL) { return "Hall" }
+    if (preset == PRESET_CAVE) { return "Cave" }
+    if (preset == PRESET_OUTDOOR) { return "Outdoor" }
+    return "Room"
+}
+
+// ---- RoomReverb tuning (the engine's own numbers, docs/audio/audio.md "Reverb zones")
+// Eight lines whose lengths spread geometrically from 22 ms to 41 ms, each a prime number of samples; two input
+// all-pass diffusers of 5.3 ms and 1.9 ms with gain 0.62; the input enters the lines with alternating signs.
+public const int LINES = 8
+public const int DIFFUSERS = 2
+const double LINE_SHORT_MS = 22.0
+const double LINE_LONG_MS = 41.0
+const float DIFFUSER_GAIN = 0.62
+// Decay time to -60 dB: 0.2 s + 6.5 s * room^2.5. The one-pole damping in each loop: 0.05 + 0.60 * damp.
+const double RT60_BASE = 0.2
+const double RT60_RANGE = 6.5
+const double RT60_CURVE = 2.5
+const float DAMP_MIN = 0.05
+const float DAMP_RANGE = 0.60
+// Input level, calibrated in the C++ (kInputScale) against the reverb it replaced.
+const float INPUT_SCALE = 0.226
+const int RINGS = 10   // the eight lines, then the two diffusers
+
+function DiffuserMs(int d) -> double { return if (d == 0) 5.3 else 1.9 }
+function InputSign(int i) -> float {
+    // {1, -1, 1, 1, -1, 1, -1, -1}
+    if (i == 1 || i == 4 || i == 6 || i == 7) { return -1.0 }
+    return 1.0
+}
+
+function IsPrime(int n) -> bool {
+    if (n < 2) { return false }
+    if (n % 2 == 0) { return n == 2 }
+    int d = 3
+    while ((d as long) * (d as long) <= (n as long)) {
+        if (n % d == 0) { return false }
+        d += 2
+    }
+    return true
+}
+
+function PrimeAtLeast(int start) -> int {
+    int n = if (start < 2) 2 else start
+    while (!IsPrime(n)) { n++ }
+    return n
+}
+
+// std::llround(ms * rate / 1000): the nearest whole number, halves away from zero.
+function SamplesFor(double ms, int rate) -> int {
+    long n = math.Round(ms * (rate as double) / 1000.0) as long
+    return if (n < 1) 1 else n as int
+}
+
+function SnapDenormal(float x) -> float {
+    if (x > -0.000000000001 && x < 0.000000000001) { return 0.0 }
+    return x
+}
+
+function Finite(float x) -> bool { return math.IsFinite(x) }
+
+// The reverberator. Process takes one mono sample and gives the stereo tail (no dry signal).
+public struct RoomReverb {
+    List<float> buf          // every ring, one after another
+    int[10] start            // where ring r begins in buf
+    int[10] length           // its length in samples (0 before Prepare)
+    int[10] pos              // its read and write position
+    float[8] lowpass         // one-pole low-pass state per line
+    float[8] gain            // per-line loss for the wanted decay
+    int rate
+    float rt60
+    float damp
+    float wet
+    float width
+    float blockPeak
+    ReverbSettings settings
+    bool configured
+
+    public constructor() {
+        buf = List<float>()
+        rate = 0
+        rt60 = 1.0
+        damp = 0.5
+        wet = 0.0
+        width = 1.0
+        blockPeak = 0.0
+        settings = DefaultSettings()
+        configured = false
+        for (int i = 0; i < RINGS; i++) {
+            start[i] = 0
+            length[i] = 0
+            pos[i] = 0
+        }
+        for (int i = 0; i < LINES; i++) {
+            lowpass[i] = 0.0
+            gain[i] = 0.0
+        }
+    }
+
+    public function Rate(this) -> int { return rate }
+    public function DecaySeconds(this) -> float { return rt60 }
+    public function Silent(this) -> bool { return blockPeak < 0.000001 }
+    // Length of delay line i in samples (0 before Prepare or out of range).
+    public function LineLength(this, int i) -> int {
+        if (i >= 0 && i < LINES) { return length[i] }
+        return 0
+    }
+
+    public function Prepare(ref this, int wanted) {
+        int r = wanted
+        if (r < 8000) { r = 8000 }
+        if (r > 192000) { r = 192000 }
+        if (r == rate && length[0] != 0) { return }
+        rate = r
+        int[10] n
+        int previous = 0
+        for (int i = 0; i < LINES; i++) {
+            double ms = LINE_SHORT_MS * math.Pow(LINE_LONG_MS / LINE_SHORT_MS, (i as double) / ((LINES - 1) as double))
+            int k = PrimeAtLeast(SamplesFor(ms, r))
+            if (k <= previous) { k = PrimeAtLeast(previous + 1) }   // strictly longer than the line before
+            n[i] = k
+            previous = k
+        }
+        for (int d = 0; d < DIFFUSERS; d++) { n[LINES + d] = PrimeAtLeast(SamplesFor(DiffuserMs(d), r)) }
+        // The C++ resizes only the rings whose length changed; Clear below wipes them all either way.
+        int total = 0
+        for (int i = 0; i < RINGS; i++) {
+            start[i] = total
+            length[i] = n[i]
+            total += n[i]
+        }
+        buf.Clear()
+        buf.Reserve(total as unsigned long)
+        for (int i = 0; i < total; i++) { buf.Push(0.0) }
+        Clear()
+        UpdateGains()
+    }
+
+    public function Clear(ref this) {
+        unsigned long n = buf.Length()
+        for (unsigned long i = 0; i < n; i++) { buf[i] = 0.0 }
+        for (int i = 0; i < RINGS; i++) { pos[i] = 0 }
+        for (int i = 0; i < LINES; i++) { lowpass[i] = 0.0 }
+        blockPeak = 0.0
+    }
+
+    public function Configure(ref this, ReverbSettings s) {
+        if (configured && s.room == settings.room && s.damp == settings.damp && s.wet == settings.wet &&
+            s.width == settings.width) { return }   // the mixer calls this every block
+        settings = s
+        configured = true
+        float roomF = math.Clamp(if (Finite(s.room)) s.room else 0.0, 0.0, 1.0)
+        double room = roomF as double
+        rt60 = (RT60_BASE + RT60_RANGE * math.Pow(room, RT60_CURVE)) as float
+        damp = math.Clamp(if (Finite(s.damp)) s.damp else 0.0, 0.0, 1.0)
+        wet = math.Clamp(if (Finite(s.wet)) s.wet else 0.0, 0.0, 1.0)
+        width = math.Clamp(if (Finite(s.width)) s.width else 0.0, 0.0, 1.0)
+        UpdateGains()
+    }
+
+    // Jot's rule: a line of d samples loses 60 dB in rt60 seconds, so each pass multiplies by 10^(-3 d / (rt60 rate)).
+    function UpdateGains(ref this) {
+        if (rate <= 0) { return }
+        for (int i = 0; i < LINES; i++) {
+            double d = length[i] as double
+            gain[i] = math.Pow(10.0, -3.0 * d / ((rt60 as double) * (rate as double))) as float
+        }
+    }
+
+    public function BeginBlock(ref this) { blockPeak = 0.0 }
+
+    function Read(this, int r) -> float {
+        if (length[r] == 0) { return 0.0 }
+        return buf[(start[r] + pos[r]) as unsigned long]
+    }
+    function WriteAdvance(ref this, int r, float v) {
+        if (length[r] == 0) { return }
+        buf[(start[r] + pos[r]) as unsigned long] = v
+        pos[r] += 1
+        if (pos[r] >= length[r]) { pos[r] = 0 }
+    }
+
+    public function Process(ref this, float input, ref float left, ref float right) {
+        if (rate <= 0 || length[0] == 0) { Prepare(if (rate > 0) rate else 44100) }
+        float x = if (Finite(input)) input else 0.0
+        x = x * INPUT_SCALE
+
+        // Input diffusion: all-pass w[n] = x[n] + g w[n-M], y[n] = w[n-M] - g w[n].
+        for (int d = 0; d < DIFFUSERS; d++) {
+            float delayed = Read(LINES + d)
+            float w = SnapDenormal(x + DIFFUSER_GAIN * delayed)
+            x = delayed - DIFFUSER_GAIN * w
+            WriteAdvance(LINES + d, w)
+        }
+
+        // Line outputs: left takes every line, right alternates signs (rows 0 and 1 of the Hadamard matrix).
+        float[8] v
+        float l = 0.0
+        float rr = 0.0
+        for (int i = 0; i < LINES; i++) {
+            v[i] = Read(i)
+            l += v[i]
+            rr += if ((i & 1) != 0) -v[i] else v[i]
+        }
+
+        // Feedback: low-pass and loss per line, the 8 x 8 Hadamard mix as three butterfly passes, divided by sqrt(8),
+        // then the input, written back into the lines.
+        float a = DAMP_MIN + DAMP_RANGE * damp
+        float[8] u
+        for (int i = 0; i < LINES; i++) {
+            lowpass[i] = SnapDenormal((1.0 - a) * v[i] + a * lowpass[i])
+            u[i] = lowpass[i] * gain[i]
+        }
+        int h = 1
+        while (h < LINES) {
+            int b = 0
+            while (b < LINES) {
+                for (int k = b; k < b + h; k++) {
+                    float p = u[k]
+                    float q = u[k + h]
+                    u[k] = p + q
+                    u[k + h] = p - q
+                }
+                b += 2 * h
+            }
+            h *= 2
+        }
+        float norm = 1.0 / math.Sqrt(LINES as float)
+        for (int i = 0; i < LINES; i++) { WriteAdvance(i, SnapDenormal(u[i] * norm + InputSign(i) * x)) }
+
+        if (!Finite(l) || !Finite(rr)) {
+            Clear()
+            left = 0.0
+            right = 0.0
+            return
+        }
+        l *= norm
+        rr *= norm
+        float al = math.Abs(l)
+        float ar = math.Abs(rr)
+        float mag = if (al > ar) al else ar
+        if (mag > blockPeak) { blockPeak = mag }
+        // Width as mid and side: width 1 keeps the two patterns apart, width 0 plays their average on both sides.
+        float mid = 0.5 * (l + rr)
+        float side = 0.5 * (l - rr)
+        left = wet * (mid + width * side)
+        right = wet * (mid - width * side)
+    }
+}
+
+function Dot(Vec3 a, Vec3 b) -> float { return a.x * b.x + a.y * b.y + a.z * b.z }
+
+// Pitch ratio from motion along `dir` (unit, listener toward source): the listener moving toward the source raises it,
+// the source moving away lowers it. Speeds are held under 0.9 c; the ratio stays in 0.25 .. 4.
+public function DopplerRatio(Vec3 listenerVelocity, Vec3 sourceVelocity, Vec3 dir, float scale, float speedOfSound) -> float {
+    float c = if (speedOfSound > 1.0) speedOfSound else 1.0
+    if (!(scale > 0.000001)) { return 1.0 }
+    float limit = 0.9 * c
+    float listenerAlong = math.Clamp(Dot(listenerVelocity, dir), -limit, limit)
+    float sourceAlong = math.Clamp(Dot(sourceVelocity, dir), -limit, limit)
+    float num = c + scale * listenerAlong
+    float den = c + scale * sourceAlong
+    if (!(den > 1.0) || !Finite(num) || !Finite(den)) { return 1.0 }
+    float ratio = num / den
+    if (!(ratio > 0.0) || !Finite(ratio)) { return 1.0 }
+    return math.Clamp(ratio, 0.25, 4.0)
+}
+
+// Cutoff in Hz: `openHz` when off or inside minDistance, then toward `distantHz` along t^2 up to maxDistance.
+public function DistanceLowPassHz(float distance, float minDistance, float maxDistance, float distantHzIn, bool enabled,
+                                  float openHz) -> float {
+    if (!enabled) { return openHz }
+    float distantHz = if (distantHzIn > 10.0) distantHzIn else 10.0
+    if (distance <= minDistance) { return openHz }
+    float span = maxDistance - minDistance
+    if (!(span > 0.0001)) { return distantHz }
+    float t = (distance - minDistance) / span
+    if (t < 0.0) { t = 0.0 }
+    if (t > 1.0) { t = 1.0 }
+    float curve = t * t
+    return openHz + (distantHz - openHz) * curve
+}
+
+// Steady occlusion: clear is full volume at `openHz`; blocked is blockedVolume (0..1) at blockedHz (at least 10).
+public function OcclusionAttenuation(bool blocked, float blockedVolume, float blockedHz, float openHz) -> OcclusionTone {
+    if (!blocked) { return OcclusionTone { volume = 1.0, lowPassHz = openHz } }
+    return OcclusionTone { volume = math.Clamp(blockedVolume, 0.0, 1.0),
+                           lowPassHz = if (blockedHz > 10.0) blockedHz else 10.0 }
+}

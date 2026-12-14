@@ -1,0 +1,507 @@
+module okay.tar
+import okay.archive
+import okay.compress
+import okay.text
+
+// tar archives, read and written in memory, written from POSIX.1-1988's ustar format (IEEE Std 1003.1, the "pax"
+// utility's description of the ustar interchange format: 512-byte blocks; a header block per entry with name, mode,
+// uid, gid, size, mtime, chksum, typeflag, linkname, magic "ustar" and version "00", uname, gname, devmajor, devminor
+// and prefix; the data in whole blocks after it; two blocks of zeros at the end) and POSIX.1-2001's pax extended headers
+// (typeflag 'x': "length keyword=value\n" records whose path, linkpath, size, mtime, uid, gid, uname and gname replace
+// the next entry's fields, for names longer than ustar holds and sizes of 8 GiB and more).
+//
+// Reading checks every header's checksum (the unsigned sum POSIX gives, or the signed sum some old writers used) and
+// every size against the bytes; it reads the older "ustar  " (GNU) magic and pre-POSIX headers without a prefix too. GNU's
+// own long-name records ('L', 'K') and its base-256 numbers are refused as unsupported. Symbolic and hard links are
+// reported (their target in linkName) but never made: ExtractAll writes only files and folders. Writing makes ustar
+// headers, with a pax header first for a name ustar cannot hold, and pads the archive to whole 10,240-byte records as
+// POSIX asks. Gzip (".tar.gz") goes through okay.compress: FromGzip and Writer.FinishGzip. Our own code.
+
+// What an entry is (the typeflag).
+public const int FILE = 0        // '0' (and '\0', '7')
+public const int FOLDER = 1      // '5'
+public const int LINK = 2        // '2': a symbolic link; linkName is its target
+public const int HARD_LINK = 3   // '1': another name for an earlier entry, linkName
+public const int OTHER = 4       // '3', '4', '6' (devices, FIFOs) and other letters
+
+const unsigned long BLOCK = 512
+const unsigned long RECORD = 10240
+
+// One entry of an archive.
+public struct Entry {
+    public string name            // '/' between names (a folder's may end with '/')
+    public int kind = FILE
+    public unsigned long size = 0
+    public unsigned int mode = 0  // the permission bits, such as 0o644 (420)
+    public long modified = 0      // Unix seconds
+    public string linkName
+    public unsigned long uid = 0
+    public unsigned long gid = 0
+    public string userName
+    public string groupName
+    internal unsigned long dataAt = 0
+}
+
+// ---- numbers
+
+// An octal field: spaces before, digits, then a space or 0 byte (or the field's end). False when it is not one.
+function Octal(string_view field, ref unsigned long out) -> bool {
+    out = 0
+    unsigned long i = 0
+    while (i < field.length && field[i] == 32) {
+        i++
+    }
+    if (i < field.length && (field[i] & 0x80) != 0) {
+        return false   // GNU's base-256 form
+    }
+    bool any = false
+    while (i < field.length && field[i] >= 48 && field[i] <= 55) {
+        if (out > (0xFFFFFFFFFFFFFFFF >> 3)) {
+            return false
+        }
+        out = out * 8 + (field[i] - 48) as unsigned long
+        any = true
+        i++
+    }
+    while (i < field.length) {
+        if (field[i] != 32 && field[i] != 0) {
+            return false
+        }
+        i++
+    }
+    return any || field.length == 0 || field[0] == 0 || field[0] == 32
+}
+
+// The bytes of a fixed-size text field, up to its first 0 byte.
+function Text(string_view field) -> string_view {
+    for i in 0..field.length {
+        if (field[i] == 0) {
+            return field.ByteRange(0, i)
+        }
+    }
+    return field
+}
+
+// The header's checksum both ways: the unsigned sum of its 512 bytes with the chksum field taken as spaces, and the
+// signed sum (bytes above 127 counted as negative).
+function Sums(string_view h, ref unsigned long plain, ref long signedSum) {
+    plain = 0
+    signedSum = 0
+    for i in 0..BLOCK {
+        unsigned char b = if (i >= 148 && i < 156) 32 else h[i]
+        plain += b as unsigned long
+        signedSum += if (b >= 128) (b as long) - 256 else b as long
+    }
+}
+
+// ---- reading
+
+function Damaged(string_view why) -> archive.ArchiveError {
+    return archive.ArchiveError.Damaged(why)
+}
+
+// The values of a pax extended header ("length keyword=value\n" records) put into `e`; `sizeSet` when it gave a size.
+function ReadPax(string_view body, ref Entry e, ref bool sizeSet) throws archive.ArchiveError {
+    unsigned long at = 0
+    while (at < body.length) {
+        unsigned long len = 0
+        unsigned long i = at
+        while (i < body.length && body[i] >= 48 && body[i] <= 57 && len < 1000000000) {
+            len = len * 10 + (body[i] - 48) as unsigned long
+            i++
+        }
+        if (i == at || i >= body.length || body[i] != 32 || len < i - at + 2 || len > body.length - at || body[at + len - 1] != 10) {
+            throw Damaged("bad pax extended header record")
+        }
+        string_view rec = body.ByteRange(i + 1, at + len - 1)
+        long eq = text.Find(rec, "=")
+        if (eq <= 0) {
+            throw Damaged("bad pax extended header record")
+        }
+        string_view key = rec.ByteRange(0, eq as unsigned long)
+        string_view value = rec.ByteRange(eq as unsigned long + 1, rec.length)
+        if (key == "path") {
+            e.name = string(value)
+        } else if (key == "linkpath") {
+            e.linkName = string(value)
+        } else if (key == "uname") {
+            e.userName = string(value)
+        } else if (key == "gname") {
+            e.groupName = string(value)
+        } else if (key == "size" || key == "uid" || key == "gid" || key == "mtime") {
+            // decimal; mtime may have a fraction (dropped) and a sign
+            string_view digits = value
+            bool negative = false
+            if (key == "mtime") {
+                long dot = text.Find(value, ".")
+                if (dot >= 0) {
+                    digits = value.ByteRange(0, dot as unsigned long)
+                }
+                if (digits.length > 0 && digits[0] == 45) {
+                    negative = true
+                    digits = digits.ByteRange(1, digits.length)
+                }
+            }
+            unsigned long v = 0
+            if (digits.length == 0 || digits.length > 19) {
+                throw Damaged("bad number in a pax extended header")
+            }
+            for k in 0..digits.length {
+                if (digits[k] < 48 || digits[k] > 57) {
+                    throw Damaged("bad number in a pax extended header")
+                }
+                v = v * 10 + (digits[k] - 48) as unsigned long
+            }
+            if (key == "size") {
+                e.size = v
+                sizeSet = true
+            } else if (key == "uid") {
+                e.uid = v
+            } else if (key == "gid") {
+                e.gid = v
+            } else {
+                if (v > 0x7FFFFFFFFFFFFFFF) {
+                    throw Damaged("bad number in a pax extended header")
+                }
+                e.modified = if (negative) 0 - (v as long) else v as long
+            }
+        }
+        at += len
+    }
+}
+
+// The entries of the archive `bytes`, in order (pax headers are not entries: their values are in the entry they
+// describe).
+public function Read(string_view bytes) -> List<Entry> throws archive.ArchiveError {
+    List<Entry> entries = List<Entry>()
+    unsigned long at = 0
+    bool havePax = false
+    var pax = Entry()
+    bool paxSize = false
+    while (true) {
+        if (bytes.length - at < BLOCK) {
+            throw Damaged(if (at == bytes.length) "the archive ends without its end blocks" else "the archive ends inside a header")
+        }
+        string_view h = bytes.ByteRange(at, at + BLOCK)
+        bool zero = true
+        for i in 0..BLOCK {
+            if (h[i] != 0) {
+                zero = false
+                break
+            }
+        }
+        if (zero) {
+            if (havePax) {
+                throw Damaged("a pax extended header with no entry after it")
+            }
+            return entries   // the end (a second block of zeros, and the record's padding, need not be looked at)
+        }
+        unsigned long want = 0
+        unsigned long plain = 0
+        long signedTotal = 0
+        Sums(h, ref plain, ref signedTotal)
+        if (!Octal(h.ByteRange(148, 156), ref want) || (want != plain && (want as long) != signedTotal)) {
+            throw Damaged("header checksum mismatch")
+        }
+        var e = Entry()
+        unsigned long field = 0
+        if (!Octal(h.ByteRange(124, 136), ref field)) {
+            throw archive.ArchiveError.Unsupported(string("a size that is not an octal number (GNU base-256)"))
+        }
+        e.size = field
+        if (!Octal(h.ByteRange(100, 108), ref field)) { throw Damaged("bad mode field") }
+        e.mode = (field & 0xFFF) as unsigned int
+        if (!Octal(h.ByteRange(108, 116), ref field)) { throw Damaged("bad uid field") }
+        e.uid = field
+        if (!Octal(h.ByteRange(116, 124), ref field)) { throw Damaged("bad gid field") }
+        e.gid = field
+        if (!Octal(h.ByteRange(136, 148), ref field) || field > 0x7FFFFFFFFFFFFFFF) { throw Damaged("bad mtime field") }
+        e.modified = field as long
+        string_view magic = h.ByteRange(257, 263)
+        string_view prefix = ""
+        if (magic == "ustar\0" && h[263] == 48 && h[264] == 48) {
+            prefix = Text(h.ByteRange(345, 500))   // POSIX ustar: the name is prefix "/" name
+        }
+        if (prefix.length > 0) {
+            e.name.Append(prefix)
+            e.name.PushByte(47)
+        }
+        e.name.Append(Text(h.ByteRange(0, 100)))
+        e.linkName.Append(Text(h.ByteRange(157, 257)))
+        if (magic == "ustar\0" || magic == "ustar ") {
+            e.userName.Append(Text(h.ByteRange(265, 297)))
+            e.groupName.Append(Text(h.ByteRange(297, 329)))
+        }
+        unsigned char type = h[156]
+        if (havePax) {
+            if (pax.name.Length() > 0) { e.name = pax.name.Copy() }
+            if (pax.linkName.Length() > 0) { e.linkName = pax.linkName.Copy() }
+            if (pax.userName.Length() > 0) { e.userName = pax.userName.Copy() }
+            if (pax.groupName.Length() > 0) { e.groupName = pax.groupName.Copy() }
+            if (paxSize) { e.size = pax.size }
+            if (pax.uid != 0xFFFFFFFFFFFFFFFF) { e.uid = pax.uid }
+            if (pax.gid != 0xFFFFFFFFFFFFFFFF) { e.gid = pax.gid }
+            if (pax.modified != -9223372036854775807) { e.modified = pax.modified }
+        }
+        // the data: only regular files, folders, pax headers and unknown kinds have data blocks
+        bool hasData = !(type == 49 || type == 50 || type == 51 || type == 52 || type == 54)
+        unsigned long dataSize = if (hasData) e.size else 0
+        unsigned long dataAt = at + BLOCK
+        if (dataSize > bytes.length - dataAt) {
+            throw Damaged("an entry's data runs past the end")
+        }
+        unsigned long next = dataAt + (dataSize + BLOCK - 1) / BLOCK * BLOCK
+        if (next > bytes.length) {
+            throw Damaged("an entry's data runs past the end")
+        }
+        if (type == 120) {   // 'x': a pax extended header for the next entry
+            pax = Entry()
+            pax.uid = 0xFFFFFFFFFFFFFFFF
+            pax.gid = 0xFFFFFFFFFFFFFFFF
+            pax.modified = -9223372036854775807
+            paxSize = false
+            try ReadPax(bytes.ByteRange(dataAt, dataAt + dataSize), ref pax, ref paxSize)
+            havePax = true
+            at = next
+            continue
+        }
+        if (type == 103) {   // 'g': global pax values (not kept: they are rare and only change defaults)
+            at = next
+            continue
+        }
+        if (type == 76 || type == 75) {
+            throw archive.ArchiveError.Unsupported(string("GNU long-name records ('L', 'K')"))
+        }
+        havePax = false
+        e.kind = if (type == 48 || type == 0 || type == 55) FILE else if (type == 53) FOLDER else if (type == 50) LINK else if (type == 49) HARD_LINK else OTHER
+        if (e.kind == FILE && e.name.Length() > 0 && e.name.AsStr()[e.name.Length() - 1] == 47) {
+            e.kind = FOLDER   // pre-POSIX archives mark a folder only by the '/' at the end of its name
+        }
+        if (!hasData) {
+            e.size = if (e.kind == LINK || e.kind == HARD_LINK) 0 else e.size
+        }
+        e.dataAt = dataAt
+        entries.Push(e)
+        at = next
+    }
+    return entries
+}
+
+// The bytes of a FILE entry (one of Read(bytes)'s); "" for any other kind. A file larger than `limit` is refused.
+public function Extract(string_view bytes, Entry entry, unsigned long limit) -> string throws archive.ArchiveError {
+    if (entry.kind != FILE) {
+        return string("")
+    }
+    if (entry.size > limit) {
+        throw archive.ArchiveError.OverLimit(limit)
+    }
+    if (entry.dataAt > bytes.length || entry.size > bytes.length - entry.dataAt) {
+        throw Damaged("an entry's data runs past the end")
+    }
+    return string(bytes.ByteRange(entry.dataAt, entry.dataAt + entry.size))
+}
+
+// Every file and folder of the archive `bytes` written under `folder` (made when missing); links, devices and other
+// kinds are left out. All names are checked with fs.JoinInside before anything is written, and the files together may
+// hold at most `limit` bytes. Returns the files written.
+public function ExtractAll(string_view bytes, string_view folder, unsigned long limit) -> unsigned long throws archive.ArchiveError {
+    List<Entry> entries = try Read(bytes)
+    unsigned long total = 0
+    foreach (e in entries) {
+        if (e.kind == FILE || e.kind == FOLDER) {
+            string checked = try archive.PathInside(folder, e.name.AsStr())
+            if (e.kind == FILE) {
+                if (e.size > limit - total) {
+                    throw archive.ArchiveError.OverLimit(limit)
+                }
+                total += e.size
+            }
+        }
+    }
+    unsigned long written = 0
+    foreach (e in entries) {
+        if (e.kind == FILE) {
+            try archive.Save(folder, e.name.AsStr(), false, bytes.ByteRange(e.dataAt, e.dataAt + e.size))
+            written++
+        } else if (e.kind == FOLDER) {
+            try archive.Save(folder, e.name.AsStr(), true, "")
+        }
+    }
+    return written
+}
+
+// The tar bytes inside a gzip file (okay.compress, every member), at most `limit` of them.
+public function FromGzip(string_view gz, unsigned long limit) -> string throws archive.ArchiveError {
+    try {
+        return try compress.DecompressGzip(gz, limit)
+    } catch (compress.DecompressError err) {
+        match (err) {
+            Damaged(reason) => throw archive.ArchiveError.Damaged(reason)
+            OverLimit(l) => throw archive.ArchiveError.OverLimit(l)
+        }
+    }
+    return string("")
+}
+
+// ---- writing
+
+// `text` in a field of `size` bytes, the rest 0 bytes (the caller has checked it fits).
+function PutField(ref string out, string_view value, unsigned long size) {
+    out.Append(value)
+    for i in value.length..size {
+        out.PushByte(0)
+    }
+}
+
+// `v` as `size - 1` octal digits and a 0 byte (the caller has checked it fits; size <= 24).
+function PutOctal(ref string out, unsigned long v, unsigned long size) {
+    unsigned char[24] d
+    unsigned long x = v
+    unsigned long digits = size - 1
+    for i in 0..digits {
+        d[digits - 1 - i] = (48 + (x & 7)) as unsigned char
+        x = x >> 3
+    }
+    for i in 0..digits {
+        out.PushByte(d[i])
+    }
+    out.PushByte(0)
+}
+
+// An archive being made: Add and AddFolder put entries in, Finish (or FinishGzip) gives the archive's bytes.
+public struct Writer {
+    internal string data
+
+    // A regular file called `name` (relative, '/' between names) holding `content`, with permission bits `mode`
+    // (0o644 = 420 when not given) and the time `modified` (Unix seconds; before 1970 is written as 0). A name that
+    // could reach outside a folder (fs.JoinInside) is refused (UnsafeName).
+    public function Add(ref this, string_view name, string_view content, unsigned int mode = 420, long modified = 0) throws archive.ArchiveError {
+        string path = try archive.PathInside("", name)
+        Header(path.AsStr(), 48, content.length, mode, modified)
+        data.Append(content)
+        Pad()
+    }
+
+    // A folder entry (its name is written with a '/' at the end), with permission bits `mode` (0o755 = 493).
+    public function AddFolder(ref this, string_view name, unsigned int mode = 493, long modified = 0) throws archive.ArchiveError {
+        string path = try archive.PathInside("", name)
+        path.PushByte(47)
+        Header(path.AsStr(), 53, 0, mode, modified)
+    }
+
+    // Zero bytes up to the next whole block.
+    function Pad(ref this) {
+        while (data.Length() % BLOCK != 0) {
+            data.PushByte(0)
+        }
+    }
+
+    // A header block (and a pax header before it when the name or size does not fit ustar).
+    function Header(ref this, string_view name, unsigned char type, unsigned long size, unsigned int mode, long modified) {
+        // ustar's name: up to 100 bytes, or a prefix of up to 155 and a name of up to 100 cut at a '/'
+        string_view prefix = ""
+        string_view rest = name
+        bool fits = name.length <= 100
+        if (!fits && name.length <= 256) {
+            unsigned long cut = name.length - 1
+            while (cut > 0) {
+                cut--
+                if (name[cut] == 47 && cut <= 155 && name.length - cut - 1 <= 100 && name.length - cut - 1 > 0) {
+                    prefix = name.ByteRange(0, cut)
+                    rest = name.ByteRange(cut + 1, name.length)
+                    fits = true
+                    break
+                }
+            }
+        }
+        bool bigSize = size > 0x1FFFFFFFF   // 11 octal digits hold up to 8 GiB - 1
+        if (!fits || bigSize) {
+            string body = string("")
+            if (!fits) { AddRecord(ref body, "path", name) }
+            if (bigSize) {
+                string n = string("")
+                n.AppendU64(size)
+                AddRecord(ref body, "size", n.AsStr())
+            }
+            string paxName = string("PaxHeader/")
+            paxName.Append(if (fits) rest.ByteRange(0, if (rest.length > 90) 90 else rest.length) else name.ByteRange(0, 90))
+            Block(paxName.AsStr(), "", 120, body.Length(), 420, modified)
+            data.Append(body)
+            Pad()
+            if (!fits) {
+                rest = name.ByteRange(name.length - (if (name.length > 100) 100 else name.length), name.length)
+            }
+        }
+        Block(rest, prefix, type, if (bigSize) 0 else size, mode, modified)
+    }
+
+    // One ustar header block (POSIX.1-1988 layout; the chksum is the unsigned sum with its own field as spaces,
+    // written as six octal digits, a 0 byte and a space).
+    function Block(ref this, string_view name, string_view prefix, unsigned char type, unsigned long size, unsigned int mode, long modified) {
+        string h = string("")
+        PutField(ref h, name, 100)
+        PutOctal(ref h, (mode & 0xFFF) as unsigned long, 8)
+        PutOctal(ref h, 0, 8)                     // uid
+        PutOctal(ref h, 0, 8)                     // gid
+        PutOctal(ref h, size, 12)
+        PutOctal(ref h, if (modified > 0 && modified <= 0x1FFFFFFFF) modified as unsigned long else 0, 12)
+        PutField(ref h, "        ", 8)            // chksum, spaces while summing
+        h.PushByte(type)
+        PutField(ref h, "", 100)                  // linkname
+        PutField(ref h, "ustar", 6)               // magic "ustar\0"
+        h.Append("00")                           // version
+        PutField(ref h, "", 32)                   // uname
+        PutField(ref h, "", 32)                   // gname
+        PutOctal(ref h, 0, 8)                     // devmajor
+        PutOctal(ref h, 0, 8)                     // devminor
+        PutField(ref h, prefix, 155)
+        PutField(ref h, "", 12)
+        unsigned long plainSum = 0
+        long signedSum = 0
+        Sums(h, ref plainSum, ref signedSum)
+        data.Append(h.AsStr().ByteRange(0, 148))
+        PutOctal(ref data, plainSum, 7)
+        data.PushByte(32)
+        data.Append(h.AsStr().ByteRange(156, BLOCK))
+    }
+
+    // A pax record: "length keyword=value\n", where the length counts its own digits too.
+    function AddRecord(ref string body, string_view key, string_view value) {
+        unsigned long rest = key.length + value.length + 3   // the space, '=' and the newline
+        unsigned long len = rest + 1
+        while (true) {
+            string d = string("")
+            d.AppendU64(len)
+            if (d.Length() + rest == len) {
+                break
+            }
+            len = d.Length() + rest
+        }
+        body.AppendU64(len)
+        body.PushByte(32)
+        body.Append(key)
+        body.PushByte(61)
+        body.Append(value)
+        body.PushByte(10)
+    }
+
+    // The archive's bytes: the entries, two blocks of zeros, and zeros up to a whole record of 10,240 bytes. The
+    // Writer is left empty.
+    public function Finish(ref this) -> string {
+        for i in 0..2 * BLOCK {
+            data.PushByte(0)
+        }
+        while (data.Length() % RECORD != 0) {
+            data.PushByte(0)
+        }
+        string out = data.Copy()
+        data = string("")
+        return out
+    }
+
+    // Finish's bytes in a gzip file (okay.compress, NORMAL): a ".tar.gz".
+    public function FinishGzip(ref this) -> string {
+        string t = Finish()
+        return compress.CompressGzip(t)
+    }
+}

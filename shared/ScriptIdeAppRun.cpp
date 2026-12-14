@@ -17,147 +17,8 @@
 
 namespace scriptide {
 
-// ---- what does not need the app --------------------------------------------------------------------------------------------
-
-const char* RunKindName(RunKind kind) {
-    switch (kind) {
-        case RunKind::Auto: return "Auto";
-        case RunKind::GameScript: return "Game script";
-        case RunKind::Program: return "Program";
-        case RunKind::ScriptVm: return "Script VM";
-    }
-    return "Auto";
-}
-
-RunKind DetectRunKind(const std::string& language, const std::string& text) {
-    if (language != "okayscript") return RunKind::GameScript;   // Lua, JavaScript, C#: only the sandbox scene runs them
-    // The names the engine calls on a script's object (docs/scripting: the script lifecycle), in the spellings scripts use.
-    static const std::set<std::string> kGame = {
-        "on_start", "on_update", "on_fixed_update", "on_late_update", "on_destroy", "on_enable", "on_disable", "on_awake",
-        "on_collision", "on_collision_enter", "on_collision_exit", "on_trigger_enter", "on_trigger_exit", "on_message",
-        "start", "update", "fixed_update", "late_update", "awake", "Start", "Update", "FixedUpdate", "LateUpdate", "Awake",
-        "OnStart", "OnUpdate", "OnDestroy", "OnCollisionEnter", "OnTriggerEnter"};
-    // Words a line may start with at the top level and still not be a statement that runs.
-    static const std::set<std::string> kDeclare = {
-        "var", "let", "const", "function", "async", "class", "struct", "enum", "event", "import", "module", "using", "export",
-        "public", "private", "protected", "static", "interface", "type", "extern", "namespace", "@", "else", "}"};
-    static const std::set<std::string> kRuns = {"for", "while", "if", "do", "return", "foreach", "switch", "try", "await", "emit"};
-    const std::vector<char> mask = CodeMaskFor(language, text);
-    bool hasMain = false, hasGame = false, usesApi = false, topStatement = false;
-    int depth = 0;
-    std::size_t i = 0;
-    while (i < text.size()) {
-        // one line, its comments and strings blanked
-        const std::size_t end = std::min(text.find('\n', i), text.size());
-        std::string code;
-        for (std::size_t k = i; k < end; ++k) code += (k < mask.size() && mask[k]) ? text[k] : ' ';
-        const int lineDepth = depth;
-        for (char c : code) { if (c == '{') ++depth; else if (c == '}') depth = std::max(0, depth - 1); }
-        if (code.find("Okay.") != std::string::npos) usesApi = true;
-        // the words of the line
-        std::vector<std::string> words;
-        for (std::size_t k = 0; k < code.size();) {
-            if (std::isalnum((unsigned char)code[k]) || code[k] == '_') {
-                std::size_t e = k;
-                while (e < code.size() && (std::isalnum((unsigned char)code[e]) || code[e] == '_')) ++e;
-                words.push_back(code.substr(k, e - k));
-                k = e;
-            } else ++k;
-        }
-        for (std::size_t w = 0; w + 1 < words.size(); ++w)
-            if (words[w] == "function") {
-                if (kGame.count(words[w + 1])) hasGame = true;
-                if (words[w + 1] == "main" && lineDepth == 0) hasMain = true;
-            }
-        const std::size_t first = code.find_first_not_of(" \t\r");
-        if (lineDepth == 0 && first != std::string::npos && !words.empty() && code.compare(first, words[0].size(), words[0]) == 0 &&
-            !kDeclare.count(words[0])) {
-            // a top-level line that does something: a call (print(...), Console.write(...)), or a loop or a branch
-            const std::size_t after = code.find_first_not_of(" \t", first + words[0].size());
-            const char next = after == std::string::npos ? '\0' : code[after];
-            if (kRuns.count(words[0]) || next == '(' || (next == '.' && words[0] != "Okay")) topStatement = true;
-        }
-        i = end + 1;
-    }
-    if (hasGame || usesApi) return RunKind::GameScript;
-    if (hasMain || topStatement) return RunKind::Program;
-    return RunKind::GameScript;
-}
-
-CompilerLookup FindOkayScriptCompiler(const std::string& setting, const std::string& exeFolder) {
-#if defined(_WIN32)
-    const std::string name = "okayscript.exe";
-#else
-    const std::string name = "okayscript";
-#endif
-    CompilerLookup r;
-    auto tryPath = [&](const fs::path& p) {
-        const std::string s = p.u8string();
-        r.looked.push_back(s);
-        std::error_code ec;
-        if (fs::is_regular_file(p, ec)) { r.path = s; return true; }
-        return false;
-    };
-    if (!setting.empty()) {
-        std::error_code ec;
-        const fs::path p = fs::u8path(setting);
-        if (tryPath(fs::is_directory(p, ec) ? p / name : p)) return r;
-    }
-    if (!exeFolder.empty()) {
-        if (tryPath(fs::u8path(exeFolder) / name)) return r;
-        if (tryPath(fs::u8path(exeFolder) / "Tools" / name)) return r;
-    }
-    for (const std::string& dir : okayproc::PathFolders())
-        if (tryPath(fs::u8path(dir) / name)) return r;
-    return r;
-}
-
-bool ParseOutputPlace(const std::string& text, OutputPlace& out) {
-    for (std::size_t p = text.find(':'); p != std::string::npos; p = text.find(':', p + 1)) {
-        std::size_t k = p + 1;
-        int line = 0;
-        while (k < text.size() && std::isdigit((unsigned char)text[k]) && line < 100000000) line = line * 10 + (text[k++] - '0');
-        if (k == p + 1 || line <= 0) continue;
-        int col = 0;
-        if (k + 1 < text.size() && text[k] == ':' && std::isdigit((unsigned char)text[k + 1])) {
-            ++k;
-            while (k < text.size() && std::isdigit((unsigned char)text[k]) && col < 100000000) col = col * 10 + (text[k++] - '0');
-        }
-        if (k < text.size() && text[k] != ':' && text[k] != ')' && text[k] != ' ' && text[k] != ',') continue;
-        // the file: from the last '(' before it (a panic's "at main (file:7:15)"), else from the line's first non-space
-        std::size_t start = text.rfind('(', p);
-        start = start == std::string::npos ? text.find_first_not_of(" \t") : start + 1;
-        if (start >= p) continue;
-        std::string file = text.substr(start, p - start);
-        if (file.rfind("at ", 0) == 0) file = file.substr(3);
-        const std::size_t dot = file.find_last_of('.');
-        if (file.empty() || dot == std::string::npos || dot + 1 >= file.size() || file.find_first_of("<>|\"*?") != std::string::npos) continue;
-        out.file = file;
-        out.line = line;
-        out.col = col;
-        return true;
-    }
-    return false;
-}
-
-std::vector<std::string> SplitRunArguments(const std::string& text) {   // dup-allow: quote-aware argument splitting, not a plain Split
-    std::vector<std::string> out;
-    std::string cur;
-    bool quoted = false, any = false;
-    for (char c : text) {
-        if (c == '"') { quoted = !quoted; any = true; continue; }
-        if (!quoted && (c == ' ' || c == '\t')) {
-            if (any) out.push_back(cur);
-            cur.clear();
-            any = false;
-            continue;
-        }
-        cur += c;
-        any = true;
-    }
-    if (any) out.push_back(cur);
-    return out;
-}
+// ---- what does not need the app: RunKindName, DetectRunKind, FindOkayScriptCompiler, ParseOutputPlace and
+// SplitRunArguments are in ScriptIdeRunKinds.cpp (unit tested without the engine) ---------------------------------------------------
 
 TestRunResult TestRunScript(const std::string& language, const std::string& text, int frames, std::vector<std::string>* output,
                             const std::function<void(okay::ScriptComponent&)>& prepare) {
@@ -209,12 +70,19 @@ std::string Seconds(double s) { char b[32]; std::snprintf(b, sizeof b, "%.2f s",
 
 RunKind ScriptIdeApp::Impl::chosenKind(const std::string& keyOrPath) const {
     const auto it = settings.runKinds.find(KeyOf(keyOrPath));
-    return it == settings.runKinds.end() ? RunKind::Auto : (RunKind)std::min(std::max(it->second, 0), 3);
+    return it == settings.runKinds.end() ? RunKind::Auto : (RunKind)std::min(std::max(it->second, 0), kRunKindLast);
 }
 
 RunKind ScriptIdeApp::Impl::kindFor(const Doc& d) const {
     const RunKind k = chosenKind(d.path.empty() ? d.key : d.path);
-    return k == RunKind::Auto ? DetectRunKind(d.language, d.code.Edit().GetText()) : k;
+    if (k != RunKind::Auto) return k;
+    const unsigned v = d.code.Edit().Version();   // asked every frame (the language server, the toolbar): worked out once per edit
+    if (d.kindVersion != v || d.kindLanguage != d.language) {
+        d.kindDetected = DetectRunKind(d.language, d.code.Edit().GetText());
+        d.kindVersion = v;
+        d.kindLanguage = d.language;
+    }
+    return d.kindDetected;
 }
 
 void ScriptIdeApp::Impl::setKind(const Doc& d, RunKind k) {
@@ -297,7 +165,9 @@ bool ScriptIdeApp::Impl::runGameScript(Doc& d) {
     return runs.front().ok;
 }
 
-bool ScriptIdeApp::Impl::runProgram(Doc& d, RunKind kind) {
+bool ScriptIdeApp::Impl::runProgram(Doc& d, RunKind kind, CompilerAction action) {
+    if (kind == RunKind::Module && action == CompilerAction::Run) action = CompilerAction::Check;   // a module has no main to run
+    const char* what = action == CompilerAction::Build ? "Build " : action == CompilerAction::Check ? "Check " : "Run ";
     RunRecord r;
     r.file = d.path.empty() ? d.key : d.path;
     r.label = d.label;
@@ -313,7 +183,8 @@ bool ScriptIdeApp::Impl::runProgram(Doc& d, RunKind kind) {
     };
     const CompilerLookup c = compiler();
     if (c.path.empty()) {
-        addRunLine(r, 0, "Run " + d.label + " as " + (kind == RunKind::Program ? "a program" : "a script on the script VM") +
+        addRunLine(r, 0, what + d.label + " as " +
+                         (kind == RunKind::Program ? "a program" : kind == RunKind::Module ? "a module" : "a script on the script VM") +
                          " needs the OkayScript compiler (okayscript), and it was not found. Looked in:");
         for (const std::string& p : c.looked) addRunLine(r, 0, "  " + p);
         addRunLine(r, 0, "Choose it on the sidebar's Run page (OkayScript compiler), or put okayscript next to this program.");
@@ -333,8 +204,8 @@ bool ScriptIdeApp::Impl::runProgram(Doc& d, RunKind kind) {
     runWorkDir = !folderSetting.empty() ? folderSetting
                                         : (d.path.empty() ? (folder.empty() ? fs::u8path(file).parent_path().u8string() : folder)
                                                           : fs::u8path(file).parent_path().u8string());
-    std::vector<std::string> argv = {c.path, kind == RunKind::Program ? "run" : "script", file};
-    for (const std::string& a : SplitRunArguments(settings.runArgs)) argv.push_back(a);
+    std::vector<std::string> argv = {c.path};
+    for (const std::string& a : CompilerArguments(kind, action, file, SplitRunArguments(settings.runArgs))) argv.push_back(a);
     std::string shown = "> " + fs::u8path(c.path).filename().u8string();
     for (std::size_t i = 1; i < argv.size(); ++i) shown += " " + okayproc::QuoteWindowsArgument(i == 2 ? fs::u8path(argv[i]).filename().u8string() : argv[i]);
     addRunLine(r, 0, shown + "    (in the folder " + fs::u8path(runWorkDir).filename().u8string() + ")");
@@ -347,7 +218,9 @@ bool ScriptIdeApp::Impl::runProgram(Doc& d, RunKind kind) {
     }
     runStarted = runSeconds();
     r.running = true;
-    notice = std::string(kind == RunKind::Program ? "Running " : "Running on the script VM: ") + d.label + "  (Stop ends it)";
+    notice = action == CompilerAction::Build   ? "Building " + d.label + "  (Stop ends it)"
+             : action == CompilerAction::Check ? "Checking " + d.label + " with the compiler"
+                                               : std::string(kind == RunKind::Program ? "Running " : "Running on the script VM: ") + d.label + "  (Stop ends it)";
     runs.insert(runs.begin(), std::move(r));
     if (runs.size() > 12) runs.pop_back();
     runShown = 0;
@@ -412,15 +285,19 @@ void ScriptIdeApp::Impl::loadRunBufs() {
 
 // ---- drawing: the toolbar in the menu row, the Output panel, the Run page --------------------------------------------------------
 
-float ScriptIdeApp::Impl::runToolbarWidth() const { return 300.0f; }
+// What the Run as list shows for a file: the kind chosen for it, or "Auto: " and the kind its text was taken for.
+std::string ScriptIdeApp::Impl::runAsPreview(const Doc& d) const {
+    const RunKind chosen = chosenKind(d.path.empty() ? d.key : d.path);
+    return chosen == RunKind::Auto ? std::string("Auto: ") + RunKindName(kindFor(d)) : RunKindName(chosen);
+}
 
 void ScriptIdeApp::Impl::drawRunToolbar(float X, float Y, float W, float h, bool modal) {
     Doc* d = activeDoc();
     const auto& dl = UI::GetWindowDrawList();
-    const float bh = h - 6, by = Y + 3;
-    float x = X + W - 8;
+    const float bh = h - px(6), by = Y + px(3);
+    float x = X + W - px(8);
     // Stop: a square, red while something runs
-    const float sw = 26;
+    const float sw = sz.stopW;
     x -= sw;
     UI::SetCursorScreenPos(UI::Vec2(x, by));
     UI::BeginDisabled(!proc);
@@ -428,41 +305,47 @@ void ScriptIdeApp::Impl::drawRunToolbar(float X, float Y, float W, float h, bool
     UI::EndDisabled();
     if (UI::IsItemHovered()) UI::SetTooltip("Stop the running program");
     {
-        const float cx = x + sw * 0.5f, cy = by + bh * 0.5f, s = 5.0f;
+        const float cx = x + sw * 0.5f, cy = by + bh * 0.5f, s = 5.0f * sz.iconScale;
         dl->AddRectFilled(UI::Vec2(cx - s, cy - s), UI::Vec2(cx + s, cy + s), proc ? kError : kDim, 1.0f);
     }
     // Run: a triangle and the word, green
-    const float rw = 62;
-    x -= rw + 4;
+    const float rw = sz.runW;
+    x -= rw + px(4);
     UI::SetCursorScreenPos(UI::Vec2(x, by));
     UI::BeginDisabled(!d || proc != nullptr);
     const bool runNow = UI::Button("##runplay", UI::Vec2(rw, bh));
     UI::EndDisabled();
-    if (UI::IsItemHovered()) UI::SetTooltip("Run the shown script (F5)");
+    const RunKind shownKind = d ? kindFor(*d) : RunKind::GameScript;
+    if (UI::IsItemHovered())
+        UI::SetTooltip("%s", shownKind == RunKind::Module ? "Check the shown module with the OkayScript compiler (F5): it has no main, so it does not run"
+                                                          : "Run the shown script (F5)");
     {
-        const float cx = x + 14, cy = by + bh * 0.5f;
+        const float k = sz.iconScale, cx = x + px(14), cy = by + bh * 0.5f;
         const UI::Color32 green = (d && !proc) ? kAdd : kDim;
-        dl->AddTriangleFilled(UI::Vec2(cx - 4, cy - 6), UI::Vec2(cx - 4, cy + 6), UI::Vec2(cx + 6, cy), green);
-        dl->AddText(UI::Vec2(cx + 12, cy - UI::GetTextLineHeight() * 0.5f), (d && !proc) ? kText : kDim, "Run");
+        dl->AddTriangleFilled(UI::Vec2(cx - 4 * k, cy - 6 * k), UI::Vec2(cx - 4 * k, cy + 6 * k), UI::Vec2(cx + 6 * k, cy), green);
+        dl->AddText(UI::Vec2(cx + px(12), cy - UI::GetTextLineHeight() * 0.5f), (d && !proc) ? kText : kDim, RunVerb(shownKind));
     }
     // Run as: Auto / Game script / Program / Script VM, for the shown file
-    const float cw = 170;
-    x -= cw + 6;
-    if (d) {
+    // as wide as its text in a wide row; without "Run as: " and narrower in a narrow one; left out before Run and Stop are (runFit)
+    const float cw = runFit.runAsW;
+    x -= cw + px(6);
+    if (d && runFit.runAs) {
         const RunKind chosen = chosenKind(d->path.empty() ? d->key : d->path);
         const RunKind meant = kindFor(*d);
-        std::string preview = chosen == RunKind::Auto ? std::string("Auto: ") + RunKindName(meant) : RunKindName(chosen);
+        const std::string preview = runAsPreview(*d);
         UI::SetCursorScreenPos(UI::Vec2(x, by + (bh - UI::GetFrameHeight()) * 0.5f));
         UI::SetNextItemWidth(cw);
-        if (UI::BeginCombo("##runas", ("Run as: " + preview).c_str())) {
-            for (int k = 0; k <= 3; ++k) {
+        if (UI::BeginCombo("##runas", ((runFit.prefix ? "Run as: " : "") + preview).c_str())) {
+            for (int k = 0; k <= kRunKindLast; ++k) {
                 std::string label = RunKindName((RunKind)k);
                 if (k == 0) label += " (" + std::string(RunKindName(DetectRunKind(d->language, d->code.Edit().GetText()))) + " here)";
                 if (UI::Selectable((label + "##rk" + std::to_string(k)).c_str(), (int)chosen == k) && !modal) { setKind(*d, (RunKind)k); UI::CloseCurrentPopup(); }
+                if (UI::IsItemHovered()) UI::SetTooltip("%s", RunKindHelp((RunKind)k));
             }
             UI::EndCombo();
         }
-        if (UI::IsItemHovered()) UI::SetTooltip("How Run runs this file (kept for this file)");
+        if (UI::IsItemHovered())
+            UI::SetTooltip("What kind of file this is, and so how Run runs it (kept for this file): %s", RunKindHelp(meant));
     }
     if (modal) return;
     if (stop) stopRun();
@@ -480,16 +363,20 @@ void ScriptIdeApp::Impl::drawOutputPanel(float X, float Y, float W, float H, boo
         else if (r->stopped) head += "  stopped";
         else if (r->kind != RunKind::GameScript) head += "  exit code " + std::to_string(r->exitCode);
     }
-    UI::TextUnformatted(Fit(head, std::max(60.0f, W - 260)).c_str());
-    UI::SameLine();
+    // UI round 20: the head line has the room its three buttons leave (measured; it kept a fixed 260 px for them whatever the scale).
+    const float gap = px(8.0f), buttonsW = smallButtonW("Run (F5)") + smallButtonW("Stop") + smallButtonW("Clear") + gap * 3.0f;
+    const std::string headShown = Fit(head, std::max(px(60.0f), W - px(16.0f) - buttonsW));
+    UI::TextUnformatted(headShown.c_str());
+    if (headShown != head && UI::IsItemHovered()) UI::SetTooltip("%s", TipLines(head).c_str());
+    UI::SameLine(0.0f, gap);
     UI::BeginDisabled(!activeDoc() || proc != nullptr);
     if (UI::SmallButton("Run (F5)##outrun") && !modal) runActive();
     UI::EndDisabled();
-    UI::SameLine();
+    UI::SameLine(0.0f, gap);
     UI::BeginDisabled(!proc);
     if (UI::SmallButton("Stop##outstop") && !modal) stopRun();
     UI::EndDisabled();
-    UI::SameLine();
+    UI::SameLine(0.0f, gap);
     UI::BeginDisabled(runs.empty() || proc != nullptr);
     if (UI::SmallButton("Clear##outclear") && !modal) { runs.clear(); runShown = 0; }
     UI::EndDisabled();
@@ -499,23 +386,52 @@ void ScriptIdeApp::Impl::drawOutputPanel(float X, float Y, float W, float H, boo
         if (!r) UI::TextDisabled("Nothing has run yet. Press Run (F5) or the Run button at the top right.");
         int pick = -1;
         if (r) {
+            // UI round 20: the lines are a log, each a text line and 2 px (they took a field's height and the full item spacing,
+            // about 39 px, so the panel showed three lines of a program's output). After the group 3 pictures: a line longer than
+            // the list wraps onto more rows (BreakOutputLine; it was cut at the list's edge, "...or put oka"), every character kept.
             const auto& dl = UI::GetWindowDrawList();
+            const float lineH = UI::GetTextLineHeight(), listW = UI::GetContentRegionAvail().x, rowGap = 2.0f;
+            const float room = std::max(px(40.0f), listW - 4.0f);
+            auto measure = [](const std::string& t) { return UI::CalcTextWidth(t.c_str()); };
+            if (outputRowsRun != r || outputRowsWidth != room || outputRows.size() > r->output.size()) {
+                outputRows.clear(); outputRowsRun = r; outputRowsWidth = room;
+            }
+            for (std::size_t i = 0; i < r->output.size(); ++i) {   // new lines, and a line that is not the one counted (a cut list)
+                const std::string& t = r->output[i].text;
+                if (i < outputRows.size() && outputRows[i].length == t.size()) continue;
+                const OutputRows rows{t.size(), (int)okayscriptide::BreakOutputLine(t, room, measure).size()};
+                if (i < outputRows.size()) outputRows[i] = rows; else outputRows.push_back(rows);
+            }
+            UI::PushStyleVar(UI::StyleVar_ItemSpacing, UI::Vec2(px(8.0f), rowGap));
+            UI::PushStyleVar(UI::StyleVar_TextRowHeight, lineH);
             for (std::size_t i = 0; i < r->output.size(); ++i) {
                 const RunOutputLine& l = r->output[i];
+                const int n = std::max(1, outputRows[i].rows);
+                const float h = lineH * (float)n + rowGap * (float)(n - 1);
+                if (!UI::IsRectVisible(UI::Vec2(std::max(1.0f, listW), h))) { UI::Dummy(1.0f, h); continue; }   // off screen: its room only
+                const std::vector<std::string> pieces = n == 1 ? std::vector<std::string>{l.text} : okayscriptide::BreakOutputLine(l.text, room, measure);
                 const UI::Color32 col = l.stream == 2 ? kError : l.stream == 0 ? kDim : l.stream == 3 ? Rgb(206, 214, 160) : kText;
                 if (!l.file.empty()) {
-                    if (UI::Selectable(("##ol" + std::to_string(i)).c_str(), false) && !modal) pick = (int)i;
+                    if (UI::Selectable(("##ol" + std::to_string(i)).c_str(), false, 0u, UI::Vec2(0.0f, h)) && !modal) pick = (int)i;
                     const UI::Rect ir = UI::GetItemRect();
-                    dl->AddText(UI::Vec2(ir.x + 2, ir.y), col, l.text.c_str());
-                    const float tw = UI::CalcTextWidth(l.text.c_str());
-                    if (UI::IsItemHovered()) {
-                        dl->AddLine(UI::Vec2(ir.x + 2, ir.y + ir.h - 2), UI::Vec2(ir.x + 2 + tw, ir.y + ir.h - 2), col, 1.0f);
-                        UI::SetTooltip("Go to %s:%d", fs::u8path(l.file).filename().u8string().c_str(), l.line);
+                    const bool hovered = UI::IsItemHovered();
+                    dl->PushClipRect(UI::Vec2(ir.x, ir.y), UI::Vec2(ir.x + ir.w, ir.y + ir.h + 2.0f), true);
+                    for (std::size_t k = 0; k < pieces.size(); ++k) {
+                        const float y = ir.y + (lineH + rowGap) * (float)k;
+                        dl->AddText(UI::Vec2(ir.x + 2, y), col, pieces[k].c_str());
+                        if (hovered) {   // underlined: a click goes to the place
+                            const float shownW = std::min(UI::CalcTextWidth(pieces[k].c_str()), ir.w - 4.0f);
+                            dl->AddLine(UI::Vec2(ir.x + 2, y + lineH - 1), UI::Vec2(ir.x + 2 + shownW, y + lineH - 1), col, 1.0f);
+                        }
                     }
+                    if (hovered) UI::SetTooltip("Go to %s:%d", fs::u8path(l.file).filename().u8string().c_str(), l.line);
+                    dl->PopClipRect();
                 } else {
-                    UI::TextColored((int)((col >> 0) & 255), (int)((col >> 8) & 255), (int)((col >> 16) & 255), l.text.empty() ? " " : l.text.c_str());
+                    for (const std::string& piece : pieces)
+                        UI::TextColored((int)((col >> 0) & 255), (int)((col >> 8) & 255), (int)((col >> 16) & 255), piece.empty() ? " " : piece.c_str());
                 }
             }
+            UI::PopStyleVar(2);
             // keep the end in view while lines come in, unless the person scrolled up; when a run ends (or ended between two
             // frames) the list goes to its end once, so what is shown does not depend on how the lines and the frames fell
             if (UI::GetScrollY() < UI::GetScrollMaxY() - 4) { if (r->running && !outputToEnd) outputFollow = false; }
@@ -528,74 +444,154 @@ void ScriptIdeApp::Impl::drawOutputPanel(float X, float Y, float W, float H, boo
     UI::EndChild();
 }
 
+// UI round 21: the sidebar's Run page. It was drawn straight into the sidebar: with its four fields the compiler's "Found" line and
+// the whole Recent runs list were under the bottom of a 560 px window and could not be reached; Build was drawn after Run and Stop
+// on one line and fell outside the page; "Game script: frames to ru" and "Auto (Program he" were cut with no tooltip. Now the page
+// is one area that scrolls; the buttons wrap (okayscriptide::FitFlow); the labels are short, with the explanation under the
+// pointer; and a field that the shown file's kind does not use is greyed, not hidden, so the page does not jump and nothing
+// changes in what a run is given.
 void ScriptIdeApp::Impl::drawRunPage(float X, float Y, float W, float H, bool modal) {
     loadRunBufs();
     Doc* d = activeDoc();
-    const float fieldW = W - 20;
-    auto label = [&](const char* t) { UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 4)); UI::TextDisabled(t); };
-    UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
-    if (d) {
-        UI::TextUnformatted(Fit("Run " + d->label, fieldW).c_str());
-        const RunKind chosen = chosenKind(d->path.empty() ? d->key : d->path);
-        int k = (int)chosen;
-        const std::string autoLabel = std::string("Auto (") + RunKindName(DetectRunKind(d->language, d->code.Edit().GetText())) + " here)";
-        const char* items[4] = {autoLabel.c_str(), "Game script", "Program", "Script VM"};
-        label("Run as");
-        UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y));
-        UI::SetNextItemWidth(fieldW);
-        if (UI::Combo("##runaspage", items, 4, &k) && !modal) setKind(*d, (RunKind)k);
-    } else {
-        UI::TextDisabled("Open a script to run it");
-    }
-    UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 4));
-    UI::BeginDisabled(!d || proc != nullptr);
-    if (UI::Button("Run (F5)##runpage") && !modal) runActive();
-    UI::EndDisabled();
-    UI::SameLine();
-    UI::BeginDisabled(!proc);
-    if (UI::Button("Stop##runpage") && !modal) stopRun();
-    UI::EndDisabled();
-
-    label("Game script: frames to run (60 = 1 s)");
-    UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y));
-    UI::SetNextItemWidth(fieldW);
-    int frames = settings.runFrames;
-    if (UI::InputInt("##runframes", &frames, 60) && !modal) { settings.runFrames = std::min(std::max(frames, 1), 36000); saveSettings(); }
-    label("Program: arguments");
-    UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y));
-    UI::SetNextItemWidth(fieldW);
-    if (UI::InputTextWithHint("##runargs", "none", runArgsBuf, (int)sizeof runArgsBuf) && !modal) { settings.runArgs = runArgsBuf; saveSettings(); }
-    label("Program: working folder");
-    UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y));
-    UI::SetNextItemWidth(fieldW);
-    if (UI::InputTextWithHint("##runfolder", "the file's folder", runFolderBuf, (int)sizeof runFolderBuf) && !modal) { settings.runFolder = runFolderBuf; saveSettings(); }
-    label("OkayScript compiler");
-    UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y));
-    UI::SetNextItemWidth(fieldW);
-    if (UI::InputTextWithHint("##runcompiler", "found by itself", compilerBuf, (int)sizeof compilerBuf) && !modal) { settings.okayscriptPath = compilerBuf; saveSettings(); }
-    {
-        const CompilerLookup c = compiler();
-        UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
-        const fs::path cp = fs::u8path(c.path);
-        if (!c.path.empty()) UI::TextDisabled(Fit("Found: " + (cp.parent_path().filename() / cp.filename()).generic_u8string(), fieldW).c_str());
-        else UI::TextColored(232, 102, 92, Fit("Not found (" + std::to_string(c.looked.size()) + " places looked in)", fieldW).c_str());
-        if (UI::IsItemHovered() && !c.path.empty()) UI::SetTooltip("%s", c.path.c_str());
-        else if (UI::IsItemHovered()) {
-            std::string all;
-            for (const std::string& p : c.looked) all += p + "\n";
-            UI::SetTooltip("%s", all.c_str());
+    // the area is the whole page, so its scroll bar is at the sidebar's edge and the fields keep nearly the width they had
+    UI::SetCursorScreenPos(UI::Vec2(X, Y));
+    if (UI::BeginChild((cfg.idPrefix + "_runpage").c_str(), std::max(20.0f, W - 1), std::max(20.0f, H), false)) {
+        const float left = X + 8;
+        // the fields end where the area's content ends: the room kept for its scroll bar is after that
+        const float fieldW = std::max(1.0f, UI::GetCursorScreenPos().x + UI::GetContentRegionAvail().x - left);
+        auto at = [&](float dy) { UI::SetCursorScreenPos(UI::Vec2(left, UI::GetCursorScreenPos().y + dy)); };
+        // a field's label: short, dim, with what it means under the pointer
+        auto label = [&](const char* text, const char* tip) {
+            at(4);
+            const std::string shown = Fit(text, fieldW);
+            UI::TextDisabled(shown.c_str());
+            // a tooltip does not wrap by itself: lines of 60 letters, so it stays inside a narrow window at 150% too
+            if (UI::IsItemHovered()) UI::SetTooltip("%s", TipLines(shown == text ? std::string(tip) : std::string(text) + "\n" + tip, 60).c_str());
+        };
+        const RunKind kind = d ? kindFor(*d) : RunKind::Auto;
+        // which of the fields this file's kind uses (all of them while no file is shown: they are settings for every file)
+        const bool usesFrames = !d || kind == RunKind::GameScript;
+        const bool usesArgs = !d || kind == RunKind::Program || kind == RunKind::ScriptVm;
+        const bool usesCompiler = !d || kind != RunKind::GameScript;
+        const std::string kindWord = d ? RunKindName(kind) : std::string();
+        auto notUsed = [&](const char* who) {   // under the pointer on a greyed field: why, and what to do
+            if (UI::IsItemHovered())
+                UI::SetTooltip("%s", TipLines(std::string("Only ") + who + " use this. This file runs as: " + kindWord + ". Change Run as above to use it.", 60).c_str());
+        };
+        at(0);
+        if (d) {
+            fittedLine("Run " + d->label, fieldW, d->path.empty() ? std::string() : relative(d->path));
+            const RunKind chosen = chosenKind(d->path.empty() ? d->key : d->path);
+            int k = (int)chosen;
+            // "Auto: Program", the words the Run toolbar's list uses (it was "Auto (Program here)", cut to "Auto (Program he")
+            const std::string autoLabel = std::string("Auto: ") + RunKindName(DetectRunKind(d->language, d->code.Edit().GetText()));
+            const char* items[kRunKindLast + 1] = {autoLabel.c_str(), "Game script", "Program", "Script VM", "Module"};
+            label("Run as", "What kind of file this is, and so how Run runs it. Auto works it out from the text.");
+            at(0);
+            UI::SetNextItemWidth(fieldW);
+            const std::string chosenName = items[std::min(std::max(k, 0), kRunKindLast)];   // before the list changes k
+            if (UI::Combo("##runaspage", items, kRunKindLast + 1, &k) && !modal) setKind(*d, (RunKind)k);
+            // the choice's whole name too: the list cuts it in a narrow sidebar ("Auto: Game")
+            if (UI::IsItemHovered()) UI::SetTooltip("%s", TipLines(chosenName + ". " + RunKindHelp(kindFor(*d)), 60).c_str());
+        } else {
+            fittedLine("Open a script to run it", fieldW, std::string(), true);
         }
-    }
-    label("Recent runs (click: show the output)");
-    UI::SetCursorScreenPos(UI::Vec2(X + 4, UI::GetCursorScreenPos().y + 2));
-    if (UI::BeginChild((cfg.idPrefix + "_runlist").c_str(), W - 8, std::max(20.0f, Y + H - UI::GetCursorScreenPos().y - 4), false)) {
-        if (runs.empty()) UI::TextDisabled("None yet");
+        {   // Run, Stop and (for a program or a module) Build: on one line while they fit, wrapping when they do not
+            const std::string runLabel = std::string(RunVerb(d ? kind : RunKind::GameScript)) + " (F5)##runpage";
+            const bool build = d && d->language == "okayscript" && kind != RunKind::GameScript;   // a program or module: made into a file
+            std::vector<float> widths = {buttonW(runLabel.c_str()), buttonW("Stop##runpage")};
+            if (build) widths.push_back(buttonW("Build##runpage"));
+            const okayscriptide::FlowFit flow = okayscriptide::FitFlow(widths, px(4.0f), 0.0f, fieldW);   // 4 px apart, as Run and Stop are in the toolbar
+            const float top = UI::GetCursorScreenPos().y + 4, step = UI::GetFrameHeight() + px(4.0f);
+            auto place = [&](std::size_t i) { UI::SetCursorScreenPos(UI::Vec2(left + flow.x[i], top + step * (float)flow.line[i])); };
+            place(0);
+            UI::BeginDisabled(!d || proc != nullptr);
+            if (UI::Button(runLabel.c_str()) && !modal) runActive();
+            UI::EndDisabled();
+            place(1);
+            UI::BeginDisabled(!proc);
+            if (UI::Button("Stop##runpage") && !modal) stopRun();
+            UI::EndDisabled();
+            if (UI::IsItemHovered()) UI::SetTooltip("Stop the program that is running");
+            if (build) {
+                place(2);
+                UI::BeginDisabled(proc != nullptr);
+                if (UI::Button("Build##runpage") && !modal) buildActive();
+                UI::EndDisabled();
+                if (UI::IsItemHovered())
+                    UI::SetTooltip("%s", kind == RunKind::Module ? "Make this module's object file (okayscript build --emit obj)"
+                                                                 : "Make this program into a program file (okayscript build)");
+            }
+            UI::SetCursorScreenPos(UI::Vec2(left, top + step * (float)flow.lines));
+        }
+
+        label("Frames to run", "How many frames a game script's test run plays. 60 frames are one second of the game.");
+        at(0);
+        UI::SetNextItemWidth(fieldW);
+        int frames = settings.runFrames;
+        UI::BeginDisabled(!usesFrames);
+        if (UI::InputInt("##runframes", &frames, 60) && !modal) { settings.runFrames = std::min(std::max(frames, 1), 36000); saveSettings(); }
+        UI::EndDisabled();
+        if (!usesFrames) notUsed("game scripts");
+        label("Arguments", "The words given to a program when it runs, with spaces between them. \"Two words\" in double quotes stay together.");
+        at(0);
+        UI::SetNextItemWidth(fieldW);
+        UI::BeginDisabled(!usesArgs);
+        if (UI::InputTextWithHint("##runargs", "none", runArgsBuf, (int)sizeof runArgsBuf) && !modal) { settings.runArgs = runArgsBuf; saveSettings(); }
+        UI::EndDisabled();
+        if (!usesArgs) notUsed("programs");
+        label("Run in folder", "The folder a program or a module is run in (its working folder). Empty: the file's own folder.");
+        at(0);
+        UI::SetNextItemWidth(fieldW);
+        UI::BeginDisabled(!usesCompiler);
+        if (UI::InputTextWithHint("##runfolder", "the file's folder", runFolderBuf, (int)sizeof runFolderBuf) && !modal) { settings.runFolder = runFolderBuf; saveSettings(); }
+        UI::EndDisabled();
+        if (!usesCompiler) notUsed("programs and modules");
+        label("OkayScript compiler", "Where the okayscript program that builds programs and modules is. Empty: it is looked for by itself.");
+        at(0);
+        UI::SetNextItemWidth(fieldW);
+        if (UI::InputTextWithHint("##runcompiler", "found by itself", compilerBuf, (int)sizeof compilerBuf) && !modal) { settings.okayscriptPath = compilerBuf; saveSettings(); }
+        {
+            const CompilerLookup c = compiler();
+            at(2);
+            const fs::path cp = fs::u8path(c.path);
+            if (!c.path.empty()) UI::TextDisabled(Fit("Found: " + (cp.parent_path().filename() / cp.filename()).generic_u8string(), fieldW).c_str());
+            else UI::TextColored(232, 102, 92, Fit("Not found (" + std::to_string(c.looked.size()) + " places looked in)", fieldW).c_str());
+            if (UI::IsItemHovered() && !c.path.empty()) UI::SetTooltip("%s", c.path.c_str());
+            else if (UI::IsItemHovered()) {
+                std::string all;
+                for (const std::string& p : c.looked) all += p + "\n";
+                UI::SetTooltip("%s", all.c_str());
+            }
+            // who checks programs and modules now (the compiler's language server), once such a file was open
+            if (cfg.languageServer && !lspStatus.empty()) {
+                at(2);
+                const bool ok = lsp && lsp->GetState() == LanguageServerClient::State::Ready;
+                const std::string line = ok ? "Programs and modules: checked by the compiler" : lspStatus;
+                if (ok) UI::TextDisabled(Fit(line, fieldW).c_str());
+                else UI::TextColored(226, 182, 76, Fit(line, fieldW).c_str());
+                if (UI::IsItemHovered()) UI::SetTooltip("%s", TipLines(ok && Fit(line, fieldW) != line ? line + "\n" + lspStatus : lspStatus).c_str());
+            }
+        }
+        label("Recent runs", "What was run, the newest first. Click one to show its output.");
+        if (runs.empty()) { at(0); UI::TextDisabled("None yet"); }
         for (std::size_t i = 0; i < runs.size(); ++i) {
             const RunRecord& r = runs[i];
-            std::string state = r.running ? "running" : r.stopped ? "stopped" : r.ok ? "ok" : (r.kind == RunKind::GameScript ? "error" : "exit " + std::to_string(r.exitCode));
-            const std::string row = r.label + "  " + RunKindName(r.kind) + "  " + state + "##run" + std::to_string(i);
-            if (UI::Selectable(row.c_str(), (int)i == runShown && panel == P_Output) && !modal) { runShown = (int)i; panel = P_Output; }
+            const std::string state = r.running ? "running" : r.stopped ? "stopped" : r.ok ? "ok" : (r.kind == RunKind::GameScript ? "error" : "exit " + std::to_string(r.exitCode));
+            const std::string whole = r.label + "  " + RunKindName(r.kind) + "  " + state;
+            // the file and how it ended always show; the kind is left out when the row is too narrow for all three
+            std::string shown = whole;
+            if (UI::CalcTextWidth(whole.c_str()) > fieldW - px(12.0f)) {
+                const float stateW = UI::CalcTextWidth(("  " + state).c_str());
+                shown = Fit(r.label, std::max(0.0f, fieldW - px(12.0f) - stateW)) + "  " + state;
+            }
+            at(0);
+            if (UI::Selectable((shown + "##run" + std::to_string(i)).c_str(), (int)i == runShown && panel == P_Output, 0u, UI::Vec2(fieldW, 0.0f)) && !modal) { runShown = (int)i; panel = P_Output; }
+            if (UI::IsItemHovered()) UI::SetTooltip("%s\nClick: show its output", TipLines(whole).c_str());
         }
+        at(4);
+        UI::Dummy(UI::Vec2(1.0f, 1.0f));
+        runPageScrollMax = UI::GetScrollMaxY();
     }
     UI::EndChild();
 }
@@ -638,5 +634,6 @@ void ScriptIdeApp::SetRunKind(const std::string& key, RunKind kind) {
     if (const Impl::Doc* d = m->byKey(key)) m->setKind(*d, kind);
 }
 CompilerLookup ScriptIdeApp::Compiler() const { return m->compiler(); }
+float ScriptIdeApp::RunPageScrollMax() const { return m->runPageScrollMax; }
 
 } // namespace scriptide

@@ -1,0 +1,74 @@
+module https_split_utf8
+import okay.fs as fs
+import okay.http
+import okay.https
+import okay.net
+import okay.os as os
+import okay.tls
+
+// run/http_split_utf8 over TLS, run by run_tls.sh with OKAY_TLS_DIR: okay.https reads network bytes, which may break
+// UTF-8 anywhere (design note 211: every cut of the buffer is a byte range). A raw TLS server writes each answer in two
+// records, the first ending inside "é" (C3 | A9), with a field value that starts with a stray byte; the client must read
+// them with no panic.
+
+function Dir(string_view name) -> string {
+    string d = string("")
+    os.Env("OKAY_TLS_DIR", ref d)
+    return fs.Join(d.AsStr(), name)
+}
+
+// One TLS client: its request read, then `first`, a pause, and `second`.
+function Answer(net.TcpListener l, tls.Server srv, string_view first, string_view second) throws net.NetError {
+    net.TcpStream c = try tls.Accept(l, srv, 5000)
+    string request = string("")
+    while (request.AsStr().Find("\r\n\r\n") < 0) {
+        if ((try c.Read(ref request, 4096)) == 0) {
+            break
+        }
+    }
+    try c.Write(first)
+    os.SleepMs(50)  // the client's first read ends inside the character
+    try c.Write(second)
+    try c.Close()
+}
+
+function Serve(net.TcpListener l, tls.Server srv) -> int {
+    string odd = string("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nX-Odd:")
+    odd.PushByte(128)
+    odd.Append("z\r\n\r\nh")
+    odd.PushByte(195)
+    string rest = string("")
+    rest.PushByte(169)
+    rest.Append("!")
+    string chunked = string("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nh")
+    chunked.PushByte(195)
+    string tail = string("\r\n2\r\n")
+    tail.PushByte(169)
+    tail.Append("!\r\n0\r\n\r\n")
+    try {
+        try Answer(l, srv, odd.AsStr(), rest.AsStr())
+        try Answer(l, srv, chunked.AsStr(), tail.AsStr())
+    } catch (net.NetError e) {
+        return 1
+    }
+    return 0
+}
+
+function main() {
+    tls.Server srv = tls.NewServer(Dir("server.pem").AsStr(), Dir("server.key").AsStr()) catch tls.Server()
+    tls.ClientConfig cfg = tls.ClientConfig()
+    cfg.caFile = Dir("ca.pem")
+    net.TcpListener l = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+    unsigned short port = (l.LocalAddress() catch net.Any4(0)).port
+    var h = spawn () => Serve(l, srv)
+    string url = $"https://localhost:{port}/"
+    try {
+        http.Response a = try https.Get(url.AsStr(), 5000, cfg)
+        print($"length: {a.status} {a.body.Length()} bytes {a.body.AsStr()} odd {(a.headers.Get("X-Odd") ?? "").length}")
+        http.Response b = try https.Get(url.AsStr(), 5000, cfg)
+        print($"chunked: {b.status} {b.body.Length()} bytes {b.body.AsStr()}")
+    } catch (http.HttpError e) {
+        print($"unexpected: {http.ErrorText(e).AsStr()}")
+    }
+    print($"server {h.Join()}")
+}

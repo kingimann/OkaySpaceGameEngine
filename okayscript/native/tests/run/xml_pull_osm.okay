@@ -1,0 +1,63 @@
+module xml_pull_osm
+import okay.os
+import okay.xml
+
+// okay.xml's pull reader (2026-12-12) on a small OpenStreetMap-style document (nodes with tags, a way with node
+// references), read the way a program reads a large one: element by element, keeping only what it needs, with
+// space-only text left out. Read from the whole text and from a Source of 5-byte pieces; both must print the same.
+// Worked out by hand from the document.
+
+struct Pieces : xml.Source {
+    internal string_view data
+    internal unsigned long at
+    public function More(ref this, ref string out, unsigned long most) -> unsigned long throws os.IoError {
+        unsigned long n = data.length - at
+        if (n > 5) {
+            n = 5
+        }
+        out.Append(ByteRange(data, at, at + n))
+        at = at + n
+        return n
+    }
+}
+
+function Walk(ref xml.Pull r) throws xml.ReadError {
+    r.SkipSpaceText(true)
+    string way = string()
+    while (true) {
+        xml.Event e = try r.Next()
+        if (e == xml.Event.EndDocument) {
+            break
+        }
+        if (e == xml.Event.StartElement) {
+            string_view n = r.Name()
+            if (n == "node") {
+                print($"node {r.Attribute("id")} at {r.Attribute("lat")}, {r.Attribute("lon")} (line {r.Line()})")
+            } else if (n == "tag") {
+                print($"  tag {r.Attribute("k")} = {r.Attribute("v")}")
+            } else if (n == "way") {
+                way.Clear()
+                way.Append($"way {r.Attribute("id")}:")
+            } else if (n == "nd") {
+                way.Append($" {r.Attribute("ref")}")
+            }
+        } else if (e == xml.Event.EndElement && r.Name() == "way") {
+            print(way)
+        } else if (e == xml.Event.Text) {
+            print($"text at depth {r.Depth()}: {r.Text()}")
+        }
+    }
+}
+
+function main() {
+    string_view doc = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<osm version=\"0.6\">\n <node id=\"1\" lat=\"51.5007\" lon=\"-0.1246\">\n  <tag k=\"name\" v=\"A &amp; B\"/>\n  <tag k=\"name:ja\" v=\"ビッグ・ベン\"/>\n </node>\n <node id=\"2\" lat=\"48.8584\" lon=\"2.2945\"/>\n <way id=\"3\">\n  <nd ref=\"1\"/>\n  <nd ref=\"2\"/>\n  <tag k=\"note\" v=\"x &lt; y\"/>\n </way>\n</osm>\n"
+    try {
+        var whole = xml.PullOf(doc)
+        try Walk(ref whole)
+        print("-- 5-byte pieces")
+        var parts = xml.PullSource(Pieces { data = doc, at = 0 })
+        try Walk(ref parts)
+    } catch (xml.ReadError e) {
+        print(xml.Describe(e))
+    }
+}

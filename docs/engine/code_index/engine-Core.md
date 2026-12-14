@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 87 headers, 572 names.
+Back to the [code index](../code_index.md). 88 headers, 600 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -61,13 +61,17 @@ Back to the [code index](../code_index.md). 87 headers, 572 names.
 
 ## `engine/include/okay/Core/Base64.hpp`
 
-- `Alphabet` enum, line 24
-- `Chars` function, line 27: The 64 characters of an alphabet, in value order.
-- `Value` function, line 33: The value 0..63 of 'c' in the alphabet, or -1 when it is not one of its characters.
-- `Encode` function, line 43: Encode 'n' bytes. With 'pad' the text is padded with '=' to a multiple of 4 characters.
-- `DecodeLenient` function, line 69: Decode, skipping every character that is not in the alphabet; the bytes are APPENDED to 'out'. Whole groups of four
-- `DecodePadded` function, line 109: Strict decode of padded text (see the top of this file). 'out' is replaced. False on any broken rule.
-- `DecodeUnpadded` function, line 138: Strict decode of unpadded text (see the top of this file). 'out' is replaced. False on any broken rule.
+- `Alphabet` enum, line 43
+- `Chars` function, line 46: The 64 characters of an alphabet, in value order.
+- `Value` function, line 52: The value 0..63 of 'c' in the alphabet, or -1 when it is not one of its characters.
+- `EncodeCpp` function, line 63: The C++ encoder: the fallback while the OkayScript version (okayscript/engine/core/base64.okay) is being verified,
+- `DecodeLenientCpp` function, line 87: The C++ lenient decoder (fallback and reference, as EncodeCpp): skips every character that is not in the alphabet;
+- `DecodePaddedCpp` function, line 124: The C++ strict decoder of padded text (fallback and reference, as EncodeCpp). 'out' is replaced. False on any broken rule.
+- `DecodeUnpaddedCpp` function, line 150: The C++ strict decoder of unpadded text (fallback and reference, as EncodeCpp). 'out' is replaced. False on any broken rule.
+- `Encode` function, line 170: Encode 'n' bytes. With 'pad' the text is padded with '=' to a multiple of 4 characters.
+- `DecodeLenient` function, line 187: Decode, skipping every character that is not in the alphabet; the bytes are APPENDED to 'out'. Whole groups of four
+- `DecodePadded` function, line 195: Strict decode of padded text (see the top of this file). 'out' is replaced. False on any broken rule.
+- `DecodeUnpadded` function, line 211: Strict decode of unpadded text (see the top of this file). 'out' is replaced. False on any broken rule.
 
 ## `engine/include/okay/Core/Brotli.hpp`
 
@@ -91,49 +95,50 @@ Back to the [code index](../code_index.md). 87 headers, 572 names.
 
 ## `engine/include/okay/Core/BuildPipeline.hpp`
 
-- `Layout` enum, line 26: Folder:  <Name>.exe next to <Name>_Data/ (scenes, assets, StreamingAssets, build.json).
-- `LayoutName` function, line 27
-- `ParseLayout` function, line 28
-- `FileSafeName` function, line 32: A name made safe to use as a file or folder name on Windows and Linux (illegal characters become '_',
-- `NameTokens` struct, line 34
-- `ExpandPattern` function, line 40: Replace {name} {version} {build} {platform} {date} in 'pattern', then make the result file-safe.
-- `LayoutInput` struct, line 42
-- `LayoutPlan` struct, line 52
-- `PlanLayout` function, line 62
-- `FindDataDir` function, line 66: Where the player finds its data: <baseDir>/<exeStem>_Data, then the only *_Data folder holding a
-- `FileKind` enum, line 70
-- `KindName` function, line 72
-- `KindOf` function, line 73
-- `IsEditorOnlyFile` function, line 74
-- `AssetRef` struct, line 80: One file the build wants: 'ref' is the path exactly as the scene (or another asset) writes it, which is
-- `WalkSettings` struct, line 82
-- `ShippedAsset` struct, line 87
-- `MissingAsset` struct, line 94
-- `WalkResult` struct, line 95
-- `ResolveAssetFile` function, line 104: Find the file a reference points at: as given, then under the project folder, its Assets folder, the
-- `DestinationFor` function, line 107: The relative path 'ref' is stored under inside the data folder (no drive, no "..", '/' separators);
-- `WalkAssets` function, line 111: Starting from 'roots' (what the built scenes reference), follow text assets (prefabs, materials, clips,
-- `ScriptRefsInSceneText` function, line 115: The visual-script files (.okayvs) a scene's text points at (visualscriptpath lines). A scene saved from the
-- `ProjectAsset` struct, line 117
-- `ListProjectAssets` function, line 119: Every file under <project>/Assets (not hidden folders, not .okaymeta sidecars), sorted by path.
-- `ListStreamingAssets` function, line 121: Every file under <project>/StreamingAssets as (relative path, source), sorted.
-- `BuildManifest` struct, line 126: <Name>_Data/build.json
-- `ManifestToJson` function, line 134
-- `ParseManifestJson` function, line 135
-- `ManifestSummary` function, line 137: A short text for logs and '--build-info': "Game 1.2.0 (build 7), engine 2.852.0, 2026-11-12, windows, 3 scenes".
-- `ManifestVersionNear` function, line 140: The game's own version from a build.json: the one in 'dataDir' (when not ""), else the first found in 'scenePath''s
-- `HashText` function, line 141
-- `HashHex` function, line 142
-- `UtcNowIso` function, line 143
-- `ReportFile` struct, line 147
-- `ExcludedFile` struct, line 148
-- `Report` struct, line 149
-- `HumanBytes` function, line 187
-- `ZipStats` struct, line 197
-- `WriteZip` function, line 201: Pack every file under 'rootDir' into 'zipPath' (paths relative to rootDir, '/' separators, sorted, so the
-- `ZipInput` struct, line 206: One file for WriteZipEntries: its name inside the archive ('/' separators) and either its bytes ('data') or, when
-- `ZipEntry` struct, line 213
-- `ReadZipDirectory` function, line 215: The central directory of a zip (what 'unzip -l' lists).
+- `Layout` enum, line 28: Folder:  <Name>.exe next to <Name>_Data/ (scenes, assets, StreamingAssets, build.json).
+- `LayoutName` function, line 29
+- `ParseLayout` function, line 30
+- `FileSafeName` function, line 34: A name made safe to use as a file or folder name on Windows and Linux (illegal characters become '_',
+- `NameTokens` struct, line 36
+- `ExpandPattern` function, line 42: Replace {name} {version} {build} {platform} {date} in 'pattern', then make the result file-safe.
+- `LayoutInput` struct, line 44
+- `LayoutPlan` struct, line 54
+- `PlanLayout` function, line 64
+- `FindDataDir` function, line 68: Where the player finds its data: <baseDir>/<exeStem>_Data, then the only *_Data folder holding a
+- `FileKind` enum, line 72
+- `KindName` function, line 74
+- `KindOf` function, line 75
+- `IsEditorOnlyFile` function, line 76
+- `AssetRef` struct, line 82: One file the build wants: 'ref' is the path exactly as the scene (or another asset) writes it, which is
+- `WalkSettings` struct, line 84
+- `ShippedAsset` struct, line 89
+- `MissingAsset` struct, line 96
+- `WalkResult` struct, line 97
+- `ResolveAssetFile` function, line 106: Find the file a reference points at: as given, then under the project folder, its Assets folder, the
+- `DestinationFor` function, line 109: The relative path 'ref' is stored under inside the data folder (no drive, no "..", '/' separators);
+- `WalkAssets` function, line 113: Starting from 'roots' (what the built scenes reference), follow text assets (prefabs, materials, clips,
+- `ScriptRefsInSceneText` function, line 117: The visual-script files (.okayvs) a scene's text points at (visualscriptpath lines). A scene saved from the
+- `ShipFile` function, line 122: Copy one file into a game being built, over a file that may exist. A visual script (.okayvs) ships without
+- `ProjectAsset` struct, line 124
+- `ListProjectAssets` function, line 126: Every file under <project>/Assets (not hidden folders, not .okaymeta sidecars), sorted by path.
+- `ListStreamingAssets` function, line 128: Every file under <project>/StreamingAssets as (relative path, source), sorted.
+- `BuildManifest` struct, line 133: <Name>_Data/build.json
+- `ManifestToJson` function, line 141
+- `ParseManifestJson` function, line 142
+- `ManifestSummary` function, line 144: A short text for logs and '--build-info': "Game 1.2.0 (build 7), engine 2.852.0, 2026-11-12, windows, 3 scenes".
+- `ManifestVersionNear` function, line 147: The game's own version from a build.json: the one in 'dataDir' (when not ""), else the first found in 'scenePath''s
+- `HashText` function, line 148
+- `HashHex` function, line 149
+- `UtcNowIso` function, line 150
+- `ReportFile` struct, line 154
+- `ExcludedFile` struct, line 155
+- `Report` struct, line 156
+- `HumanBytes` function, line 194
+- `ZipStats` struct, line 204
+- `WriteZip` function, line 208: Pack every file under 'rootDir' into 'zipPath' (paths relative to rootDir, '/' separators, sorted, so the
+- `ZipInput` struct, line 213: One file for WriteZipEntries: its name inside the archive ('/' separators) and either its bytes ('data') or, when
+- `ZipEntry` struct, line 220
+- `ReadZipDirectory` function, line 222: The central directory of a zip (what 'unzip -l' lists).
 
 ## `engine/include/okay/Core/Clipboard.hpp`
 
@@ -182,7 +187,7 @@ Back to the [code index](../code_index.md). 87 headers, 572 names.
 
 - `Rgba` struct, line 20
 - `Named` struct, line 22
-- `Parse` function, line 106: A colour value; false (and 'out' unchanged) when 'text' is not one.
+- `Parse` function, line 107: A colour value; false (and 'out' unchanged) when 'text' is not one.
 
 ## `engine/include/okay/Core/Cvar.hpp`
 
@@ -233,8 +238,11 @@ Back to the [code index](../code_index.md). 87 headers, 572 names.
 
 ## `engine/include/okay/Core/DisplaySettings.hpp`
 
-- `QualityPreset` struct, line 11: What a quality level sets in the renderer's shared switches (declared in
-- `DisplaySettings` struct, line 37: The values the Settings screen drives: window mode, resolution, vsync and the
+- `RendererSwitch` enum, line 10: OkayRenderer's feature switches, part of the quality level (docs/engine/display_settings.md, "Renderer features").
+- `RendererSwitchInfo` struct, line 78: One switch's fixed facts: its saved key, how many values it has, the label people see (rule 19f: what it does, in
+- `RendererSwitchRow` struct, line 92: Where a switch stands in a settings list: its group (DisplaySettings::SwitchGroupName) and the switch it works
+- `QualityPreset` struct, line 103: What a quality level sets in the renderer's shared switches (declared in
+- `DisplaySettings` struct, line 130: The values the Settings screen drives: window mode, resolution, vsync and the
 
 ## `engine/include/okay/Core/DrivingSettings.hpp`
 
@@ -344,6 +352,7 @@ Back to the [code index](../code_index.md). 87 headers, 572 names.
 - `ModelImportSettings` struct, line 62: Model import settings.
 - `AudioImportSettings` struct, line 71: Audio import settings.
 - `ImportSettings` class, line 80: All import settings of one asset. Only the block that matches 'kind' is stored; types
+- `ParseMetaBlock` function, line 130: The 'importer <kind> [version]' block of a '.okaymeta' text for the kind named 'kindName' (lower case): its version
 
 ## `engine/include/okay/Core/ImportSidecar.hpp`
 
@@ -356,13 +365,13 @@ Back to the [code index](../code_index.md). 87 headers, 572 names.
 - `ModelImportScale` function, line 59: Model 'scale' from the sidecar: 1 when there is none or it is out of range.
 - `TextureSampling` struct, line 68: How a texture is sampled. A missing sidecar, or a missing key, gives the renderer's long-standing look
 - `TextureImportSampling` function, line 77
-- `ModelImportOptions` struct, line 96: What a model's sidecar asks for when it is brought into a scene.
-- `ReadModelImportOptions` function, line 103
-- `AudioImportOptions` struct, line 119: What an audio file's sidecar asks for when the file is loaded.
-- `ImportLower` function, line 124
-- `ImportFlagOn` function, line 129
-- `ReadAudioImportOptions` function, line 134
-- `ApplyTextureImportSettings` function, line 144: Apply the texture's 'maxSize' to a freshly loaded image (never enlarges).
+- `ImportFlagOn` function, line 95
+- `ModelImportOptions` struct, line 98: What a model's sidecar asks for when it is brought into a scene.
+- `ReadModelImportOptions` function, line 110
+- `AudioImportOptions` struct, line 130: What an audio file's sidecar asks for when the file is loaded.
+- `ImportLower` function, line 135
+- `ReadAudioImportOptions` function, line 145
+- `ApplyTextureImportSettings` function, line 155: Apply the texture's 'maxSize' to a freshly loaded image (never enlarges).
 
 ## `engine/include/okay/Core/Inflate.hpp`
 
@@ -515,6 +524,19 @@ Back to the [code index](../code_index.md). 87 headers, 572 names.
 - `ProcessAgeMs` function, line 530: Milliseconds since this process started, as the operating system recorded the start (Linux: /proc/self/stat starttime
 - `StartupMark` function, line 534: A start-up milestone ("first frame drawn", "interactive"): with OKAY_STARTUP_REPORT=1 the line "<title>: <what> at N ms (heap M MB)"
 
+## `engine/include/okay/Core/NumberParse.hpp`
+
+- `ReadDouble` function, line 270: C's strtod on the start of 's': white space, then the longest number there (decimal, hexadecimal "0x...p...",
+- `ReadFloat` function, line 277: C's strtof: as ReadDouble, rounded once to a float (not through a double).
+- `Atof` function, line 285: C's atof: ReadDouble's value (0 when there is none).
+- `ReadLong` function, line 293: C's strtol(s, &end, 10) with a 64-bit long: white space, a sign, decimal digits; out of range saturates ('range').
+- `ReadULong` function, line 316: C's strtoull(s, &end, 10): white space, a sign, decimal digits; too large is the largest value ('range'), a minus
+- `Atoi` function, line 335: C's atoi as glibc does it: ReadLong's value with only its low 32 bits kept (0 when there is no number).
+- `Atol` function, line 344: C's atol read into 64 bits on every platform: ReadLong's value (held to the 64-bit range, as strtoll), 0 when there is
+- `GText` function, line 353: printf's "%g" of 'v', with NaN and infinity written the same on every C runtime: "nan" or "-nan" by the sign bit and
+- `FixedText` function, line 364: printf's "%.*f" of 'v' ('decimals' digits after the point), with NaN and infinity written as GText writes them (a
+- `StreamReader` struct, line 380: 'std::istringstream in(text); in >> x' in the "C" locale, as libstdc++ does it, but by our own code, so a text reads
+
 ## `engine/include/okay/Core/PathSafety.hpp`
 
 - `Mode` enum, line 36
@@ -609,8 +631,10 @@ Back to the [code index](../code_index.md). 87 headers, 572 names.
 - `FacadeGuard` class, line 164: Holds the facade lock for the scope.
 - `IsReservedDeviceName` function, line 174: True for names a Windows file system treats as devices (CON, PRN, AUX, NUL, COM1-9,
 - `ReadFileCapped` function, line 177: Read a whole file, refusing one bigger than 'maxBytes' (error says why).
-- `SaveFile` class, line 211: A single save file — a typed key/value store you can write to disk and read
-- `Save` class, line 301: Easy-Save-style global facade: name a file once and Save/Load keys into it.
+- `SaveText` function, line 199: The text SaveFile::Save writes for these keys (format 'okaysave 3'): the header, one 'key=type:payload' line per key
+- `ParseSaveText` function, line 204: Read a save file's text into 'out' (what SaveFile::Load does with the file's bytes, before any backup): true for a
+- `SaveFile` class, line 220: A single save file — a typed key/value store you can write to disk and read
+- `Save` class, line 310: Easy-Save-style global facade: name a file once and Save/Load keys into it.
 
 ## `engine/include/okay/Core/SaveFramework.hpp`
 
@@ -693,17 +717,18 @@ Back to the [code index](../code_index.md). 87 headers, 572 names.
 
 ## `engine/include/okay/Core/StringUtil.hpp`
 
-- `LowerAscii` function, line 13: ASCII-only lowercase: bytes 'A'..'Z' become 'a'..'z', every other byte (UTF-8 included) is left as it is.
-- `UpperAscii` function, line 20: ASCII-only uppercase: bytes 'a'..'z' become 'A'..'Z', every other byte is left as it is (the DOM's tagName).
-- `XmlEscape` function, line 30: Text for an XML attribute or element: & < > " ' as entities, the control characters XML 1.0 does not allow (everything
-- `LowerAsciiChar` function, line 49: One byte of LowerAscii (for readers that fold as they scan).
-- `EqualsNoCaseAscii` function, line 52: ASCII-only case-blind compare: "Jump" equals "jUMP" (no copy, no allocation).
-- `Trim` function, line 64: 's' without the spaces, tabs, carriage returns and newlines at its two ends (ASCII whitespace only).
-- `SkipSpacesTabs` function, line 73: 's' without the spaces and tabs at its start (a view into 's', no copy): Markdown and other indented text.
-- `ForEachKeyValueLine` function, line 81: Calls 'fn(key, value)' for each 'key=value' line of 'text' (split at the first '='; a line ending "\r\n" loses its
-- `SplitTrimmed` function, line 95: 's' cut at every 'sep', each piece trimmed (Trim), the empty pieces left out: "a, b,,c " -> {"a", "b", "c"}.
-- `SplitExact` function, line 110: 's' cut at every 'sep', every piece kept as it is (empty ones too): "a\t\tb" -> {"a", "", "b"}; "" -> {""}. For lines of
-- `HexDigitValue` function, line 119: The value of one hexadecimal digit (0-9, a-f, A-F), or -1 for any other character.
+- `NameExtension` function, line 17: ASCII-only lowercase: bytes 'A'..'Z' become 'a'..'z', every other byte (UTF-8 included) is left as it is.
+- `LowerAscii` function, line 28
+- `UpperAscii` function, line 35: ASCII-only uppercase: bytes 'a'..'z' become 'A'..'Z', every other byte is left as it is (the DOM's tagName).
+- `XmlEscape` function, line 45: Text for an XML attribute or element: & < > " ' as entities, the control characters XML 1.0 does not allow (everything
+- `LowerAsciiChar` function, line 64: One byte of LowerAscii (for readers that fold as they scan).
+- `EqualsNoCaseAscii` function, line 67: ASCII-only case-blind compare: "Jump" equals "jUMP" (no copy, no allocation).
+- `Trim` function, line 79: 's' without the spaces, tabs, carriage returns and newlines at its two ends (ASCII whitespace only).
+- `SkipSpacesTabs` function, line 88: 's' without the spaces and tabs at its start (a view into 's', no copy): Markdown and other indented text.
+- `ForEachKeyValueLine` function, line 96: Calls 'fn(key, value)' for each 'key=value' line of 'text' (split at the first '='; a line ending "\r\n" loses its
+- `SplitTrimmed` function, line 110: 's' cut at every 'sep', each piece trimmed (Trim), the empty pieces left out: "a, b,,c " -> {"a", "b", "c"}.
+- `SplitExact` function, line 125: 's' cut at every 'sep', every piece kept as it is (empty ones too): "a\t\tb" -> {"a", "", "b"}; "" -> {""}. For lines of
+- `HexDigitValue` function, line 134: The value of one hexadecimal digit (0-9, a-f, A-F), or -1 for any other character.
 
 ## `engine/include/okay/Core/Subtitles.hpp`
 
@@ -817,22 +842,28 @@ Back to the [code index](../code_index.md). 87 headers, 572 names.
 
 ## `engine/include/okay/Core/Utf8.hpp`
 
-- `Next` function, line 24: The code point at 'p', advancing 'p' past it (never past 'end'). Overlong forms,
-- `Length` function, line 58: Code points in 's'.
-- `Offset` function, line 65: Byte offset where code point 'n' starts (s.size() when 's' is shorter).
-- `Append` function, line 74: Append 'cp' encoded as UTF-8. Values that are not a Unicode scalar (above U+10FFFF
-- `IsAscii` function, line 87: True when every byte of 's' is ASCII.
-- `NextChecked` function, line 96: The code point at 'p' like Next, and whether the bytes were well formed. A genuine U+FFFD
-- `IsValid` function, line 106: True when every byte of 's' belongs to a well-formed sequence: no stray continuation byte, no
-- `Sanitize` function, line 122: 's' with every malformed sequence replaced by one U+FFFD per Next's reading (a well-formed
-- `Prev` function, line 138: Step back over one code point and return it (a text field's cursor left, its backspace).
-- `Substr` function, line 151: The first 'count' code points of 's' after skipping 'start' of them (clamped to the string).
-- `Truncate` function, line 159: At most 'maxCodePoints' code points of 's'.
-- `TruncateBytes` function, line 163: The longest prefix of 's' that is at most 'maxBytes' long and does not cut a character in
-- `CellWidth` function, line 180: How many cells of a fixed-width grid 'cp' takes: 0 for a combining mark or an invisible format character (it sits on
-- `ToUtf16` function, line 195: The text as UTF-16. A malformed sequence becomes U+FFFD.
-- `FromUtf16` function, line 215: UTF-16 to UTF-8. A surrogate that has no partner becomes U+FFFD.
-- `ToUtf32` function, line 231: The text as UTF-32 (one element per code point). A malformed sequence becomes U+FFFD.
-- `FromUtf32` function, line 241: UTF-32 to UTF-8. A value that is not a Unicode scalar becomes U+FFFD.
-- `ToWide` function, line 250: The platform's wide string (std::wstring): UTF-16 where wchar_t is 16 bits (Windows API calls
-- `FromWide` function, line 259
+- `Next` function, line 41: The code point at 'p', advancing 'p' past it (never past 'end'). Overlong forms,
+- `Length` function, line 75: Code points in 's'.
+- `Offset` function, line 82: Byte offset where code point 'n' starts (s.size() when 's' is shorter).
+- `Append` function, line 91: Append 'cp' encoded as UTF-8. Values that are not a Unicode scalar (above U+10FFFF
+- `IsAscii` function, line 104: True when every byte of 's' is ASCII.
+- `NextChecked` function, line 113: The code point at 'p' like Next, and whether the bytes were well formed. A genuine U+FFFD
+- `IsValid` function, line 123: True when every byte of 's' belongs to a well-formed sequence: no stray continuation byte, no
+- `SanitizeCpp` function, line 137: The C++ Sanitize (fallback and reference; see Sanitize below).
+- `Prev` function, line 153: Step back over one code point and return it (a text field's cursor left, its backspace).
+- `SubstrCpp` function, line 166: The C++ Substr (fallback and reference; see Substr below).
+- `TruncateBytesCpp` function, line 174: The C++ TruncateBytes (fallback and reference; see TruncateBytes below).
+- `CellWidth` function, line 191: How many cells of a fixed-width grid 'cp' takes: 0 for a combining mark or an invisible format character (it sits on
+- `ToUtf16Cpp` function, line 206: The C++ ToUtf16 (fallback and reference; see ToUtf16 below).
+- `FromUtf16Cpp` function, line 225: The C++ FromUtf16 (fallback and reference; see FromUtf16 below).
+- `ToUtf32Cpp` function, line 241: The C++ ToUtf32 (fallback and reference; see ToUtf32 below).
+- `FromUtf32` function, line 251: UTF-32 to UTF-8. A value that is not a Unicode scalar becomes U+FFFD.
+- `Sanitize` function, line 269: 's' with every malformed sequence replaced by one U+FFFD per Next's reading (a well-formed
+- `Substr` function, line 280: The first 'count' code points of 's' after skipping 'start' of them (clamped to the string).
+- `Truncate` function, line 291: At most 'maxCodePoints' code points of 's'.
+- `TruncateBytes` function, line 295: The longest prefix of 's' that is at most 'maxBytes' long and does not cut a character in
+- `ToUtf16` function, line 305: The text as UTF-16. A malformed sequence becomes U+FFFD.
+- `FromUtf16` function, line 317: UTF-16 to UTF-8. A surrogate that has no partner becomes U+FFFD.
+- `ToUtf32` function, line 328: The text as UTF-32 (one element per code point). A malformed sequence becomes U+FFFD.
+- `ToWide` function, line 340: The platform's wide string (std::wstring): UTF-16 where wchar_t is 16 bits (Windows API calls
+- `FromWide` function, line 349

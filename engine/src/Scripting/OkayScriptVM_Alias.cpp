@@ -277,9 +277,9 @@ void OkayScriptVM::Impl::RegisterCsCompatBuiltins(BuiltinCtx& c) {
         // ---- C# compatibility -------------------------------------------
         // Collections created by `new List<T>()`, `new Dictionary<K,V>()`, `new T[n]`
         // (the parser lowers those to these calls). Lists/arrays share one type.
-        b["__new_list"] = okayscript::detail::NewList<Value>;     // the language core's (okayscript/detail/Support.hpp)
-        b["__new_array"] = okayscript::detail::NewArray<Value>;
-        b["__new_map"] = okayscript::detail::NewMap<Value>;
+        // __new_list, __new_array, __new_map, __typed_items and the `T?` and `match` helpers: the language core's
+        // (okayscript/detail/Support.hpp InstallSyntaxBuiltins); under the engine's rules they leave values as they are.
+        okayscript::detail::InstallSyntaxBuiltins<Value>(b);
         // transform.Translate(Vector3 / x, y, z) moves in the object's own space
         //; pass Space.World to move in world axes.
         // The two-number OkayScript form translate(x, y) stays a plain 2D move.

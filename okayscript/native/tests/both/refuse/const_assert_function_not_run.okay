@@ -1,0 +1,6 @@
+// A check inside a function is made even when the function never runs (OS2262)
+const int SIZE = 4
+function Never() {
+    const assert(SIZE == 8, "SIZE must be 8")
+}
+print("start")

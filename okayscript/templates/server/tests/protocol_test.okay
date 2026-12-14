@@ -1,0 +1,19 @@
+module protocol_test
+import okay.test
+import protocol
+
+@test
+function PingGivesPong() {
+    test.Equal(protocol.Reply("ping\r\n").AsStr(), "pong\n")
+}
+
+@test
+function EchoAndUpper() {
+    test.Equal(protocol.Reply("echo hi there").AsStr(), "hi there\n")
+    test.Equal(protocol.Reply("upper abc").AsStr(), "ABC\n")
+}
+
+@test
+function UnknownIsAnError() {
+    test.True(protocol.Reply("dance").AsStr().Length() > 0)
+}

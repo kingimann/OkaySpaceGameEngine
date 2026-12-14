@@ -1,0 +1,1 @@
+unsigned long a = 10; unsigned long b = 0; print(a % b)

@@ -1,0 +1,12 @@
+// `s[i]` of a string_view is a byte (an `unsigned char`) on both sides, and `s.Hash()` is okay.hash's number
+// (design note 216): the script VM gave a one-character text.
+string_view s = "hello"
+print(s[1])
+print(s[1] == 101)
+unsigned long total = 0
+for (unsigned long i = 0; i < s.length; i++) {
+    total += s[i] as unsigned long
+}
+print(total)
+print(s.Hash())
+print("okay".Hash())

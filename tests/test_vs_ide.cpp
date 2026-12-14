@@ -76,7 +76,7 @@ int main() {
         // A whole node: Substring (Text, Number, Number) has a Number input, so a dragged Number fits it exactly.
         const VsDef* sub = FindDef("Substring");
         const VsDef* print = FindDef("Print");
-        const VsDef* translate = FindDef("Translate");
+        const VsDef* translate = FindDef("MoveByXYZ");
         CHECK(sub && print && translate);
         if (sub && print && translate) {
             CHECK(VsPinFitRank(*sub, false, true, PinType::Number) == 0);

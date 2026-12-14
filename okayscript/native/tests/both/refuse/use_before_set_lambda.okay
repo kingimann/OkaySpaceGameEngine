@@ -1,0 +1,5 @@
+// A lambda is made only once what it uses is set (OS2007, design note 145).
+long x
+var f = () => x
+x = 1
+print(f())

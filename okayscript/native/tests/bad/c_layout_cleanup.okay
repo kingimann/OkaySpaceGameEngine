@@ -1,0 +1,12 @@
+module b
+
+@c_layout
+struct Handle {
+    int fd
+    destructor() {
+        print(fd)
+    }
+}
+
+function main() {
+}

@@ -1,0 +1,14 @@
+module ref_local_write_after_change
+import okay.collections
+
+// Design note 101 (found while checking the OkayInput port's gaps): `x += 1` or `x = 5` on a `ref` local writes through
+// it into its place, so after its List changed it would write where the item had been. Reading it was refused (OS2059);
+// a write was let through.
+
+function main() {
+    List<long> xs = List<long>()
+    xs.Push(1)
+    ref var first = xs.At(0)
+    xs.Push(2)
+    first += 1
+}

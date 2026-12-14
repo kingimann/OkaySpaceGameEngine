@@ -3,6 +3,7 @@
 // general parametric modeling (stacked cones and ellipsoids, displaced vertices, strips along a path, arches as extruded
 // profiles); no code, models or assets from other projects. Standing on y = 0, centred on x = z = 0 unless it follows a path.
 #include "GuidedKit.hpp"
+#include "okay/Modeling/Boolean.hpp"
 #include <map>
 
 namespace okay::modeling::guided {
@@ -18,6 +19,106 @@ void PlaceSheared(PolyMesh& m, Vec3 o, Vec3 t, Vec3 n, float rise) {
 }
 
 // ---- Tree ------------------------------------------------------------------------------------------------------
+// Branches grown by space colonisation (Runions, Lane and Prusinkiewicz, "Modeling Trees with a Space Colonization
+// Algorithm", 2007): points scattered through the crown pull the nearest branch tips toward them; a tip that has points
+// within reach grows one step toward their average direction; points a branch has reached are used up. Radii follow
+// the pipe rule (a branch's radius squared is the sum of its children's), from a twig radius at the tips. Our own code.
+struct GrownNode { Vec3 p; int parent = -1; float radius = 0; int children = 0; };
+std::vector<GrownNode> GrowBranches(Vec3 base, Vec3 crownCentre, float crownR, float trunkR, uint32_t seed) {
+    Rnd rnd(seed * 7919u + 13u);
+    std::vector<Vec3> points;
+    while (points.size() < 420) {
+        const Vec3 d{rnd.R(-1, 1), rnd.R(-1, 1), rnd.R(-1, 1)};
+        if (d.SqrMagnitude() > 1.0f) continue;
+        points.push_back(crownCentre + Vec3{d.x * crownR, d.y * crownR * 0.8f, d.z * crownR});
+    }
+    const float step = crownR * 0.09f, reach = crownR * 0.9f, kill = step * 1.6f;
+    std::vector<GrownNode> nodes{{base, -1, 0, 0}};
+    // The trunk rises to the crown first.
+    while ((nodes.back().p - crownCentre).Magnitude() > crownR * 0.75f && nodes.size() < 60) {
+        const Vec3 dir = (crownCentre - nodes.back().p).Normalized();
+        nodes.push_back({nodes.back().p + dir * step, (int)nodes.size() - 1, 0, 0});
+    }
+    for (int it = 0; it < 80 && !points.empty() && nodes.size() < 360; ++it) {
+        std::vector<Vec3> pull(nodes.size(), Vec3{0, 0, 0});
+        std::vector<int> count(nodes.size(), 0);
+        for (const Vec3& a : points) {
+            int best = -1;
+            float bd = reach * reach;
+            for (std::size_t n = 0; n < nodes.size(); ++n) { const float d = (nodes[n].p - a).SqrMagnitude(); if (d < bd) { bd = d; best = (int)n; } }
+            if (best < 0) continue;
+            pull[(std::size_t)best] = pull[(std::size_t)best] + (a - nodes[(std::size_t)best].p).Normalized();
+            ++count[(std::size_t)best];
+        }
+        bool grew = false;
+        const std::size_t before = nodes.size();
+        for (std::size_t n = 0; n < before && nodes.size() < 360; ++n) {
+            if (!count[n] || pull[n].SqrMagnitude() < 1e-8f) continue;
+            const Vec3 dir = (pull[n].Normalized() + Vec3{0, 0.15f, 0}).Normalized();   // a slight rise toward the light
+            nodes.push_back({nodes[n].p + dir * step, (int)n, 0, 0});
+            grew = true;
+        }
+        if (!grew) break;
+        points.erase(std::remove_if(points.begin(), points.end(), [&](const Vec3& a) {
+            for (std::size_t n = before; n < nodes.size(); ++n) if ((nodes[n].p - a).SqrMagnitude() < kill * kill) return true;
+            for (std::size_t n = 0; n < before; ++n) if ((nodes[n].p - a).SqrMagnitude() < kill * kill) return true;
+            return false;
+        }), points.end());
+    }
+    // Radii by the pipe rule, from the tips down.
+    const float twig = std::max(0.01f, trunkR * 0.06f);
+    for (GrownNode& n : nodes) n.radius = 0;
+    for (std::size_t n = 1; n < nodes.size(); ++n) ++nodes[(std::size_t)nodes[n].parent].children;
+    std::vector<float> r2(nodes.size(), 0.0f);
+    for (std::size_t n = nodes.size(); n-- > 0;) {
+        if (r2[n] <= 0) r2[n] = twig * twig;
+        if (nodes[n].parent >= 0) r2[(std::size_t)nodes[n].parent] += r2[n];
+    }
+    const float scale = trunkR / std::sqrt(std::max(1e-12f, r2[0]));
+    for (std::size_t n = 0; n < nodes.size(); ++n) nodes[n].radius = std::max(twig, std::sqrt(r2[n]) * scale);
+    return nodes;
+}
+
+// The grown branches as one closed surface: each chain (from a fork to a tip, following the thickest child at every
+// fork) is one lofted tube through its nodes, so a branch has no joins of its own; a side branch starts on its parent's
+// centre line; then the tubes are joined where they meet by the exact union (ResolveSelfCrossings, lane A), so no faces
+// pass through each other at a fork. `tr` is the trunk radius (thick chains get more sides).
+PolyMesh GrownBranchMesh(const std::vector<GrownNode>& tree, float tr) {
+    std::vector<std::vector<int>> kids(tree.size());
+    for (std::size_t k = 1; k < tree.size(); ++k) kids[(std::size_t)tree[k].parent].push_back((int)k);
+    for (auto& c : kids) std::stable_sort(c.begin(), c.end(), [&](int a, int b) { return tree[(std::size_t)a].radius > tree[(std::size_t)b].radius; });
+    PolyMesh m;
+    std::vector<int> starts;
+    for (int c : kids[0]) starts.push_back(c);
+    for (std::size_t s = 0; s < starts.size(); ++s) {
+        std::vector<Station> st;
+        int n = starts[s];
+        const GrownNode& from = tree[(std::size_t)tree[(std::size_t)n].parent];
+        // A side branch starts inside its parent a little way out along its own direction (not on the fork's exact
+        // middle, where the parent's own ring and the other branches' starts lie: cuts there could not be placed).
+        const Vec3 seg = tree[(std::size_t)n].p - from.p;
+        const float segLen = seg.Magnitude(), shift = s == 0 ? 0.0f : std::min(0.35f * segLen, 0.6f * from.radius);
+        st.push_back({segLen > 1e-6f ? from.p + seg * (shift / segLen) : from.p, tree[(std::size_t)n].radius, tree[(std::size_t)n].radius});
+        while (true) {
+            st.push_back({tree[(std::size_t)n].p, tree[(std::size_t)n].radius, tree[(std::size_t)n].radius});
+            const std::vector<int>& c = kids[(std::size_t)n];
+            if (c.empty()) break;
+            for (std::size_t i = 1; i < c.size(); ++i) starts.push_back(c[i]);
+            n = c[0];
+        }
+        const float r0 = st.front().ra;
+        shapes::Append(m, Loft(st, Vec3{0, 1, 0}, r0 > tr * 0.25f ? 6 : 4, true, true));
+    }
+    const Mesh tri = m.ToMesh();
+    BooleanReport rep;
+    const Mesh joined = ResolveSelfCrossings(tri, BooleanOptions(), &rep);
+    if (!rep.ok || joined.triangles.empty()) return m;
+    PolyMesh out = PolyMesh::FromMesh(joined);
+    // Kept only when the joined surface is closed (a cut that could not be placed leaves a hole): else the tubes as
+    // they are, each closed, crossing at the forks.
+    return out.Check().Closed() ? out : m;
+}
+
 void GenerateTree(const Recipe& r, std::vector<GeneratedPart>& parts) {
     Out o{r, parts};
     const float H = Pf(r, "height"), tr = Pf(r, "trunkRadius"), cs = Pf(r, "crownSize"), lean = Pf(r, "lean");
@@ -45,6 +146,9 @@ void GenerateTree(const Recipe& r, std::vector<GeneratedPart>& parts) {
         });
     }
     const Vec3 cc{bend(1), crown == "pine" || crown == "spruce" ? top : top + cs * 0.55f, 0};
+    const bool grown = r.DesignFor("branch", "branch/0") == "grown";
+    std::vector<GrownNode> tree;
+    if (grown) tree = GrowBranches({bend(0.6f), top * 0.6f, 0}, cc, cs, tr * 0.7f, (uint32_t)r.Param("seed"));
     // crown
     {
         Frame f = FrameAA({cc.x - cs, top * 0.5f, -cs}, {cc.x + cs, top + cs * 1.5f, cs});
@@ -61,17 +165,31 @@ void GenerateTree(const Recipe& r, std::vector<GeneratedPart>& parts) {
             }
             if (d == "palm") {
                 const int n = 8;
+                // Each frond arches up out of the crown and droops toward its tip (a curve through the crown's top, a
+                // high point and the tip: a quadratic Bezier), lofted as a blade widest past its middle.
                 for (int k = 0; k < n; ++k) {
-                    const float a = 2 * kPi * (float)k / (float)n + rnd.R(0, 0.2f);
-                    const Vec3 a0{cc.x, top, 0}, a1{cc.x + std::cos(a) * cs * 1.3f, top - cs * 0.45f, std::sin(a) * cs * 1.3f};
-                    Frame bf = AxisFrame(a0, a1, cs * 0.3f, 0.03f);
-                    bf.t = Vec3::Cross(bf.u, kUp).Normalized(); bf.n = Vec3::Cross(bf.t, bf.u);
-                    shapes::Append(m, shapes::Box(bf));
+                    const float a = 2 * kPi * ((float)k + 0.5f) / (float)n + rnd.R(-0.05f, 0.05f);   // (none straight along an axis)
+                    const Vec3 out{std::cos(a), 0, std::sin(a)}, side = Vec3::Cross(out, kUp).Normalized();
+                    const Vec3 p0{cc.x, top, 0}, p1 = p0 + out * (cs * 1.0f) + kUp * (cs * 0.75f), p2 = p0 + out * (cs * 1.9f) - kUp * (cs * 0.7f);
+                    std::vector<Station> st;
+                    const int steps = 7;
+                    for (int i = 0; i <= steps; ++i) {
+                        const float t = (float)i / (float)steps, u = 1.0f - t;
+                        const Vec3 c = p0 * (u * u) + p1 * (2 * u * t) + p2 * (t * t);
+                        const float w = cs * (0.1f - 0.06f * t + 0.4f * t * (1.0f - t) * (1.2f - t));
+                        // (deep as well as wide: a frond's leaflets hang from its midrib in a V, so it has depth when seen edge on)
+                        st.push_back({c, std::max(w, cs * 0.015f), std::max({0.03f, cs * 0.012f, w * 0.55f})});
+                    }
+                    shapes::Append(m, Loft(st, side, 6, true, true));
                 }
                 for (int k = 0; k < 3; ++k) shapes::Append(m, Ell({cc.x + (float)(k - 1) * 0.1f, top - 0.1f - 0.03f * (float)k, 0.1f * (float)(k % 2 ? 1 : -1)}, 0.09f, 0.09f, 0.09f, 4, 6));
                 return m;
             }
             if (d == "dead") return m;
+            if (grown && d == "cluster") {   // leaf clusters on the grown branch tips
+                for (const GrownNode& g : tree) if (g.children == 0) { const float rad = cs * 0.13f; shapes::Append(m, Ell(g.p, rad, rad * 0.8f, rad, 3, 6)); }
+                return m;
+            }
             const int n = d == "cluster" ? 9 : d == "willow" ? 4 : 5;
             for (int k = 0; k < n; ++k) {
                 const float spread = d == "cluster" ? 0.7f : 0.45f;
@@ -91,7 +209,10 @@ void GenerateTree(const Recipe& r, std::vector<GeneratedPart>& parts) {
     {
         const std::string bd = r.DesignFor("branch", "branch/0");
         const int n = bd == "many" ? 8 : bd == "few" ? 4 : 0;
-        if (n) {
+        if (grown) {
+            Frame f = FrameAA({cc.x - cs, top * 0.5f, -cs}, {cc.x + cs, top + cs * 1.6f, cs});
+            o.Add("branch/0", "branch", f, [&](const std::string&) { return GrownBranchMesh(tree, tr); });
+        } else if (n) {
             Frame f = FrameAA({-cs, top * 0.4f, -cs}, {cs, top + 0.5f, cs});
             o.Add("branch/0", "branch", f, [&](const std::string&) {
                 PolyMesh m;
@@ -136,7 +257,7 @@ Template MakeTree() {
     const Color kBark{0.38f, 0.26f, 0.16f, 1}, kLeaf{0.2f, 0.5f, 0.2f, 1}, kPine{0.12f, 0.35f, 0.2f, 1}, kBirch{0.86f, 0.86f, 0.82f, 1}, kRed{0.75f, 0.12f, 0.1f, 1}, kWhite{0.95f, 0.9f, 0.92f, 1};
     b.S("trunk", "Trunk", {{"straight", "Straight"}, {"curved", "Curved"}, {"thick", "Thick base"}, {"forked", "Forked"}}, kBark, 0);
     b.S("crown", "Crown", {{"round", "Round"}, {"cluster", "Clusters"}, {"pine", "Pine"}, {"spruce", "Spruce"}, {"palm", "Palm fronds"}, {"willow", "Willow"}, {"dead", "Bare"}}, kLeaf, 1);
-    b.S("branch", "Branches", {{"none", "None"}, {"few", "A few"}, {"many", "Many"}}, kBark, 2);
+    b.S("branch", "Branches", {{"none", "None"}, {"few", "A few"}, {"many", "Many"}, {"grown", "Grown (space colonisation)"}}, kBark, 2);
     b.S("roots", "Roots", {{"none", "None"}, {"flare", "Flared roots"}}, kBark, 3);
     b.S("fruit", "Fruit", {{"none", "None"}, {"apples", "Apples"}, {"blossom", "Blossom"}}, kRed, 4);
     b.St("oak", "Oak", "A round crown on a thick trunk.", {{"height", 7}, {"trunkRadius", 0.35}, {"crownSize", 2.6}}, {{"trunk", "thick"}, {"crown", "round"}, {"branch", "few"}, {"roots", "flare"}}, {});
@@ -146,6 +267,7 @@ Template MakeTree() {
     b.St("palm", "Palm", "A tall leaning trunk with fronds.", {{"height", 8}, {"trunkRadius", 0.2}, {"crownSize", 2.2}, {"lean", 0.7}}, {{"trunk", "curved"}, {"crown", "palm"}}, {{"trunk", Color{0.55f, 0.42f, 0.28f, 1}}, {"crown", Color{0.25f, 0.6f, 0.25f, 1}}});
     b.St("willow", "Willow", "Hanging strands around a leafy crown.", {{"height", 6.5}, {"trunkRadius", 0.3}, {"crownSize", 2.4}, {"lean", 0.3}}, {{"trunk", "forked"}, {"crown", "willow"}, {"roots", "flare"}}, {{"crown", Color{0.45f, 0.65f, 0.3f, 1}}});
     b.St("dead", "Dead tree", "Bare branches and a forked trunk.", {{"height", 6}, {"trunkRadius", 0.22}, {"crownSize", 2.0}}, {{"trunk", "forked"}, {"crown", "dead"}, {"branch", "many"}, {"roots", "flare"}}, {{"trunk", Color{0.3f, 0.25f, 0.22f, 1}}, {"branch", Color{0.3f, 0.25f, 0.22f, 1}}});
+    b.St("grown", "Grown broadleaf", "A broadleaf tree whose branches are grown toward the light through its crown (space colonisation), leaf clusters on the twigs.", {{"height", 12}, {"trunkRadius", 0.42}, {"crownSize", 4.6}}, {{"trunk", "straight"}, {"crown", "cluster"}, {"branch", "grown"}, {"roots", "flare"}}, {});
     b.St("apple", "Apple tree", "A round crown with apples.", {{"height", 4.5}, {"trunkRadius", 0.22}, {"crownSize", 1.9}}, {{"trunk", "curved"}, {"crown", "round"}, {"branch", "few"}, {"fruit", "apples"}}, {});
     b.St("blossom", "Blossom tree", "A pink-white crown full of blossom.", {{"height", 4.2}, {"trunkRadius", 0.2}, {"crownSize", 2.0}, {"seed", 9}}, {{"trunk", "forked"}, {"crown", "cluster"}, {"fruit", "blossom"}}, {{"crown", Color{0.95f, 0.7f, 0.78f, 1}}, {"fruit", kWhite}});
     b.t.generate = GenerateTree;

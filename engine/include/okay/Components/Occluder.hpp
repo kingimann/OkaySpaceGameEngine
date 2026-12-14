@@ -6,7 +6,7 @@
 
 namespace okay {
 
-class Occluder : public Component {
+class Occluder final : public Component {
 public:
     /// Rasterize the mesh. Off: rasterize the world bounding box instead (a
     /// solid block — only right for a real wall, not a ground plane).

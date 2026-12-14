@@ -1,7 +1,7 @@
 module fs_walk
 import okay.os
 import okay.fs
-import okay.math as math
+
 
 // The comparison of okay.fs and okay.os with C++ (design note 28): fs_walk.cpp does the same with <filesystem> and
 // <fstream>, and run_fs_compare.sh requires the two outputs to be equal, byte for byte, on every target.

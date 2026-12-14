@@ -1,6 +1,6 @@
 // The hand-written form of same_code/interp_append.okay (okayscript-migrate: keep: it stays written by hand).
 module interp_append
-import okay.text
+
 
 function Line(ref string line, unsigned long i) {
     line.Clear()

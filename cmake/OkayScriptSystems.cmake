@@ -21,8 +21,10 @@
 #   adds the runtime object, written by `okayscript build --emit runtime <every system's file>`. The list of systems is
 #   read when the build files are generated (a target property each okay_okayscript_system call adds to), so systems
 #   added later in other folders are in it.
-# okay_okayscript_system(<target> NAME <NAME> SOURCE <file.okay>)
-#   compiles <file.okay> (with --release: overflow wraps as C++ unsigned arithmetic does; bounds checks stay;
+# okay_okayscript_system(<target> NAME <NAME> SOURCE <file.okay> [DEFAULT_OFF])
+#   DEFAULT_OFF: the system is built in only with -DOKAY_OKAYSCRIPT_<NAME>=ON (integrated and tested, but slower than
+#   its C++ version on a measured path, so the engine keeps the C++ until it is not: docs/status/okayscript_migration.md).
+#   Otherwise it compiles <file.okay> (with --release: overflow wraps as C++ unsigned arithmetic does; bounds checks stay;
 #   --panic-hook: a failed check is logged by engine/src/Core/OkayScriptHost.cpp before the process ends; and
 #   --shared-runtime) for the build's target and adds it to <target>, which must link the host target; defines
 #   OKAY_OKAYSCRIPT_<NAME>=1 on <target> (PUBLIC) so the system's C++ header calls the OkayScript functions instead of
@@ -126,11 +128,15 @@ function(okay_okayscript_runtime host)
 endfunction()
 
 function(okay_okayscript_system target)
-    cmake_parse_arguments(OKS "" "NAME;SOURCE" "" ${ARGN})
+    cmake_parse_arguments(OKS "DEFAULT_OFF" "NAME;SOURCE" "" ${ARGN})
     if(NOT OKS_NAME OR NOT OKS_SOURCE)
         message(FATAL_ERROR "okay_okayscript_system(${target}): NAME and SOURCE are required")
     endif()
-    option(OKAY_OKAYSCRIPT_${OKS_NAME} "Use the OkayScript version of ${OKS_NAME} (OFF: its C++ version)" ON)
+    set(_oks_default ON)
+    if(OKS_DEFAULT_OFF)
+        set(_oks_default OFF)
+    endif()
+    option(OKAY_OKAYSCRIPT_${OKS_NAME} "Use the OkayScript version of ${OKS_NAME} (OFF: its C++ version)" ${_oks_default})
     if(NOT OKAY_OKAYSCRIPT_TARGET OR NOT OKAY_OKAYSCRIPT_${OKS_NAME})
         return()
     endif()
@@ -156,3 +162,60 @@ function(okay_okayscript_system target)
     add_dependencies(${target} okayscript_native_compiler)
     target_compile_definitions(${target} PUBLIC OKAY_OKAYSCRIPT_${OKS_NAME}=1)
 endfunction()
+
+# okay.math's own code in the script VM (design note 235 of docs/scripting/okayscript_systems_design.md): the native
+# compiler built above writes okayscript/src/MathKernels.okay (export "C" functions that call okay.math) as an object
+# for the build's target, and okayscript_lang links it, so `okayscript script` gives a program's bits for math.Sin and
+# the rest. Where OkayScript cannot write objects (OKAY_OKAYSCRIPT_TARGET is empty: MSVC, macOS, the web,
+# OKAY_OKAYSCRIPT_SYSTEMS=OFF), okayscript_lang is built with OKAYSCRIPT_MATH_KERNELS_UNAVAILABLE: those functions use
+# the C library as before (they can be 1 ulp from okay.math), so the engine's and players' scripts still run. Only the
+# bootstrap compiler inside okayscript/native/build.sh has no table at all (OKAYSCRIPT_NO_MATH_KERNELS).
+function(okay_okayscript_math_kernels lib)
+    if(NOT OKAY_OKAYSCRIPT_TARGET)
+        target_compile_definitions(${lib} PRIVATE OKAYSCRIPT_MATH_KERNELS_UNAVAILABLE)
+        message(STATUS "okay.math in scripts: the C library (${OKAY_OKAYSCRIPT_WHY_NOT}); math.Sin and the like can differ "
+                       "from a compiled program's by 1 ulp in this build")
+    else()
+        set(obj "${CMAKE_BINARY_DIR}/okayscript-objects/okayscript_math_kernels.o")
+        add_custom_command(
+            OUTPUT "${obj}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/okayscript-objects"
+            COMMAND "${OKAY_OKAYSCRIPT_COMPILER}" build --release --target ${OKAY_OKAYSCRIPT_TARGET} --emit obj
+                    "${CMAKE_SOURCE_DIR}/okayscript/src/MathKernels.okay" -o "${obj}"
+            DEPENDS okayscript_native_compiler ${OKAY_OKAYSCRIPT_COMPILER_INPUTS} "${CMAKE_SOURCE_DIR}/okayscript/src/MathKernels.okay"
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            COMMENT "OkayScript: okay.math for the script VM"
+            VERBATIM)
+        # okayscript_lang is made in another folder (okayscript/), where this folder's rule for the object is not seen: a
+        # target here makes it, and every program that links okayscript_lang links the object (by its path)
+        add_custom_target(okayscript_math_kernels DEPENDS "${obj}")
+        add_dependencies(${lib} okayscript_math_kernels)
+        target_link_libraries(${lib} INTERFACE "${obj}")
+        message(STATUS "okay.math in scripts: okay.math's own compiled code (${OKAY_OKAYSCRIPT_TARGET})")
+    endif()
+    # The check that one way was chosen, and never the bootstrap's: with the object linked there is no define, without
+    # it OKAYSCRIPT_MATH_KERNELS_UNAVAILABLE (a build with neither would not link; one with NO_MATH_KERNELS would stop
+    # every script at math.Sin)
+    get_target_property(defs ${lib} COMPILE_DEFINITIONS)
+    get_target_property(links ${lib} INTERFACE_LINK_LIBRARIES)
+    if(NOT defs)
+        set(defs "")
+    endif()
+    if(NOT links)
+        set(links "")
+    endif()
+    set(has_obj OFF)
+    if(links MATCHES "okayscript_math_kernels")
+        set(has_obj ON)
+    endif()
+    set(unavailable OFF)
+    if("OKAYSCRIPT_MATH_KERNELS_UNAVAILABLE" IN_LIST defs)
+        set(unavailable ON)
+    endif()
+    if("OKAYSCRIPT_NO_MATH_KERNELS" IN_LIST defs OR has_obj STREQUAL unavailable)
+        message(FATAL_ERROR "okay.math in scripts: ${lib} must link the compiled okay.math (OkayScript target "
+                            "'${OKAY_OKAYSCRIPT_TARGET}') or be built with OKAYSCRIPT_MATH_KERNELS_UNAVAILABLE, one of the two "
+                            "(defines: ${defs}; links: ${links})")
+    endif()
+endfunction()
+okay_okayscript_math_kernels(okayscript_lang)

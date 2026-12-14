@@ -1,0 +1,6 @@
+// A local may not hide a parameter (OS2004, design note 144).
+function F(long a) -> long {
+    long a = 2
+    return a
+}
+print(F(1))

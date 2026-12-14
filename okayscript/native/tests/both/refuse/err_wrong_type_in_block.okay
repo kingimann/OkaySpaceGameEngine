@@ -1,0 +1,17 @@
+// A `try` call in a `try` block whose catch takes another error type (OS2092, S-99).
+enum Low {
+    Gone,
+}
+enum High {
+    Failed,
+}
+
+function Read() -> int throws Low {
+    throw Low.Gone
+}
+
+try {
+    print(try Read())
+} catch (High e) {
+    print("high")
+}

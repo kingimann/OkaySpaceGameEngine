@@ -1,5 +1,5 @@
 module interface_extends
-import okay.mem
+
 
 // An interface that extends another (design note 2.3): a Solid has Shape's methods and its own; a Solid value can be
 // used where a Shape is wanted, and a struct that implements Solid implements Shape too.

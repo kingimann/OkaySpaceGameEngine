@@ -92,12 +92,18 @@ inline float Fresnel(float cosTheta, float f0 = 0.02f) {
     const float c2 = c * c;
     return f0 + (1.0f - f0) * c2 * c2 * c;
 }
+/// Absorption coefficients per metre (red, green, blue) for a water of `clarity` metres: green 1 / clarity, red 4 times,
+/// blue half that (OkayRenderer's water reads the same numbers: lit.okayshader WATER).
+inline RGB Absorption(float clarity) {
+    const float c = clarity > 0.05f ? clarity : 0.05f;
+    return {4.0f / c, 1.0f / c, 0.5f / c};
+}
 /// Fraction of the light that survives going `depth` metres down (Beer-Lambert). `clarity` is the depth in metres where
 /// the green light has dropped to 37 percent; red is absorbed about 4 times faster and blue about 2 times slower.
 inline RGB Transmit(float depth, float clarity) {
-    const float c = clarity > 0.05f ? clarity : 0.05f;
+    const RGB s = Absorption(clarity);
     const float d = depth > 0.0f ? depth : 0.0f;
-    return {std::exp(-d / c * 4.0f), std::exp(-d / c), std::exp(-d / c * 0.5f)};
+    return {std::exp(-d * s.r), std::exp(-d * s.g), std::exp(-d * s.b)};
 }
 /// Body colour of the water by depth: shallow colour at the shore, deep colour once the light is gone.
 inline RGB DepthColor(float depth, float clarity, const RGB& shallow, const RGB& deep) {
@@ -178,6 +184,69 @@ inline float Caustics(float x, float z, float t) {
     const float ridge = 1.0f - std::fabs(a - b) * 5.0f;
     const float r = ridge > 0.0f ? ridge : 0.0f;
     return r * r * r;
+}
+
+
+// ---- caustics from the wave normals (OkayRenderer's caustics.okayshader runs the same sums) -------------------------
+/// Snell's law for the light going into water (eta = 1 / 1.333): `in` the unit direction the light travels, `n` the unit
+/// surface normal (up). Writes the refracted unit direction; false on total internal reflection (never from air).
+inline bool RefractDir(const float in[3], const float n[3], float eta, float out[3]) {
+    const float ci = -(in[0] * n[0] + in[1] * n[1] + in[2] * n[2]);
+    const float k = 1.0f - eta * eta * (1.0f - ci * ci);
+    if (k < 0.0f) return false;
+    const float a = eta * ci - std::sqrt(k);
+    for (int i = 0; i < 3; ++i) out[i] = eta * in[i] + a * n[i];
+    return true;
+}
+/// Where a sun ray through the surface point (x, z) with normal n lands on a flat bottom `depth` metres down, as an
+/// offset in x and z.
+inline void CausticOffset(const float n[3], const float toSun[3], float depth, float& ox, float& oz) {
+    const float in[3] = {-toSun[0], -toSun[1], -toSun[2]};
+    float t[3];
+    if (!RefractDir(in, n, 1.0f / 1.333f, t) || t[1] > -0.05f) { ox = oz = 0.0f; return; }
+    ox = depth * t[0] / -t[1];
+    oz = depth * t[2] / -t[1];
+}
+/// Caustic brightness on a flat bottom `depth` metres under the point (x, z): sunlight bent by the surface lands spread
+/// out or bunched up, and the brightness is the ratio of the areas, 1 / |det dQ/dP| for the landing point Q of the surface
+/// point P (the light through a small patch of surface spreads over the patch it lands on). Gathered: P is taken as Q
+/// moved back by the offset at Q (one step), the derivatives by central differences `e` metres apart. 1 on flat water,
+/// brighter where the waves focus the light, clamped to 0..8. `normalAt(x, z, n)` writes the unit surface normal.
+/// Written from the area-ratio (light-beam) idea of the caustics literature (e.g. Watt 1990, "Light-water interaction
+/// using backward beam tracing"); our own form and code.
+template <class NormalFn>
+inline float CausticIntensity(const NormalFn& normalAt, float x, float z, float depth, const float toSun[3], float e) {
+    float n[3], ox, oz;
+    normalAt(x, z, n);
+    CausticOffset(n, toSun, depth, ox, oz);
+    const float px = x - ox, pz = z - oz;
+    float q[4][2];
+    const float d[4][2] = {{e, 0.0f}, {-e, 0.0f}, {0.0f, e}, {0.0f, -e}};
+    for (int i = 0; i < 4; ++i) {
+        normalAt(px + d[i][0], pz + d[i][1], n);
+        CausticOffset(n, toSun, depth, ox, oz);
+        q[i][0] = px + d[i][0] + ox;
+        q[i][1] = pz + d[i][1] + oz;
+    }
+    const float a = (q[0][0] - q[1][0]) / (2.0f * e), b = (q[2][0] - q[3][0]) / (2.0f * e);
+    const float c = (q[0][1] - q[1][1]) / (2.0f * e), dd = (q[2][1] - q[3][1]) / (2.0f * e);
+    const float det = std::fabs(a * dd - b * c);
+    return std::min(8.0f, 1.0f / std::max(det, 0.125f));
+}
+
+// ---- under the surface, OkayRenderer's underwater pass (underwater.okayshader runs the same test) ---------------------
+/// How many metres of a view ray are under the water before it first reaches the surface or the scene. The ray starts at
+/// `p0` (the camera's near-plane point) along unit `dir` and meets the scene after `sceneDist`. The surface near the
+/// camera is the tangent plane at the camera: height `surfY` at (ex, ez), slopes `sx` = dh/dx and `sz` = dh/dz. 0 when p0
+/// is above that plane: the fog starts exactly at the surface, so a near plane cut by it shows a clean waterline.
+inline float UnderwaterLength(const float p0[3], const float dir[3], float sceneDist, float surfY, float ex, float ez,
+                              float sx, float sz) {
+    const float ys = surfY + sx * (p0[0] - ex) + sz * (p0[2] - ez);
+    const float below = ys - p0[1];
+    if (!(below > 0.0f)) return 0.0f;
+    const float rise = dir[1] - (sx * dir[0] + sz * dir[2]);   // how fast the ray climbs toward the plane
+    const float cross = rise > 1e-6f ? below / rise : 1e30f;
+    return std::max(0.0f, std::min(sceneDist, cross));
 }
 
 // ---- sea states ---------------------------------------------------------------------------------------------------

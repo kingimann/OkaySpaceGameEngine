@@ -1,0 +1,1 @@
+bad/const_generic_grows.okay:5:38: error OS2240: `Fixed` would be made for ever bigger type arguments (now Fixed<int, 262144>): a field or a method's parameter or result names a bigger instance of its own struct, and each instance's methods are declared when it is made; make that method a function outside the struct (a generic function's copies are made only when called)

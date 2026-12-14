@@ -18,7 +18,7 @@ namespace {
 // RenderShadowMap reads the visibility pass's cached shadow meshes (visibility::Current()), which RenderMeshes builds first. Calling it
 // on its own after other scenes were drawn reads stale pointers (a flaky crash that only showed on some machines), so build it here.
 void PrepareShadows(const Scene& sc, const Mat4& vp, const Vec3& eye) {
-    visibility::Build(sc, vp, eye, 160, 100, visibility::RenderViewFovY(), nullptr);
+    visibility::Build(sc, vp, eye, 160, 100, visibility::RenderViewFovY(), nullptr, visibility::kViewMain);
     RenderShadowMap(sc, vp, eye);
 }
 float Luma(const Image& im, int x, int y) { Color c = im.GetPixel(x, y); return 0.299f * c.r + 0.587f * c.g + 0.114f * c.b; }

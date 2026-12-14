@@ -1,0 +1,11 @@
+module controls_field_without_ref
+import okay.window
+import okay.window.controls
+
+// okay.window.controls: a text field changes the program's string, so it is passed with `ref`
+function Draw(ref controls.Form f, ref string name) {
+    f.TextField("name", name)
+}
+
+function main() {
+}

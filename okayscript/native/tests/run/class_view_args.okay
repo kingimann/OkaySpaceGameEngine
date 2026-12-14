@@ -1,0 +1,42 @@
+module class_view_args
+
+// UH-1 (design note 30.6): views and slices made from places inside an object, given to calls that only read the
+// object, still work: the object is busy to read for the call, so reading it again (or a second view of it) is fine,
+// and it is free again after the call.
+class Doc {
+    public string title
+    public string text
+    public List<long> marks
+    public long reads
+    public constructor() {
+        title = string("Notes")
+        text = string("hello there")
+        marks = List<long>()
+        marks.Push(3)
+        marks.Push(4)
+    }
+}
+
+function Both(string_view a, string_view b, Doc d) -> long {
+    return a.Length() as long + b.Length() as long + d.text.Length() as long
+}
+
+function Total(long[] s, Doc d) -> long {
+    long t = 0
+    foreach (x in s) { t += x }
+    return t + d.marks.Length() as long
+}
+
+function First(string_view v) -> string_view { return v[0..1] }
+
+function main() {
+    var d = Doc()
+    var alias = d
+    print(Both(d.title.AsStr(), d.text.AsStr(), alias))   // 5 + 11 + 11
+    print(Total(d.marks.Items(), alias))                  // 3 + 4 + 2
+    print(Both(First(d.text.AsStr()), d.title.AsStr(), d)) // 1 + 5 + 11
+    d.text = string("replaced")                           // free again after the calls
+    d.marks.Push(10)
+    print(Total(d.marks.Items(), d))                      // 17 + 3
+    print(d.text)
+}

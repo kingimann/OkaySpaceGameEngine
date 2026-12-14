@@ -245,4 +245,12 @@ public:
     void OnAnimationEvent(const std::string& name) override { events.push_back("animation_event:" + name); }
 };
 
+/// Put back the process-wide state a game run can change, so one run in a test program cannot leak into the next (OkayBuilder
+/// Stage 2; it was a copy in tests/test_vs_registry_effect.cpp): time scale and hit-stop, the quit flag and every pause, the audio
+/// mixer's starting values, Steam, the global visual-script variables, the save store, touches, typed text and gestures, and the
+/// traversal and hang tables kept by object address (a scene that ended mid-move leaves stale entries).
+void ResetProcessState();
+/// Lift every finger still on the touch screen where it is (part of ResetProcessState; a gesture test uses it alone).
+void LiftAllFingers();
+
 } // namespace okay::testing

@@ -2,7 +2,7 @@
 // after a change, kept in variables, lists and structs that do not outlive the string, returned when it looks into
 // what the caller gave, and a string is read as a view where one is wanted (X28). Expected output worked out by hand.
 import okay.collections
-import okay.text
+
 
 struct Token {
     public string_view text

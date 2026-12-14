@@ -1,0 +1,669 @@
+module engine.visualscript.value
+import okay.math
+import okay.text
+import engine.math.vec3 as v3
+
+// The value that flows on a visual script's wires (engine/include/okay/VisualScript/VsValue.hpp, okay::vs::VsValue)
+// in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md section 100; the Visual Scripting row
+// of docs/status/okayscript_migration.md). Ported: the eight kinds of value, every conversion (AsFloat, AsBool, AsVec3,
+// AsColor, AsString with FormatNumber and HexColor), VsParseFinite (C's strtof on the whole text), the kind's name
+// (VsKindName, VsDecl.cpp) and a binary form in which a value crosses the C boundary (Encode, Decode).
+//
+// Two differences of design, neither visible in what these functions return:
+// - A list or a map here is a tree the value owns; in the C++ it is a shared reference (two variables can hold the
+//   same list). The functions ported here never share a list, so they give the same answers; the runtime's sharing
+//   (Set Var of a list, then changing it through another variable) stays with the C++ runtime.
+// - An object reference cannot look the scene up from here, so it carries what the host found: `text` is the name
+//   AsString gives (VsObjectName, or VsComponentName for a component handle; "" when the object is gone) and `alive`
+//   whether it still exists (VsObjectAlive and VsComponentAlive).
+// A map keeps its entries sorted by the key's bytes, as std::map<std::string> does.
+//
+// Written from our own C++ (the same steps in the same order) and from the C standard's descriptions of what it calls:
+// strtof (7.22.1.3; decimal numbers through okay.text's ParseF32Status, hexadecimal ones rounded here from their exact
+// value, IEEE 754's rounding to nearest with ties to even), printf's "%f" (std::to_string of a float: okay.text's
+// AppendFixed with 6 decimals), lround (halves away from zero) and isspace, isalpha and tolower in the "C" locale.
+// No outside source. Our own code. Its C interface is value_c.okay;
+// tests/okayscript_compare/interop/visualscript_values_compare.cpp checks it against the C++.
+
+public const int NUMBER = 0
+public const int BOOL = 1
+public const int TEXT = 2
+public const int VEC3 = 3
+public const int COLOR = 4
+public const int OBJECT = 5
+public const int LIST = 6
+public const int MAP = 7
+
+// An RGBA colour (VsColor), each channel nominally 0..1 (not clamped when stored).
+public struct Color {
+    public float r
+    public float g
+    public float b
+    public float a
+}
+
+// One key of a map and its value.
+public struct Entry {
+    public string key
+    public Value value
+}
+
+// A value of one of the eight kinds; only the fields of its kind mean anything.
+public struct Value {
+    public int kind
+    public float number            // NUMBER
+    public bool flag               // BOOL
+    public string text             // TEXT; for an OBJECT the name the host found ("" when it is gone)
+    public v3.Vec3 vec             // VEC3
+    public Color color             // COLOR
+    public unsigned long id        // OBJECT: the instance id (0: no object)
+    public unsigned int comp       // OBJECT: a component handle's class key (0: the object itself)
+    public unsigned int index      // OBJECT: which component of that class
+    public bool alive              // OBJECT: whether it (and the component) still exist, as the host found
+    public List<Value> items       // LIST
+    public List<Entry> entries     // MAP, sorted by key
+}
+
+function Blank(int kind) -> Value {
+    return Value { kind = kind, number = 0.0, flag = false, text = string(), vec = v3.Zero(),
+                   color = Color { r = 0.0, g = 0.0, b = 0.0, a = 1.0 }, id = 0, comp = 0, index = 0, alive = false,
+                   items = List<Value>(), entries = List<Entry>() }
+}
+
+public function Number(float f) -> Value {
+    var v = Blank(NUMBER)
+    v.number = f
+    return v
+}
+public function Bool(bool b) -> Value {
+    var v = Blank(BOOL)
+    v.flag = b
+    return v
+}
+public function Text(string_view s) -> Value {
+    var v = Blank(TEXT)
+    v.text = string(s)
+    return v
+}
+// A text value that takes `s` (no copy).
+public function TextOf(own string s) -> Value {
+    var v = Blank(TEXT)
+    v.text = s
+    return v
+}
+public function Vec(v3.Vec3 p) -> Value {
+    var v = Blank(VEC3)
+    v.vec = p
+    return v
+}
+public function Col(float r, float g, float b, float a) -> Value {
+    var v = Blank(COLOR)
+    v.color = Color { r = r, g = g, b = b, a = a }
+    return v
+}
+// An object reference; `name` and `alive` as the host found them (see above). Object(0, ...) is "no object".
+public function Object(unsigned long id, unsigned int comp, unsigned int index, string_view name, bool alive) -> Value {
+    var v = Blank(OBJECT)
+    v.id = id
+    v.comp = comp
+    v.index = index
+    v.text = string(name)
+    v.alive = alive
+    return v
+}
+public function NewList() -> Value { return Blank(LIST) }
+public function NewMap() -> Value { return Blank(MAP) }
+
+// An independent copy (all the way down).
+public function Clone(Value v) -> Value {
+    var o = Blank(v.kind)
+    o.number = v.number
+    o.flag = v.flag
+    o.text = string(v.text.AsStr())
+    o.vec = v.vec
+    o.color = v.color
+    o.id = v.id
+    o.comp = v.comp
+    o.index = v.index
+    o.alive = v.alive
+    for k in 0..v.items.Length() {
+        o.items.Push(Clone(v.items.Get(k)))
+    }
+    for k in 0..v.entries.Length() {
+        o.entries.Push(Entry { key = string(v.entries.Get(k).key.AsStr()), value = Clone(v.entries.Get(k).value) })
+    }
+    return o
+}
+
+// ---- maps: entries sorted by the key's bytes (std::map<std::string>)
+
+// Where `key` is in m's entries (`found` true) or where it would go.
+public function MapFind(Value m, string_view key, ref bool found) -> unsigned long {
+    unsigned long lo = 0
+    unsigned long hi = m.entries.Length()
+    while (lo < hi) {
+        unsigned long mid = lo + (hi - lo) / 2
+        int c = StrCompare(m.entries.Get(mid).key.AsStr(), key)
+        if (c == 0) {
+            found = true
+            return mid
+        }
+        if (c < 0) { lo = mid + 1 } else { hi = mid }
+    }
+    found = false
+    return lo
+}
+
+// m[key] = e: replaces the value of a key that is there, else adds the key in its place.
+public function MapSet(ref Value m, string_view key, own Value e) {
+    bool found = false
+    unsigned long at = MapFind(m, key, ref found)
+    if (found) {
+        m.entries.At(at).value = e
+    } else {
+        m.entries.Insert(at, Entry { key = string(key), value = e })
+    }
+}
+
+// ---- characters as the "C" locale sees them
+
+public function IsSpace(unsigned char c) -> bool { return c == 32 || (c >= 9 && c <= 13) }
+public function IsDigit(unsigned char c) -> bool { return c >= 48 && c <= 57 }
+public function IsAlpha(unsigned char c) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+public function IsAlnum(unsigned char c) -> bool { return IsAlpha(c) || IsDigit(c) }
+public function ToLower(unsigned char c) -> unsigned char { return if (c >= 65 && c <= 90) c + 32 else c }
+
+// s with every letter in lower case (std::tolower in the "C" locale, byte by byte).
+public function Lower(string_view s) -> string {
+    var o = string()
+    for (unsigned long i = 0; i < s.length; i++) { o.PushByte(ToLower(s[i])) }
+    return o
+}
+
+// The bytes of s from `from` up to its first NUL byte: what a C function sees of `s.c_str() + from`.
+public function CText(string_view s, unsigned long from) -> string_view {
+    unsigned long e = from
+    while (e < s.length && s[e] != 0) { e++ }
+    return s.ByteRange(from, e)
+}
+
+// ---- numbers read as C reads them
+
+function HexDigit(unsigned char c) -> int {
+    if (c >= 48 && c <= 57) { return (c - 48) as int }
+    if (c >= 97 && c <= 102) { return (c - 87) as int }
+    if (c >= 65 && c <= 70) { return (c - 55) as int }
+    return -1
+}
+
+// The float nearest to the hexadecimal number in s[from..end) (its digits, an optional point and a `p` exponent;
+// strtod found its end), rounded once from its exact value (to nearest, ties to even; subnormals; overflow to inf).
+function HexF32(string_view s, unsigned long from, unsigned long end, bool negative) -> float {
+    unsigned long m = 0
+    long e2 = 0
+    bool sticky = false
+    bool point = false
+    unsigned long i = from
+    while (i < end) {
+        unsigned char c = s[i]
+        if (c == 46) {
+            point = true
+            i++
+            continue
+        }
+        if (c == 112 || c == 80) { break }
+        int d = HexDigit(c)
+        if ((m >> 60) == 0) {
+            m = m * 16 + d as unsigned long
+            if (point) { e2 = e2 - 4 }
+        } else {
+            if (d != 0) { sticky = true }
+            if (!point) { e2 = e2 + 4 }
+        }
+        i++
+    }
+    if (i < end && (s[i] == 112 || s[i] == 80)) {
+        i++
+        bool eneg = false
+        if (i < end && (s[i] == 43 || s[i] == 45)) {
+            eneg = s[i] == 45
+            i++
+        }
+        long x = 0
+        while (i < end && IsDigit(s[i])) {
+            if (x < 100000000) { x = x * 10 + (s[i] - 48) as long }
+            i++
+        }
+        e2 = if (eneg) e2 - x else e2 + x
+    }
+    unsigned int sign = if (negative) 2147483648 else 0
+    if (m == 0) { return math.FromBits(sign) }
+    long b = 64
+    while (((m >> ((b - 1) as unsigned long)) & 1) == 0) { b-- }
+    long top = b - 1 + e2              // the power of two of the leading bit
+    if (top > 127) { return math.FromBits(sign | 2139095040) }
+    long keep = if (top >= -126) 24 else top + 150   // significant bits the float has room for
+    if (keep < 0) { return math.FromBits(sign) }
+    long shift = b - keep
+    unsigned long q = 0
+    if (shift <= 0) {
+        q = m << ((-shift) as unsigned long)
+    } else {
+        unsigned long one = 1
+        unsigned long s1 = (shift - 1) as unsigned long
+        q = if (shift >= 64) 0 else m >> (shift as unsigned long)
+        bool half = ((m >> s1) & 1) != 0
+        bool rest = sticky || (s1 > 0 && (m & ((one << s1) - 1)) != 0)
+        if (half && (rest || (q & 1) != 0)) { q++ }
+    }
+    unsigned int bits = 0
+    if (top >= -126) {
+        if (q == 16777216) {
+            q = 8388608
+            top++
+            if (top > 127) { return math.FromBits(sign | 2139095040) }
+        }
+        bits = (((top + 127) as unsigned int) << 23) | ((q - 8388608) as unsigned int)
+    } else {
+        bits = q as unsigned int   // a subnormal; 2^23 is the smallest normal float, which these bits also are
+    }
+    return math.FromBits(sign | bits)
+}
+
+// C's strtof on the start of s: the bytes used (0: none, out 0) and the float (the nearest, rounded once).
+public function StrtofPrefix(string_view s, ref float out) -> unsigned long {
+    double d = 0.0
+    int status = 0
+    unsigned long n = text.ReadF64Prefix(s, ref d, ref status)
+    if (n == 0) {
+        out = 0.0
+        return 0
+    }
+    unsigned long i = 0
+    while (i < n && IsSpace(s[i])) { i++ }
+    unsigned long signAt = i
+    bool negative = false
+    if (s[i] == 43 || s[i] == 45) {
+        negative = s[i] == 45
+        i++
+    }
+    if (i + 1 < n && s[i] == 48 && (s[i + 1] == 120 || s[i + 1] == 88)) {
+        out = HexF32(s, i + 2, n, negative)
+    } else if (IsDigit(s[i]) || s[i] == 46) {
+        float f = 0.0
+        text.ParseF32Status(s.ByteRange(signAt, n), ref f)
+        out = f
+    } else {
+        out = d as float   // inf, infinity, nan
+    }
+    return n
+}
+
+// VsParseFinite: `s` as a finite float when the whole of it (apart from white space around it) is one number as
+// strtof reads it ("3", "-1.5", " 2e3 ", "0x10"); "3abc", "nan", "inf", "1e99" and "" are not.
+public function ParseFinite(string_view s, ref float out) -> bool {
+    unsigned long b = 0
+    unsigned long e = s.length
+    while (b < e && IsSpace(s[b])) { b++ }
+    while (e > b && IsSpace(s[e - 1])) { e-- }
+    if (b >= e) { return false }
+    float v = 0.0
+    unsigned long used = StrtofPrefix(CText(s, b), ref v)
+    if (b + used != e || !math.IsFinite(v)) { return false }
+    out = v
+    return true
+}
+
+// ---- conversions
+
+public function AsFloat(Value v) -> float {
+    if (v.kind == NUMBER) { return v.number }
+    if (v.kind == BOOL) { return if (v.flag) 1.0 else 0.0 }
+    if (v.kind == VEC3) { return v.vec.Magnitude() }
+    if (v.kind == COLOR) { return v.color.a }
+    if (v.kind == LIST) { return v.items.Length() as float }
+    if (v.kind == MAP) { return v.entries.Length() as float }
+    if (v.kind == TEXT) {
+        float n = 0.0
+        if (ParseFinite(v.text.AsStr(), ref n)) { return n }
+    }
+    return 0.0
+}
+
+public function AsBool(Value v) -> bool {
+    if (v.kind == BOOL) { return v.flag }
+    if (v.kind == NUMBER) { return !math.IsNan(v.number) && v.number != 0.0 }
+    if (v.kind == TEXT) {
+        var t = string()
+        string_view s = v.text.AsStr()
+        for (unsigned long i = 0; i < s.length; i++) {
+            if (IsSpace(s[i])) { continue }
+            t.PushByte(ToLower(s[i]))
+        }
+        string_view w = t.AsStr()
+        if (w.length == 0 || w == "false" || w == "no") { return false }
+        if (w == "true" || w == "yes") { return true }
+        float n = 0.0
+        if (ParseFinite(s, ref n)) { return n != 0.0 }
+        return true   // any other text is on
+    }
+    if (v.kind == COLOR) { return v.color.a > 0.0 }
+    if (v.kind == LIST) { return v.items.Length() != 0 }
+    if (v.kind == MAP) { return v.entries.Length() != 0 }
+    if (v.kind == OBJECT) { return v.id != 0 && v.alive }
+    return false
+}
+
+public function AsVec3(Value v) -> v3.Vec3 {
+    if (v.kind == VEC3) { return v.vec }
+    if (v.kind == NUMBER) { return v3.V(v.number, v.number, v.number) }
+    if (v.kind == COLOR) { return v3.V(v.color.r, v.color.g, v.color.b) }
+    return v3.Zero()
+}
+
+// The colour (opaque black when this is neither a colour nor a vector).
+public function AsColor(Value v) -> Color {
+    if (v.kind == COLOR) { return v.color }
+    if (v.kind == VEC3) { return Color { r = v.vec.x, g = v.vec.y, b = v.vec.z, a = 1.0 } }
+    return Color { r = 0.0, g = 0.0, b = 0.0, a = 1.0 }
+}
+
+// FormatNumber: whole numbers as integers ("3"), fractions as "%f" with the zeros at the end taken off ("1.5");
+// "nan", "inf" and "-inf".
+public function AppendNumber(ref string out, float f) {
+    if (math.IsNan(f)) {
+        out.Append("nan")
+        return
+    }
+    if (math.IsInf(f)) {
+        out.Append(if (f < 0.0) "-inf" else "inf")
+        return
+    }
+    float limit = 9.0e18
+    if (math.Abs(f) < limit && f == ((f as long) as float)) {
+        out.AppendI64(f as long)
+        return
+    }
+    var s = string()
+    s.AppendFixed(f as double, 6)
+    string_view t = s.AsStr()
+    unsigned long dot = t.length
+    for (unsigned long i = 0; i < t.length; i++) {
+        if (t[i] == 46) {
+            dot = i
+            break
+        }
+    }
+    if (dot == t.length) {   // never: "%f" always writes a point
+        out.Append(t)
+        return
+    }
+    unsigned long last = t.length
+    while (last > 0 && t[last - 1] == 48) { last-- }
+    // `last` is one past the last byte that is not '0' (t has the point, so there is one)
+    if (last - 1 > dot) {
+        out.Append(t.ByteRange(0, last))
+    } else {
+        out.Append(t.ByteRange(0, dot))
+    }
+}
+public function FormatNumber(float f) -> string {
+    var o = string()
+    AppendNumber(ref o, f)
+    return o
+}
+
+function ColorByte(float f) -> unsigned long {
+    float x = if (math.IsNan(f)) 0.0 else f
+    if (!(x >= 0.0)) { x = 0.0 }     // fmax(x, 0)
+    if (!(x <= 1.0)) { x = 1.0 }     // fmin(x, 1)
+    return math.Round(x * 255.0) as unsigned long
+}
+
+// "#rrggbbaa": each channel clamped to 0..1 and rounded to 8 bits.
+public function AppendHexColor(ref string out, Color c) {
+    out.PushByte(35)
+    out.AppendHex(ColorByte(c.r), 2)
+    out.AppendHex(ColorByte(c.g), 2)
+    out.AppendHex(ColorByte(c.b), 2)
+    out.AppendHex(ColorByte(c.a), 2)
+}
+public function HexColor(Color c) -> string {
+    var o = string()
+    AppendHexColor(ref o, c)
+    return o
+}
+
+// AsString, added to `out`: text as it is, "true"/"false", numbers as FormatNumber, "(x, y, z)", "#rrggbbaa",
+// "[a, b]", "{key: value}", an object's name.
+public function AppendString(ref string out, Value v) {
+    if (v.kind == TEXT) {
+        out.Append(v.text.AsStr())
+    } else if (v.kind == BOOL) {
+        out.Append(if (v.flag) "true" else "false")
+    } else if (v.kind == NUMBER) {
+        AppendNumber(ref out, v.number)
+    } else if (v.kind == VEC3) {
+        out.PushByte(40)
+        AppendNumber(ref out, v.vec.x)
+        out.Append(", ")
+        AppendNumber(ref out, v.vec.y)
+        out.Append(", ")
+        AppendNumber(ref out, v.vec.z)
+        out.PushByte(41)
+    } else if (v.kind == COLOR) {
+        AppendHexColor(ref out, v.color)
+    } else if (v.kind == LIST) {
+        out.PushByte(91)
+        for k in 0..v.items.Length() {
+            if (k != 0) { out.Append(", ") }
+            AppendString(ref out, v.items.Get(k))
+        }
+        out.PushByte(93)
+    } else if (v.kind == MAP) {
+        out.PushByte(123)
+        for k in 0..v.entries.Length() {
+            if (k != 0) { out.Append(", ") }
+            out.Append(v.entries.Get(k).key.AsStr())
+            out.Append(": ")
+            AppendString(ref out, v.entries.Get(k).value)
+        }
+        out.PushByte(125)
+    } else if (v.kind == OBJECT) {
+        if (v.id != 0) { out.Append(v.text.AsStr()) }
+    }
+}
+public function AsString(Value v) -> string {
+    var o = string()
+    AppendString(ref o, v)
+    return o
+}
+
+// VsKindName: the kind as a word for messages.
+public function KindName(Value v) -> string_view {
+    if (v.kind == NUMBER) { return "Number" }
+    if (v.kind == BOOL) { return "Bool" }
+    if (v.kind == TEXT) { return "Text" }
+    if (v.kind == VEC3) { return "Vector3" }
+    if (v.kind == COLOR) { return "Color" }
+    if (v.kind == OBJECT) { return "Object" }
+    if (v.kind == LIST) { return "List" }
+    if (v.kind == MAP) { return "Map" }
+    return "Any"
+}
+
+// ---- the C boundary: a C buffer's bytes as a text (a copy), and a text written into a C buffer (as much as fits; the
+// whole length is returned, so a caller with too little room can ask again)
+
+public function FromBytes(unsigned char[] b) -> string {
+    var s = string()
+    unsafe {
+        if (b.length > 0) { s.AppendBytes(&b[0], b.length) }
+    }
+    return s
+}
+
+public function ToBytes(string_view s, unsigned char[] out) -> unsigned long {
+    for (unsigned long k = 0; k < s.length && k < out.length; k++) { out[k] = s[k] }
+    return s.length
+}
+
+// ---- the binary form at the C boundary (little-endian): 'N' f32 bits | 'B' byte | 'T' u32 length, bytes |
+// 'V' 3 f32 | 'C' 4 f32 | 'O' u64 id, u32 comp, u32 index, byte alive, u32 length, name | 'L' u32 n, n values |
+// 'M' u32 n, n times (u32 length, key, value). Float bits are kept exactly (NaN payloads too).
+
+function PutU32(ref string out, unsigned long x) {
+    out.PushByte((x & 255) as unsigned char)
+    out.PushByte(((x >> 8) & 255) as unsigned char)
+    out.PushByte(((x >> 16) & 255) as unsigned char)
+    out.PushByte(((x >> 24) & 255) as unsigned char)
+}
+function PutF32(ref string out, float f) { PutU32(ref out, math.Bits(f) as unsigned long) }
+public function PutText(ref string out, string_view s) {
+    PutU32(ref out, s.length)
+    out.Append(s)
+}
+
+public function Encode(ref string out, Value v) {
+    if (v.kind == NUMBER) {
+        out.PushByte(78)
+        PutF32(ref out, v.number)
+    } else if (v.kind == BOOL) {
+        out.PushByte(66)
+        out.PushByte(if (v.flag) 1 else 0)
+    } else if (v.kind == TEXT) {
+        out.PushByte(84)
+        PutText(ref out, v.text.AsStr())
+    } else if (v.kind == VEC3) {
+        out.PushByte(86)
+        PutF32(ref out, v.vec.x)
+        PutF32(ref out, v.vec.y)
+        PutF32(ref out, v.vec.z)
+    } else if (v.kind == COLOR) {
+        out.PushByte(67)
+        PutF32(ref out, v.color.r)
+        PutF32(ref out, v.color.g)
+        PutF32(ref out, v.color.b)
+        PutF32(ref out, v.color.a)
+    } else if (v.kind == OBJECT) {
+        out.PushByte(79)
+        PutU32(ref out, v.id & 4294967295)
+        PutU32(ref out, v.id >> 32)
+        PutU32(ref out, v.comp as unsigned long)
+        PutU32(ref out, v.index as unsigned long)
+        out.PushByte(if (v.alive) 1 else 0)
+        PutText(ref out, v.text.AsStr())
+    } else if (v.kind == LIST) {
+        out.PushByte(76)
+        PutU32(ref out, v.items.Length())
+        for k in 0..v.items.Length() { Encode(ref out, v.items.Get(k)) }
+    } else {
+        out.PushByte(77)
+        PutU32(ref out, v.entries.Length())
+        for k in 0..v.entries.Length() {
+            PutText(ref out, v.entries.Get(k).key.AsStr())
+            Encode(ref out, v.entries.Get(k).value)
+        }
+    }
+}
+
+// Reads the binary form at `pos`; false on bytes that are not one (cut short, an unknown kind, nested past 200).
+public struct Reader {
+    public unsigned long pos
+}
+public function GetU32(string_view s, ref Reader r, ref unsigned long x) -> bool {
+    if (r.pos + 4 > s.length) { return false }
+    x = (s[r.pos] as unsigned long) | ((s[r.pos + 1] as unsigned long) << 8) | ((s[r.pos + 2] as unsigned long) << 16) |
+        ((s[r.pos + 3] as unsigned long) << 24)
+    r.pos = r.pos + 4
+    return true
+}
+public function GetByte(string_view s, ref Reader r, ref unsigned char x) -> bool {
+    if (r.pos >= s.length) { return false }
+    x = s[r.pos]
+    r.pos++
+    return true
+}
+function GetF32(string_view s, ref Reader r, ref float f) -> bool {
+    unsigned long x = 0
+    if (!GetU32(s, ref r, ref x)) { return false }
+    f = math.FromBits(x as unsigned int)
+    return true
+}
+public function GetText(string_view s, ref Reader r, ref string out) -> bool {
+    unsigned long n = 0
+    if (!GetU32(s, ref r, ref n) || r.pos + n > s.length) { return false }
+    out = string(s.ByteRange(r.pos, r.pos + n))
+    r.pos = r.pos + n
+    return true
+}
+
+public function Decode(string_view s, ref Reader r, ref Value out, int depth) -> bool {
+    if (depth > 200) { return false }
+    unsigned char k = 0
+    if (!GetByte(s, ref r, ref k)) { return false }
+    if (k == 78) {
+        out = Blank(NUMBER)
+        return GetF32(s, ref r, ref out.number)
+    }
+    if (k == 66) {
+        unsigned char b = 0
+        if (!GetByte(s, ref r, ref b)) { return false }
+        out = Bool(b != 0)
+        return true
+    }
+    if (k == 84) {
+        out = Blank(TEXT)
+        return GetText(s, ref r, ref out.text)
+    }
+    if (k == 86) {
+        out = Blank(VEC3)
+        return GetF32(s, ref r, ref out.vec.x) && GetF32(s, ref r, ref out.vec.y) && GetF32(s, ref r, ref out.vec.z)
+    }
+    if (k == 67) {
+        out = Blank(COLOR)
+        return GetF32(s, ref r, ref out.color.r) && GetF32(s, ref r, ref out.color.g) && GetF32(s, ref r, ref out.color.b) &&
+               GetF32(s, ref r, ref out.color.a)
+    }
+    if (k == 79) {
+        out = Blank(OBJECT)
+        unsigned long lo = 0
+        unsigned long hi = 0
+        unsigned long comp = 0
+        unsigned long index = 0
+        unsigned char alive = 0
+        if (!GetU32(s, ref r, ref lo) || !GetU32(s, ref r, ref hi) || !GetU32(s, ref r, ref comp) ||
+            !GetU32(s, ref r, ref index) || !GetByte(s, ref r, ref alive)) {
+            return false
+        }
+        out.id = lo | (hi << 32)
+        out.comp = comp as unsigned int
+        out.index = index as unsigned int
+        out.alive = alive != 0
+        return GetText(s, ref r, ref out.text)
+    }
+    if (k == 76) {
+        out = Blank(LIST)
+        unsigned long n = 0
+        if (!GetU32(s, ref r, ref n)) { return false }
+        for (unsigned long i = 0; i < n; i++) {
+            var e = Blank(NUMBER)
+            if (!Decode(s, ref r, ref e, depth + 1)) { return false }
+            out.items.Push(e)
+        }
+        return true
+    }
+    if (k == 77) {
+        out = Blank(MAP)
+        unsigned long n = 0
+        if (!GetU32(s, ref r, ref n)) { return false }
+        for (unsigned long i = 0; i < n; i++) {
+            var key = string()
+            var e = Blank(NUMBER)
+            if (!GetText(s, ref r, ref key) || !Decode(s, ref r, ref e, depth + 1)) { return false }
+            MapSet(ref out, key.AsStr(), e)
+        }
+        return true
+    }
+    return false
+}

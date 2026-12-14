@@ -1,0 +1,1 @@
+bad/view_class_slice_local.okay:13:16: error OS2156: `s` would keep a view of a List or array inside a class object, which any holder of the object can change: keep the items in a List of its own (`.ToList()`) instead

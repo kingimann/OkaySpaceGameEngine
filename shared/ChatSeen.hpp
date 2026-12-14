@@ -6,7 +6,9 @@
 // folds in what the other wrote (the newer id wins) before it writes, so neither undoes the other. The unread counts
 // themselves stay okay::chat::CountUnread (engine/include/okay/Platform/ChatDelivery.hpp). Tests: tests/test_chat_seen.cpp.
 //
-// The file: one mark per line, "d <friend uid> <id>", "g <group id> <id>", "f - <floor>".
+// The file: one mark per line, "d <friend uid> <id>", "g <group id> <id>", "f - <floor>" (decimal text; ids are 64 bits on
+// every platform, not `long`, which is 32 bits on Windows).
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <string>
@@ -14,9 +16,9 @@
 namespace okaychat {
 
 struct SeenMarks {
-    std::map<std::string, long> dm;   ///< friend uid -> newest direct message id seen
-    std::map<long, long> group;       ///< group id -> newest group message id seen
-    long floor = 0;                   ///< nothing at or below this counts as unread
+    std::map<std::string, std::int64_t> dm;   ///< friend uid -> newest direct message id seen
+    std::map<std::int64_t, std::int64_t> group;///< group id -> newest group message id seen
+    std::int64_t floor = 0;           ///< nothing at or below this counts as unread
     bool haveFloor = false;           ///< the file had an "f" line
 };
 
@@ -31,7 +33,7 @@ SeenMarks SeenFromText(const std::string& text);
 /// wins), through a temporary file renamed over the old one. False when it could not be written.
 bool WriteSeen(const std::filesystem::path& file, const SeenMarks& marks);
 /// A cheap checksum (changed marks give another number).
-long SeenChecksum(const SeenMarks& marks);
+std::int64_t SeenChecksum(const SeenMarks& marks);
 /// Fold `other` into `mine`: per conversation the newer id, and the higher floor. True when `mine` changed.
 bool MergeSeen(SeenMarks& mine, const SeenMarks& other);
 

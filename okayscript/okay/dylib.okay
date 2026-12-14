@@ -50,7 +50,7 @@ public struct Library {
         unsigned long at = 0
         unsafe {
             when os == windows {
-                at = GetProcAddress(handle, c.AsStr().Data()) as unsigned long
+                at = layer.ProcAddress(handle, c.AsStr().Data()) as unsigned long
             } else {
                 at = dlsym(handle as ptr<unsigned char>, c.AsStr().Data()) as unsigned long
             }
@@ -74,7 +74,7 @@ public struct Library {
         when os == windows {
             int ok = 0
             unsafe {
-                ok = FreeLibrary(h)
+                ok = layer.UnloadLibrary(h)
             }
             if (ok == 0) {
                 throw WindowsError(layer.LastErrorCode())
@@ -94,7 +94,7 @@ public struct Library {
 // Load the library `path`. Windows: a name without a folder is searched for as LoadLibraryW does (the program's
 // folder, the system folders, PATH); Linux: as dlopen does (LD_LIBRARY_PATH, the system's list, the usual folders), and
 // a name with a '/' is a path. Every function is bound when it is loaded (RTLD_NOW on Linux), so a missing one is an
-// error here, not a crash later.
+// error here, not a crash later. wasm32: Failed (a WebAssembly program has no shared libraries).
 public function Open(string_view path) -> Library throws LibraryError {
     when os == windows {
         List<unsigned short> w = List<unsigned short>()
@@ -103,7 +103,7 @@ public function Open(string_view path) -> Library throws LibraryError {
         }
         unsigned long h = 0
         unsafe {
-            h = LoadLibraryW(layer.Units(ref w))
+            h = layer.LoadLibrary(layer.Units(ref w))
         }
         if (h == 0) {
             unsigned int code = layer.LastErrorCode()  // read first: the folder check below makes system calls too
@@ -115,6 +115,9 @@ public function Open(string_view path) -> Library throws LibraryError {
             throw WindowsError(code)
         }
         return Library { handle = h }
+    } else when os == web {
+        // a WebAssembly program (wasm32) is one module: there is no system loader and no shared library to load
+        throw LibraryError.Failed(string("a WebAssembly program cannot load libraries"))
     } else {
         string c = string("")
         if (!CName(path, ref c)) {
@@ -156,12 +159,8 @@ function CName(string_view name, ref string out) -> bool {
 }
 
 when os == windows {
-    extern "C" {
-        function LoadLibraryW(ptr<unsigned short> name) -> unsigned long
-        function GetProcAddress(unsigned long module, ptr<unsigned char> name) -> ptr<unsigned char>
-        function FreeLibrary(unsigned long module) -> int
-    }
-
+    // LoadLibraryW, GetProcAddress and FreeLibrary are declared once, in okay.os.layer's Windows file (LoadLibrary,
+    // ProcAddress, UnloadLibrary there), which okay.window's Windows part uses too.
     // A Windows error code ("System Error Codes") as a LibraryError.
     function WindowsError(unsigned int code) -> LibraryError {
         if (code == 126) {

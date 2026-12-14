@@ -1,0 +1,4 @@
+import okay.random
+random.Rng r = random.Rng(1)
+List<int> none = []
+print(r.Pick(none.Items()))

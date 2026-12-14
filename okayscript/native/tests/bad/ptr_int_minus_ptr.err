@@ -1,0 +1,1 @@
+bad/ptr_int_minus_ptr.okay:10:17: error OS2012: `-` needs integers, found ptr<int>

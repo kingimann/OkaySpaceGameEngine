@@ -1,0 +1,108 @@
+// okay.geometry, part 4: ring assembly from unordered pieces and polygons from outer and inner pieces (OpenStreetMap
+// multipolygon relations). Expected output worked out by hand:
+//   the square (0,0) (4,0) (4,4) (0,4) cut into a = (0,0) (4,0) (4,2), b = (4,2) (4,4) (0,4), c = (0,4) (0,0), given as
+//   [b reversed, c, a reversed] = [(0,4) (4,4) (4,2)], [(0,4) (0,0)], [(4,2) (4,0) (0,0)]. The chain starts with piece 0
+//   at (0,4) and ends at (4,2); piece 2 starts there: + (4,0) (0,0); at (0,0) piece 1 fits, turned round: + (0,4),
+//   which is the start: ring (0,4) (4,4) (4,2) (4,0) (0,0) (0,4), clockwise, area -16.
+//   unclosable: [(0,0) (1,0) (1,1)], [(1,1) (0,1)] (a gap from (0,1) to (0,0)), a 1-point piece, and the closed square
+//   [5,6]^2 given as one piece: one ring (the square), unclosed 0, 1, 2.
+//   [(0,0) (1,1)] and [(1,1) (0,0)] close, but only with 2 distinct corners: both unclosed.
+//   polygons: outers O1 = [0,10]^2 in two pieces, O2 = [20,30]x[0,10] closed, O3 = [0,100]x[20,100] closed and
+//   O4 = [40,60]^2 inside O3; inners [2,4]^2 in two pieces (in O1), [22,24]x[2,4] (in O2), [45,50]^2 (in both O3 and O4:
+//   O4 is smaller, 400 against 8000), the triangle (0,0) (2,1) (1,2) (touches O1 at its corner (0,0), so its second
+//   point decides: inside O1), [50,52]x[-10,-8] (in no outer: an orphan), and the piece [(70,0) (71,0)] (unclosed).
+//   Exteriors come out counter-clockwise (positive area) and holes clockwise (negative). Rings that were closed
+//   pieces come first, so the polygons are O2, O3, O4, then O1 (joined from pieces 0 and 3); O1's holes are the
+//   triangle (area 1.5, a closed piece) then [2,4]^2 (joined); O1's area 100 - 1.5 - 4 = 94.5.
+import okay.geometry as g
+
+function Pts(double[] xy) -> List<g.Point> {
+    List<g.Point> r = List<g.Point>()
+    unsigned long i = 0
+    while (i + 1 < xy.length) {
+        r.Push(g.Point(xy[i], xy[i + 1]))
+        i += 2
+    }
+    return r
+}
+
+function Closed(double[] xy) -> List<g.Point> {
+    List<g.Point> r = Pts(xy)
+    g.Point first = r[0]
+    r.Push(first)
+    return r
+}
+
+function ShowAssembly(string_view name, g.RingAssembly a) {
+    print($"{name}: {a.rings.Length()} rings, unclosed {a.unclosed}")
+    foreach (r in a.rings) {
+        print($"  {r} area {g.SignedArea(r.Items())}")
+    }
+}
+
+List<List<g.Point>> pieces = List<List<g.Point>>()
+double[6] rb = [0.0, 4.0, 4.0, 4.0, 4.0, 2.0]
+double[4] c = [0.0, 4.0, 0.0, 0.0]
+double[6] ra = [4.0, 2.0, 4.0, 0.0, 0.0, 0.0]
+pieces.Push(Pts(rb))
+pieces.Push(Pts(c))
+pieces.Push(Pts(ra))
+ShowAssembly("square from 3 pieces", g.AssembleRings(pieces))
+
+List<List<g.Point>> broken = List<List<g.Point>>()
+double[6] b0 = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0]
+double[4] b1 = [1.0, 1.0, 0.0, 1.0]
+double[2] b2 = [7.0, 7.0]
+double[8] b3 = [5.0, 5.0, 6.0, 5.0, 6.0, 6.0, 5.0, 6.0]
+broken.Push(Pts(b0))
+broken.Push(Pts(b1))
+broken.Push(Pts(b2))
+broken.Push(Closed(b3))
+ShowAssembly("unclosable", g.AssembleRings(broken))
+
+List<List<g.Point>> flat = List<List<g.Point>>()
+double[4] f0 = [0.0, 0.0, 1.0, 1.0]
+double[4] f1 = [1.0, 1.0, 0.0, 0.0]
+flat.Push(Pts(f0))
+flat.Push(Pts(f1))
+ShowAssembly("two corners only", g.AssembleRings(flat))
+ShowAssembly("nothing", g.AssembleRings(List<List<g.Point>>()))
+
+// polygons
+List<List<g.Point>> outer = List<List<g.Point>>()
+double[6] o1a = [0.0, 0.0, 10.0, 0.0, 10.0, 10.0]
+double[6] o1b = [0.0, 0.0, 0.0, 10.0, 10.0, 10.0]
+double[8] o2 = [20.0, 0.0, 30.0, 0.0, 30.0, 10.0, 20.0, 10.0]
+double[8] o3 = [0.0, 20.0, 0.0, 100.0, 100.0, 100.0, 100.0, 20.0]
+double[8] o4 = [40.0, 40.0, 60.0, 40.0, 60.0, 60.0, 40.0, 60.0]
+outer.Push(Pts(o1a))
+outer.Push(Closed(o2))
+outer.Push(Closed(o3))
+outer.Push(Pts(o1b))
+outer.Push(Closed(o4))
+List<List<g.Point>> inner = List<List<g.Point>>()
+double[6] i1a = [2.0, 2.0, 4.0, 2.0, 4.0, 4.0]
+double[6] i1b = [4.0, 4.0, 2.0, 4.0, 2.0, 2.0]
+double[8] i2 = [22.0, 2.0, 24.0, 2.0, 24.0, 4.0, 22.0, 4.0]
+double[8] i3 = [45.0, 45.0, 50.0, 45.0, 50.0, 50.0, 45.0, 50.0]
+double[6] i4 = [0.0, 0.0, 2.0, 1.0, 1.0, 2.0]
+double[8] i5 = [50.0, -10.0, 52.0, -10.0, 52.0, -8.0, 50.0, -8.0]
+double[4] i6 = [70.0, 0.0, 71.0, 0.0]
+inner.Push(Pts(i1b))
+inner.Push(Closed(i2))
+inner.Push(Closed(i3))
+inner.Push(Pts(i6))
+inner.Push(Closed(i4))
+inner.Push(Pts(i1a))
+inner.Push(Closed(i5))
+var built = g.BuildPolygons(outer, inner)
+print($"{built.polygons.Length()} polygons, unclosed outer {built.unclosedOuter}, unclosed inner {built.unclosedInner}, orphans {built.orphanInner}")
+foreach (p in built.polygons) {
+    string holes = string()
+    foreach (h in p.holes) {
+        holes.Append($" {g.SignedArea(h.Items())}")
+    }
+    print($"  exterior box {g.PolygonBox(p)} area {g.SignedArea(p.exterior.Items())}, holes:{holes}, polygon area {g.PolygonArea(p)} {g.CheckPolygon(p)}")
+}
+var none = g.BuildPolygons(List<List<g.Point>>(), inner)
+print($"no outers: {none.polygons.Length()} polygons, {none.orphanInner.Length()} orphans")

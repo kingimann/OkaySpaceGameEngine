@@ -1,0 +1,12 @@
+bad/multi_statements.okay:7:21: error OS2001: unknown name `missing`
+        var total = a + missing
+                        ^
+bad/multi_statements.okay:14:18: error OS2002: expected bool, found int
+        bool wrong = x
+                     ^
+bad/multi_statements.okay:20:20: error OS2001: unknown name `nowhere`
+            return v + nowhere
+                       ^
+bad/multi_statements.okay:24:21: error OS2002: expected string_view, found int
+        string_view s = 5
+                        ^

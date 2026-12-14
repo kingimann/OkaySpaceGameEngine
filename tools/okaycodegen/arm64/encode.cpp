@@ -221,6 +221,18 @@ void smulh(Image& im, int rd, int rn, int rm) { dp3(im, 2, 0, rd, rn, rm, Zr, tr
 void umulh(Image& im, int rd, int rn, int rm) { dp3(im, 6, 0, rd, rn, rm, Zr, true); }
 void sdiv(Image& im, int rd, int rn, int rm, bool is64) { dp2(im, 3, rd, rn, rm, is64); }
 void udiv(Image& im, int rd, int rn, int rm, bool is64) { dp2(im, 2, rd, rn, rm, is64); }
+// Data processing, one source: sf 1 0 11010110 00000 opcode Rn Rd; RBIT 000000, REV 00001x (x = sf), CLZ 000100.
+static void dp1(Image& im, unsigned opcode, int rd, int rn, bool is64) {
+    emit32(im, (is64 ? 1u << 31 : 0) | 1u << 30 | 0xD6u << 21 | opcode << 10 | u(rn) << 5 | u(rd));
+}
+void rbit(Image& im, int rd, int rn, bool is64) { dp1(im, 0, rd, rn, is64); }
+void rev(Image& im, int rd, int rn, bool is64) { dp1(im, is64 ? 3 : 2, rd, rn, is64); }
+void clz(Image& im, int rd, int rn, bool is64) { dp1(im, 4, rd, rn, is64); }
+void rorv(Image& im, int rd, int rn, int rm, bool is64) { dp2(im, 11, rd, rn, rm, is64); }
+// Advanced SIMD two-register miscellaneous, CNT: 0 Q 0 01110 size 10000 00101 10 Rn Rd (Q = 1, size = 00); across
+// lanes, ADDV: 0 Q 0 01110 size 11000 11011 10 Rn Rd.
+void cnt16b(Image& im, int vd, int vn) { emit32(im, 0x4E205800u | u(vn) << 5 | u(vd)); }
+void addv16b(Image& im, int vd, int vn) { emit32(im, 0x4E31B800u | u(vn) << 5 | u(vd)); }
 void lslv(Image& im, int rd, int rn, int rm, bool is64) { dp2(im, 8, rd, rn, rm, is64); }
 void lsrv(Image& im, int rd, int rn, int rm, bool is64) { dp2(im, 9, rd, rn, rm, is64); }
 void asrv(Image& im, int rd, int rn, int rm, bool is64) { dp2(im, 10, rd, rn, rm, is64); }
@@ -394,6 +406,14 @@ void ldrLo12(Image& im, int rt, int rn, const std::string& symbol, int size, boo
     static const FixKind kKind[4] = {FixKind::A64Ldst8, FixKind::A64Ldst16, FixKind::A64Ldst32, FixKind::A64Ldst64};
     fixAt(im, kKind[sz], symbol);
     lsScaled(im, sz, 0, signExtend ? 2 : 1, rt, rn, 0);
+}
+void leaTls(Image& im, int rd, int scratch, const std::string& symbol) {
+    emit32(im, 0xD53BD040u | u(rd));  // mrs rd, tpidr_el0 (op0 3, op1 3, CRn 13, CRm 0, op2 2)
+    fixAt(im, FixKind::A64TlsIeHi21, symbol);
+    emit32(im, 0x90000000u | u(scratch));  // adrp
+    fixAt(im, FixKind::A64TlsIeLo12, symbol);
+    emit32(im, 0xF9400000u | u(scratch) << 5 | u(scratch));  // ldr (64-bit, unsigned offset)
+    addReg(im, rd, rd, scratch);
 }
 void strLo12(Image& im, int rt, int rn, const std::string& symbol, int size) {
     int sz = sizeLog(size);

@@ -15,6 +15,7 @@
 #include "okay/Components/Canvas.hpp"
 #include "okay/Components/Lifetime.hpp"
 #include "okay/Components/Light.hpp"
+#include "okay/Components/ReflectionProbe.hpp"
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Components/Mover.hpp"
 #include "okay/Components/ParticleSystem.hpp"
@@ -253,11 +254,26 @@ void RegisterLight() {
      .Section("Shape and mask")
      .AddFloat("areaWidth", &Light::areaWidth).Range(0, 100, 0.1).Tooltip("Area light panel width in metres (0 = soft glow)")
      .AddFloat("areaHeight", &Light::areaHeight).Range(0, 100, 0.1).Tooltip("Area light panel height in metres (0 = soft glow)")
+     .AddFloat("sourceRadius", &Light::sourceRadius).Range(0, 100, 0.01).Tooltip("Point and spot lights: the bulb's radius in metres. A larger bulb gives a larger, rounder highlight and softer shadow edges (0 = a pinpoint)")
+     .AddFloat("sourceLength", &Light::sourceLength).Range(0, 1000, 0.05).Tooltip("Point and spot lights: above 0 the lamp is a tube this many metres long along its red (right) arrow; its highlight is a streak (0 = a round bulb)")
      .AddString("cookie", &Light::cookie).Tooltip("A mask the light shines through: builtin:window, builtin:blinds, builtin:dots, builtin:leaves, builtin:star, builtin:soft-circle, or an image file")
      .AddFloat("cookieScale", &Light::cookieScale).Range(0.1, 200, 0.1).Tooltip("Sun only: metres per repeat of the mask")
      .Section("Flicker")
      .AddFloat("flicker", &Light::flicker).Range(0, 1, 0.01).Tooltip("How far the intensity may dim")
      .AddFloat("flickerSpeed", &Light::flickerSpeed).Range(0, 1000, 0.5);
+    b.Commit();
+}
+
+// ---- ReflectionProbe (saved through the generic record, SceneSerializerRegistry.cpp) ----------------------------
+
+void RegisterReflectionProbe() {
+    PropertyBuilder<ReflectionProbe> b("ReflectionProbe", "reflectionprobe", "Rendering");
+    b.AddVec3("size", &ReflectionProbe::size).Range(0.1, 10000, 0.1).Tooltip("The box it covers, in metres, centred on the object (lined up with the world)")
+     .AddFloat("blendDistance", &ReflectionProbe::blendDistance).Range(0, 1000, 0.05).Tooltip("Metres inside the box over which it fades to the sky")
+     .AddInt("resolution", &ReflectionProbe::resolution).Range(64, 256).Tooltip("Texels per cube face: 64, 128 or 256")
+     .AddFloat("intensity", &ReflectionProbe::intensity).Range(0, 16, 0.01).Tooltip("Brightness of the reflection")
+     .AddBool("boxProjection", &ReflectionProbe::boxProjection).Tooltip("Reflect the box's walls where they are (rooms); off: as if far away (outdoors)")
+     .AddInt("bakeVersion", &ReflectionProbe::bakeVersion).RuntimeOnly().Tooltip("Raised to draw the reflection again");
     b.Commit();
 }
 
@@ -293,7 +309,7 @@ void RegisterMeshRenderer() {
      .AddBool("wireframe", &MeshRenderer::wireframe)
      .AddBool("doubleSided", &MeshRenderer::doubleSided)
      .Section("Shading")
-     .AddEnum("shader", &MeshRenderer::shader, {"Standard", "Unlit", "Toon", "Gradient", "Fresnel", "Iridescent", "Hologram", "Posterize", "Velvet", "Custom"})
+     .AddEnum("shader", &MeshRenderer::shader, {"Standard", "Unlit", "Toon", "Gradient", "Fresnel", "Iridescent", "Hologram", "Posterize", "Velvet", "Custom", "Hair"})
      .AddAssetPath("customShader", &MeshRenderer::customShader, "shader").Tooltip("The .okayshader file the Custom shader draws with")
      .AddString("shaderParams", &MeshRenderer::shaderParams).Tooltip("The Custom shader's property values (name=value;...)")
      .AddInt("toonBands", &MeshRenderer::toonBands).Range(1, 16).Tooltip("Cel bands for the Toon shader")
@@ -305,6 +321,34 @@ void RegisterMeshRenderer() {
      .AddFloat("specular", &MeshRenderer::specular).Range(0, 1, 0.01)
      .AddFloat("shininess", &MeshRenderer::shininess).Range(1, 1024, 1)
      .AddFloat("metallic", &MeshRenderer::metallic).Range(0, 1, 0.01)
+     .AddFloat("roughness", &MeshRenderer::roughness).Range(-1, 1, 0.01).Tooltip("0 a mirror, 1 fully rough; -1: from shininess")
+     .Section("Material models")
+     .AddFloat("clearCoat", &MeshRenderer::clearCoat).Range(0, 1, 0.01).Tooltip("A clear glossy layer on top: car paint, lacquer")
+     .AddFloat("clearCoatRoughness", &MeshRenderer::clearCoatRoughness).Range(0, 1, 0.01).Tooltip("The clear layer's roughness")
+     .AddColor("sheenColor", &MeshRenderer::sheenColor).Range(0, 1, 0.01).Tooltip("The soft rim of cloth and velvet (black: none)")
+     .AddFloat("sheenRoughness", &MeshRenderer::sheenRoughness).Range(0, 1, 0.01).Tooltip("How widely the sheen spreads")
+     .AddFloat("subsurface", &MeshRenderer::subsurface).Range(0, 1, 0.01).Tooltip("Light soaking in and out again: skin, wax, leaves")
+     .AddColor("subsurfaceColor", &MeshRenderer::subsurfaceColor).Range(0, 1, 0.01).Tooltip("The colour light takes inside")
+     .AddFloat("subsurfaceRadius", &MeshRenderer::subsurfaceRadius).Range(0, 0.5, 0.001).Tooltip("How far light spreads under the surface, in metres (skin: about 0.01)")
+     .AddFloat("thickness", &MeshRenderer::thickness).Range(0, 100, 0.01).Tooltip("Metres light passes through: thin parts glow from behind")
+     .AddFloat("anisotropy", &MeshRenderer::anisotropy).Range(-1, 1, 0.01).Tooltip("Highlights stretched along one direction: brushed metal, hair")
+     .AddFloat("anisotropyRotation", &MeshRenderer::anisotropyRotation).Range(-360, 360, 1).Tooltip("The stretch's direction in degrees from the texture's u")
+     .AddFloat("emissiveStrength", &MeshRenderer::emissiveStrength).Range(0, 10000, 0.1).Tooltip("Multiplies the glow colour: above 1 glows past white and blooms")
+     .AddFloat("emissiveNits", &MeshRenderer::emissiveNits).Range(0, 1000000, 10).Tooltip("The glow in real-world units, nits (candela per square metre), on the same scale as lights in lux. 0: off")
+     .AddFloat("transmission", &MeshRenderer::transmission).Range(0, 1, 0.01).Tooltip("Light through the surface: glass, water (0 opaque, 1 clear)")
+     .AddFloat("ior", &MeshRenderer::ior).Range(1, 3, 0.01).Tooltip("Index of refraction: how much light bends through it (glass 1.5, water 1.33)")
+     .AddColor("attenuationColor", &MeshRenderer::attenuationColor).Range(0, 1, 0.01).Tooltip("The colour light takes inside tinted glass")
+     .AddFloat("attenuationDistance", &MeshRenderer::attenuationDistance).Range(0, 1000, 0.01).Tooltip("Metres after which light has the tint colour (0: no tint)")
+     .AddAssetPath("clearCoatMap", &MeshRenderer::clearCoatMap, "image").Tooltip("Where the clear layer is (red channel)")
+     .AddAssetPath("clearCoatRoughnessMap", &MeshRenderer::clearCoatRoughnessMap, "image").Tooltip("The clear layer's roughness (green channel)")
+     .AddAssetPath("sheenColorMap", &MeshRenderer::sheenColorMap, "image").Tooltip("The sheen's colour (rgb)")
+     .AddAssetPath("sheenRoughnessMap", &MeshRenderer::sheenRoughnessMap, "image").Tooltip("How widely the sheen spreads (alpha channel)")
+     .AddAssetPath("anisotropyMap", &MeshRenderer::anisotropyMap, "image").Tooltip("Brushed direction (red, green) and strength (blue)")
+     .AddAssetPath("heightMap", &MeshRenderer::heightMap, "image").Tooltip("A height picture (white high, black deep): the flat surface shows real depth")
+     .AddFloat("heightScale", &MeshRenderer::heightScale).Range(0, 0.5, 0.005).Tooltip("How deep black lies, as a share of one repeat of the texture")
+     .AddBool("heightShadows", &MeshRenderer::heightShadows).Tooltip("The high parts shade the low parts from the sun")
+     .AddBool("heightClipEdges", &MeshRenderer::heightClipEdges).Tooltip("Cut the surface off at the texture's edge (a plane or panel whose texture covers it once)")
+     .AddFloat("alphaCutoff", &MeshRenderer::alphaCutoff).Range(0, 1, 0.01).Tooltip("Cut away the parts of the colour picture less opaque than this (leaves, fences, grass); 0: off, the alpha blends")
      .AddFloat("reflectivity", &MeshRenderer::reflectivity).Range(0, 1, 0.01)
      .Section("Textures")
      .AddAssetPath("texture", &MeshRenderer::texture, "image")
@@ -610,6 +654,14 @@ void RegisterParticleSystem() {
      .AddAssetPath("texture", &PS::texture, "image")
      .AddEnum("renderMode", &PS::renderMode, {"Billboard", "Stretch"})
      .AddFloat("stretchScale", &PS::stretchScale).Range(0, 1000, 0.01)
+     .AddFloat("lighting", &PS::lighting).Range(0, 1, 0.01).Tooltip("How much the scene's light colours the particles: 1 = lit like smoke or dust (sun, lamps, ambient light), 0 = they shine by themselves (fire, sparks)")
+     .AddBool("receiveShadows", &PS::receiveShadows).Tooltip("Lit particles go dark in the sun's shadow")
+     .AddFloat("softness", &PS::softness).Range(0, 100, 0.01).Tooltip("Soft edge: the particle fades over this many metres where it meets the ground or an object (0 = a hard line)")
+     .AddBool("castShadows", &PS::castShadows).Tooltip("The particles block part of the light: smoke and dust cast soft, partial shadows")
+     .AddInt("sheetColumns", &PS::sheetColumns).Range(1, 64).Tooltip("Flipbook: the picture's frames across (1 = the whole picture)").Default(PropertyValue::MakeInt(1))
+     .AddInt("sheetRows", &PS::sheetRows).Range(1, 64).Tooltip("Flipbook: the picture's frames down").Default(PropertyValue::MakeInt(1))
+     .AddFloat("sheetCycles", &PS::sheetCycles).Range(0.01f, 1000, 0.1).Tooltip("Flipbook: how many times the frames play over a particle's life")
+     .AddBool("sheetBlend", &PS::sheetBlend).Tooltip("Flipbook: mix each frame into the next (smooth instead of stepping)")
      .AddFloat("startRotation", &PS::startRotation).Range(-3600, 3600, 1)
      .AddFloat("startRotationRandom", &PS::startRotationRandom).Range(0, 3600, 1)
      .AddFloat("rotationSpeed", &PS::rotationSpeed).Range(-36000, 36000, 1)
@@ -642,7 +694,8 @@ void RegisterParticleSystem() {
      .AddFloat("bounce", &PS::bounce).Range(0, 1, 0.01)
      .AddFloat("collisionFriction", &PS::collisionFriction).Range(0, 1, 0.01)
      .AddFloat("collisionLifeLoss", &PS::collisionLifeLoss).Range(0, 1, 0.01)
-     .AddBool("collideTerrain", &PS::collideTerrain).Tooltip("With collision on, also bounce off every Terrain in the scene (hills and slopes)");
+     .AddBool("collideTerrain", &PS::collideTerrain).Tooltip("With collision on, also bounce off every Terrain in the scene (hills and slopes)")
+     .AddBool("collideSeen", &PS::collideSeen).Tooltip("With collision on, also bounce off whatever the camera sees (walls, props, characters); only where the camera saw it, a frame or two late");
     b.Commit();
 }
 
@@ -742,6 +795,7 @@ void RegisterBuiltinPropertyTable() {
     RegisterCamera();
     RegisterCameraRigs();
     RegisterLight();
+    RegisterReflectionProbe();
     RegisterSpriteRenderer();
     RegisterMeshRenderer();
     RegisterRigidbody2D();

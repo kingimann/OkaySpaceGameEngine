@@ -1,0 +1,5 @@
+// Design note 152: math.Floor runs while compiling, and its result is checked as any constant: -3 is no array size.
+import okay.math
+const long N = math.Floor(-2.5) as long
+long[N] slots
+print(slots[0])

@@ -1,0 +1,1 @@
+bad/guard_module_mutex_replaced.okay:19:5: error OS2088: `m` holds a Mutex in a module variable: it cannot be replaced or lent with `ref`, since any function or thread may hold a Guard of it (its lock and data); change what it holds through Lock()

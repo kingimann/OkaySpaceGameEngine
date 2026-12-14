@@ -1,0 +1,5 @@
+// Design note 152: a constant made of a call is worked out while compiling, so its arguments are constants too. OS2112.
+import okay.math
+double side = 2.0
+const double ROOT = math.Sqrt(side)
+print(ROOT)

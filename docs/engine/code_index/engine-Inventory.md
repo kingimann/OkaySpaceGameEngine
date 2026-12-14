@@ -2,7 +2,7 @@
 
 # Code index: engine-Inventory
 
-Back to the [code index](../code_index.md). 9 headers, 64 names.
+Back to the [code index](../code_index.md). 10 headers, 102 names.
 
 ## `engine/include/okay/Inventory/InputArbiter.hpp`
 
@@ -35,6 +35,47 @@ Back to the [code index](../code_index.md). 9 headers, 64 names.
 - `CraftingLayout` struct, line 131
 - `LayoutCrafting` function, line 138
 - `HandleCrafting` function, line 141: Click a row to craft one, shift-click to craft as many as you can afford. Returns
+
+## `engine/include/okay/Inventory/InventoryLogic.hpp`
+
+- `Reason` enum, line 32: Why an operation was rejected or partial. ReasonText(n) is the text the engine's InvResult carries.
+- `ReasonText` function, line 38
+- `Result` struct, line 49: What an operation did: status 0 Ok, 1 Partial, 2 Rejected (InvResult::Status's order).
+- `Done` function, line 55
+- `Part` function, line 56
+- `No` function, line 57
+- `IsOk` function, line 58
+- `StackLimit` function, line 63: ItemDatabase::StackLimit: the item's own stack size and the container's, the smaller one that is set (0 = none).
+- `StackCapOf` function, line 68: Inventory::StackCap from that limit: INT_MAX when neither is set, so counts never overflow.
+- `SlotsUsed` function, line 73
+- `Count` function, line 76
+- `TotalWeight` function, line 83
+- `OverWeight` function, line 93
+- `WeightFit` function, line 96
+- `CanAdd` function, line 109
+- `AddRaw` function, line 134: Add up to 'n' without notifying; returns the leftover that didn't fit.
+- `RemoveRaw` function, line 161: Remove up to 'n' without notifying; returns how many were still missing.
+- `AddPartial` function, line 174: Inventory::AddPartial: add what fits, tell the inventory, return the leftover.
+- `Add` function, line 183: Inventory::Add: all or nothing.
+- `Remove` function, line 194: Inventory::Remove: true when the full amount was removed.
+- `Exchange` function, line 204: Inventory::Exchange: remove every 'take' and add every 'give', or change nothing. Each list holds
+- `ValidSlot` function, line 217
+- `TrimTail` function, line 219
+- `Notify` function, line 223
+- `UsableSlots` function, line 225
+- `UnitWeight` function, line 228
+- `WeightOk` function, line 234: Would 'inv' still be within its enforced weight limit after losing 'out' and gaining 'in'?
+- `Move` function, line 240
+- `Split` function, line 287
+- `QuickMove` function, line 309
+- `Transfer` function, line 338
+- `TransferAll` function, line 371: TransferAll / TransferMatching: 'transfer(i)' is the caller's Transfer (the engine's sends its network notice).
+- `TransferMatching` function, line 382
+- `SortByName` function, line 396: SortByName: 'less(itemA, itemB)' orders two items by their display names.
+- `Drop` function, line 430
+- `Craft` function, line 443: InventoryOps::Craft: every 'take' must be held, then Exchange.
+- `Wear` function, line 456: Wear a slot down by 'amount'. 'durability' is the slot's (changed only when the result is Ok). moved is 1 when
+- `Repair` function, line 467: Repair a slot by 'amount' up to 'cap' (the definition's maxDurability; 0 when it has none).
 
 ## `engine/include/okay/Inventory/InventoryOps.hpp`
 

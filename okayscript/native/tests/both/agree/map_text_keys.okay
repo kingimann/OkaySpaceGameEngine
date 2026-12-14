@@ -1,0 +1,12 @@
+// A text literal as a `Map<string, V>`'s key (and a `Map<string, string>`'s value) on both sides (design note 215):
+// natively the literal is a string_view, and it is made into the `string` the map wants, as the script VM reads it.
+Map<string, long> m = {"a": 1, "b": 2}
+m.Set("c", 3)
+print(m["c"])
+print(m.Has("b"))
+print(m.Has("z"))
+m.Remove("b")
+print(m.Length())
+Map<string, string> n = {"x": "y"}
+n.Set("k", "v")
+print(n["k"])

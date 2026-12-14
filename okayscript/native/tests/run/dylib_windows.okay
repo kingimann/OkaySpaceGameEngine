@@ -65,7 +65,7 @@ function main() throws dylib.LibraryError {
         Show(e)                                        // invalid name
     }
     try {
-        ptr<unsigned char> none = try k.Symbol("NoSuchFunctionAnywhere")
+        ptr<unsigned char> _none = try k.Symbol("NoSuchFunctionAnywhere")
         print("found?")
     } catch (dylib.LibraryError e) {
         Show(e)                                        // no such name in the library
@@ -78,7 +78,7 @@ function main() throws dylib.LibraryError {
     try k.Close()
     print(k.IsOpen())                                  // false
     try {
-        ptr<unsigned char> none = try k.Symbol("WriteFile")
+        ptr<unsigned char> _none = try k.Symbol("WriteFile")
         print("found?")
     } catch (dylib.LibraryError e) {
         Show(e)                                        // the library is closed

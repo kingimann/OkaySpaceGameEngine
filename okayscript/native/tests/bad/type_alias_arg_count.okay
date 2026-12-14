@@ -1,0 +1,9 @@
+module bad
+
+import okay.collections as c
+
+type Many<T> = c.List<T>
+
+function main() {
+    Many<int, int> x = Many<int, int>()
+}

@@ -1,0 +1,6 @@
+// A loop's body may run no time, so what it sets is not set after it (OS2007, design note 145).
+long x
+for (var i = 0; i < 1; i++) {
+    x = 1
+}
+print(x)

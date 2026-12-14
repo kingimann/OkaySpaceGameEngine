@@ -11,6 +11,12 @@ const path = require('path');
 
 let client = null;
 let output = null;
+// The server's semantic token legend (okayscript lsp's initialize answer); VS Code needs one when the provider is
+// registered, so the extension registers the same names and maps the server's numbers through them.
+const kTokenTypes = ['namespace', 'type', 'struct', 'enum', 'interface', 'typeParameter', 'parameter', 'variable',
+    'property', 'enumMember', 'function', 'method', 'keyword', 'string', 'number'];
+const kTokenModifiers = ['declaration', 'readonly', 'defaultLibrary'];
+let semanticLegend = { types: kTokenTypes, modifiers: kTokenModifiers };
 
 // ---- Where okayscript.exe is
 
@@ -132,10 +138,25 @@ class Client {
                     documentSymbol: { hierarchicalDocumentSymbolSupport: true },
                     formatting: {},
                     rename: { prepareSupport: true },
+                    references: {},
+                    documentHighlight: {},
+                    signatureHelp: { signatureInformation: { parameterInformation: { labelOffsetSupport: false } } },
+                    codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['quickfix'] } } },
+                    semanticTokens: { requests: { full: true }, formats: ['relative'], tokenTypes: [], tokenModifiers: [] },
+                    inlayHint: {},
+                    foldingRange: {},
+                    codeLens: {},
                     publishDiagnostics: {}
-                }
+                },
+                workspace: { symbol: {} }
             }
-        }).then(() => {
+        }).then((result) => {
+            const legend = result && result.capabilities && result.capabilities.semanticTokensProvider
+                ? result.capabilities.semanticTokensProvider.legend : null;
+            if (legend && semanticLegend) {
+                semanticLegend.types = legend.tokenTypes;
+                semanticLegend.modifiers = legend.tokenModifiers;
+            }
             this.notify('initialized', {});
             for (const doc of vscode.workspace.textDocuments) this.didOpen(doc);
         });
@@ -149,12 +170,30 @@ class Client {
         });
     }
 
-    didChange(doc) {
+    // Each edit as its range and new text (the server takes TextDocumentSyncKind.Incremental); VS Code gives the
+    // changes of one event in the order they apply, each against the text the one before it left.
+    didChange(doc, changes) {
         if (doc.languageId !== 'okayscript') return;
+        const contentChanges = changes && changes.length
+            ? changes.map((c) => ({
+                range: { start: { line: c.range.start.line, character: c.range.start.character },
+                         end: { line: c.range.end.line, character: c.range.end.character } },
+                text: c.text }))
+            : [{ text: doc.getText() }];
         this.notify('textDocument/didChange', {
-            textDocument: { uri: doc.uri.toString(), version: doc.version },
-            contentChanges: [{ text: doc.getText() }]
-        });
+            textDocument: { uri: doc.uri.toString(), version: doc.version }, contentChanges });
+    }
+
+    // A request about a whole document, after the server is ready; `fallback` when it fails.
+    async whole(method, doc, extra, fallback) {
+        if (!this.ready || !this.proc) return fallback;
+        await this.ready;
+        try {
+            const r = await this.request(method, Object.assign({ textDocument: { uri: doc.uri.toString() } }, extra || {}));
+            return r === null || r === undefined ? fallback : r;
+        } catch (e) {
+            return fallback;
+        }
     }
 
     didClose(doc) {
@@ -253,7 +292,7 @@ function activate(context) {
     const selector = { language: 'okayscript' };
     context.subscriptions.push(
         vscode.workspace.onDidOpenTextDocument((doc) => client && client.ready && client.didOpen(doc)),
-        vscode.workspace.onDidChangeTextDocument((e) => client && client.ready && client.didChange(e.document)),
+        vscode.workspace.onDidChangeTextDocument((e) => client && client.ready && client.didChange(e.document, e.contentChanges)),
         vscode.workspace.onDidCloseTextDocument((doc) => client && client.ready && client.didClose(doc)),
         vscode.languages.registerHoverProvider(selector, {
             async provideHover(doc, position) {
@@ -326,6 +365,140 @@ function activate(context) {
                 for (const uri of Object.keys((r && r.changes) || {}))
                     for (const e of r.changes[uri]) edit.replace(vscode.Uri.parse(uri), toRange(e.range), e.newText);
                 return edit;
+            }
+        }),
+        // Find All References (Shift+F12), the highlights of the name under the cursor, the parameter hints inside a
+        // call, Go to Symbol in Workspace (Ctrl+T) and the quick fix of a "did you mean" (design note 117)
+        vscode.languages.registerReferenceProvider(selector, {
+            async provideReferences(doc, position, context) {
+                if (!client || !client.ready || !client.proc) return [];
+                await client.ready;
+                try {
+                    const r = await client.request('textDocument/references', {
+                        textDocument: { uri: doc.uri.toString() }, position: { line: position.line, character: position.character },
+                        context: { includeDeclaration: !!(context && context.includeDeclaration) } });
+                    return (r || []).map((l) => new vscode.Location(vscode.Uri.parse(l.uri), toRange(l.range)));
+                } catch (e) {
+                    return [];
+                }
+            }
+        }),
+        vscode.languages.registerDocumentHighlightProvider(selector, {
+            async provideDocumentHighlights(doc, position) {
+                const r = client && await client.at('textDocument/documentHighlight', doc, position);
+                return (r || []).map((h) => new vscode.DocumentHighlight(toRange(h.range)));
+            }
+        }),
+        vscode.languages.registerSignatureHelpProvider(selector, {
+            async provideSignatureHelp(doc, position) {
+                const r = client && await client.at('textDocument/signatureHelp', doc, position);
+                if (!r || !r.signatures || !r.signatures.length) return null;
+                const help = new vscode.SignatureHelp();
+                help.signatures = r.signatures.map((sg) => {
+                    const info = new vscode.SignatureInformation(sg.label);
+                    info.parameters = (sg.parameters || []).map((p) => new vscode.ParameterInformation(p.label));
+                    return info;
+                });
+                help.activeSignature = r.activeSignature || 0;
+                help.activeParameter = r.activeParameter || 0;
+                return help;
+            }
+        }, '(', ','),
+        vscode.languages.registerWorkspaceSymbolProvider({
+            async provideWorkspaceSymbols(query) {
+                if (!client || !client.ready || !client.proc) return [];
+                await client.ready;
+                try {
+                    const r = await client.request('workspace/symbol', { query });
+                    return (r || []).map((y) => new vscode.SymbolInformation(y.name, y.kind - 1, y.containerName || '',
+                        new vscode.Location(vscode.Uri.parse(y.location.uri), toRange(y.location.range))));
+                } catch (e) {
+                    return [];
+                }
+            }
+        }),
+        vscode.languages.registerCodeActionsProvider(selector, {
+            async provideCodeActions(doc, range) {
+                if (!client || !client.ready || !client.proc) return [];
+                await client.ready;
+                try {
+                    const r = await client.request('textDocument/codeAction', {
+                        textDocument: { uri: doc.uri.toString() },
+                        range: { start: { line: range.start.line, character: range.start.character },
+                                 end: { line: range.end.line, character: range.end.character } },
+                        context: { diagnostics: [] } });
+                    return (r || []).map((a) => {
+                        const action = new vscode.CodeAction(a.title, vscode.CodeActionKind.QuickFix);
+                        const edit = new vscode.WorkspaceEdit();
+                        for (const uri of Object.keys((a.edit && a.edit.changes) || {}))
+                            for (const e of a.edit.changes[uri]) edit.replace(vscode.Uri.parse(uri), toRange(e.range), e.newText);
+                        action.edit = edit;
+                        action.isPreferred = !!a.isPreferred;
+                        return action;
+                    });
+                } catch (e) {
+                    return [];
+                }
+            }
+        }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
+        // Step 13: colours by meaning (semantic tokens), the types of `var`s (inlay hints), folding, reference counts
+        vscode.languages.registerDocumentSemanticTokensProvider(selector, {
+            async provideDocumentSemanticTokens(doc) {
+                const r = client && await client.whole('textDocument/semanticTokens/full', doc, null, null);
+                const data = (r && r.data) || [];
+                // the server's numbers go through its legend to ours (the same list today)
+                const out = new Uint32Array(data.length);
+                for (let i = 0; i + 4 < data.length; i += 5) {
+                    out[i] = data[i];
+                    out[i + 1] = data[i + 1];
+                    out[i + 2] = data[i + 2];
+                    const name = semanticLegend.types[data[i + 3]];
+                    out[i + 3] = Math.max(0, kTokenTypes.indexOf(name));
+                    let mods = 0;
+                    semanticLegend.modifiers.forEach((m, b) => {
+                        const at = kTokenModifiers.indexOf(m);
+                        if ((data[i + 4] & (1 << b)) && at >= 0) mods |= 1 << at;
+                    });
+                    out[i + 4] = mods;
+                }
+                return new vscode.SemanticTokens(out);
+            }
+        }, new vscode.SemanticTokensLegend(kTokenTypes, kTokenModifiers)),
+        vscode.languages.registerInlayHintsProvider(selector, {
+            async provideInlayHints(doc, range) {
+                const r = client && await client.whole('textDocument/inlayHint', doc, {
+                    range: { start: { line: range.start.line, character: range.start.character },
+                             end: { line: range.end.line, character: range.end.character } } }, []);
+                return (r || []).map((h) => new vscode.InlayHint(new vscode.Position(h.position.line, h.position.character),
+                    h.label, h.kind === 1 ? vscode.InlayHintKind.Type : vscode.InlayHintKind.Parameter));
+            }
+        }),
+        vscode.languages.registerFoldingRangeProvider(selector, {
+            async provideFoldingRanges(doc) {
+                const r = client && await client.whole('textDocument/foldingRange', doc, null, []);
+                const kinds = { comment: vscode.FoldingRangeKind.Comment, imports: vscode.FoldingRangeKind.Imports };
+                return (r || []).map((f) => new vscode.FoldingRange(f.startLine, f.endLine, kinds[f.kind]));
+            }
+        }),
+        vscode.languages.registerCodeLensProvider(selector, {
+            async provideCodeLenses(doc) {
+                const r = client && await client.whole('textDocument/codeLens', doc, null, []);
+                return (r || []).map((l) => {
+                    const lens = new vscode.CodeLens(toRange(l.range));
+                    lens.okayLens = l;
+                    return lens;
+                });
+            },
+            async resolveCodeLens(lens) {
+                let title = 'references';
+                try {
+                    const r = client && client.proc ? await client.request('codeLens/resolve', lens.okayLens) : null;
+                    if (r && r.command) title = r.command.title;
+                } catch (e) {
+                    // keep the plain title
+                }
+                lens.command = { title, command: '' };
+                return lens;
             }
         }),
         vscode.commands.registerCommand('okayscript.build', () => runCommand('build')),

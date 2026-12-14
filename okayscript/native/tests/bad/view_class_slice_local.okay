@@ -1,0 +1,15 @@
+module view_class_slice_local
+
+// A slice of a List inside a class object cannot be kept in a local (any holder of the object can change the List):
+// the message says a List or array, not a string.
+class Bag {
+    public List<long> items
+    public constructor() { items = List<long>() }
+}
+
+function main() {
+    var b = Bag()
+    b.items.Push(5)
+    long[] s = b.items.Items()
+    print(s.Length)
+}

@@ -3,6 +3,10 @@
 #include "okay/AntiCheat/AntiCheatHardware.hpp"
 #include "okay/AntiCheat/BanMatch.hpp"
 
+#include <cstdint>
+#include <type_traits>
+#include <vector>
+
 // Anti-cheat P4: the salted hardware hash, and the requests the launcher's
 // Admin > Anti-cheat page and the player's appeal flow send to Supabase
 // (docs/sql/anticheat.sql), plus parsing what comes back. No network here.
@@ -71,6 +75,18 @@ void TestTimes() {
     CHECK(be::ExpiryFor(1, 1000) == 1000 + 86400);       // 1 day
     CHECK(be::ExpiryFor(2, 1000) == 1000 + 7 * 86400);
     CHECK(be::ExpiryFor(3, 1000) == 1000 + 30 * 86400);
+    // Times and ids past 2^31 (2038) and 2^32 (2106): 64 bits on every platform. `long` is 32 bits on Windows, where
+    // these wrapped and disagreed with the OkayScript port (okayguard_backend_compare on okaycodegen-run's Windows job).
+    static_assert(std::is_same<decltype(be::ParseTime("")), std::int64_t>::value, "times are 64-bit on every platform");
+    static_assert(std::is_same<decltype(be::Ban::until), std::int64_t>::value, "ban times are 64-bit on every platform");
+    CHECK(be::ParseTime("2038-01-19T03:14:08Z") == 2147483648ll);
+    CHECK(be::ParseTime("2106-02-07T06:28:16Z") == 4294967296ll);
+    CHECK(be::IsoTime(4294967296ll) == "2106-02-07T06:28:16Z");
+    CHECK(be::IsoTime(-2147483649ll) == "1901-12-13T20:45:51Z");
+    CHECK(be::ExpiryFor(4, 2147483647ll) == 2147483647ll + 365ll * 86400);
+    std::vector<be::Ban> bans;
+    CHECK(be::ParseBans("[{\"id\":3000000000,\"until\":\"2106-02-07T06:28:16Z\"}]", bans) && bans.size() == 1 &&
+          bans[0].id == 3000000000ll && bans[0].until == 4294967296ll);
 }
 
 const std::string kUid = "0b5a4c1e-2f3d-4e5f-8a9b-0c1d2e3f4a5b";

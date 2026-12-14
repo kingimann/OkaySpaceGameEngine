@@ -1,0 +1,6 @@
+// Design note 151: the copy named is the type checked: Twice<long> is (long) => long, not (int) => int. OS2002.
+function Twice<T>(T x) -> T {
+    return x + x
+}
+(int) => int f = Twice<long>
+print(f(2))

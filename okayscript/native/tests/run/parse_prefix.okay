@@ -1,0 +1,85 @@
+module parse_prefix
+
+// design note 113: okay.text's ReadF32Prefix (C's strtof on the start of a text: one rounding from the exact value, for
+// decimal and hexadecimal numbers alike), ReadI64Prefix and ReadU64Prefix (C23's strtol and strtoull: white space, a
+// sign, a base from 2 to 36 or 0 for "pick from 0x / 0b / 0 / digits", clamping with status 2 when the number does not
+// fit). Each line: the value, the bytes used, the status. The expected values were worked out by hand from IEEE 754
+// binary32 (a 24-bit significand: 1 + 2^-24 is halfway between 1 and the float after it) and the C standard's rules.
+
+function F(string_view s) {
+    float v = 1.0
+    int status = -1
+    unsigned long used = ReadF32Prefix(s, ref v, ref status)
+    print($"{v} {used} {status}")
+}
+
+function I(string_view s, unsigned int base = 10) {
+    long v = 1
+    int status = -1
+    unsigned long used = ReadI64Prefix(s, ref v, ref status, base)
+    print($"{v} {used} {status}")
+}
+
+function U(string_view s, unsigned int base = 10) {
+    unsigned long v = 1
+    int status = -1
+    unsigned long used = ReadU64Prefix(s, ref v, ref status, base)
+    print($"{v} {used} {status}")
+}
+
+function main() -> int {
+    F("3.14159xyz")
+    F("  -1.5e3,")
+    F("1e39")
+    F("1e-50")
+    F("0x1.8p1 rest")
+    F("0x1.000001p0")
+    F("0x1.0000011p0")
+    F("0x1p-149")
+    F("0x1p-150")
+    F("0x1.8p-150")
+    F("nan(abc)x")
+    F("-Infinity")
+    F("inFinit")
+    F("0xg")
+    F("abc")
+    F("")
+    F("16777217")
+    F("3.4028235e38")
+    F("3.4028236e38")
+    F("1e")
+    F("-0")
+
+    I("  -42abc")
+    I("+7")
+    I("9223372036854775807")
+    I("9223372036854775808")
+    I("-9223372036854775808")
+    I("-9223372036854775809")
+    I("99999999999999999999999 tail")
+    I("abc")
+    I("-")
+    I("")
+    I("0x1F,", 16)
+    I("ff", 16)
+    I("0xg", 16)
+    I("0x10", 0)
+    I("017", 0)
+    I("19", 0)
+    I("08", 0)
+    I("1012", 2)
+    I("zz", 36)
+    I("0b101", 0)
+    I("0B11", 2)
+    I("0b2", 2)
+    I("0b1", 10)
+    I("12", 1)
+    I("12", 37)
+
+    U("18446744073709551615")
+    U("18446744073709551616")
+    U("-1")
+    U("0xFFFFFFFFFFFFFFFF", 16)
+    U(" \t+0")
+    return 0
+}

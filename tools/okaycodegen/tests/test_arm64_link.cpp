@@ -110,6 +110,51 @@ Module moduleC() {
     return m;
 }
 
+Global tlsGlobal(const std::string& name, std::vector<unsigned char> bytes, bool local, const std::string& reloc = "") {
+    Global g = global(name, std::move(bytes), false, reloc);
+    g.tls = true;
+    g.localSym = local;
+    return g;
+}
+
+Inst leaTls(int dst, const std::string& g) {
+    Inst i = mk(Op::LeaSym, dst, Operand(), Operand(), g);
+    i.tls = true;
+    return i;
+}
+
+Inst load(int dst, int addr) {
+    Inst i = mk(Op::Load, dst, R(addr));
+    i.extra = 8;
+    return i;
+}
+
+// Thread-local data (initial-exec: R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 541 and TLSIE_LD64_GOTTPREL_LO12_NC 542 on
+// MRS TPIDR_EL0 + ADRP + LDR + ADD). Module T: `tcount` (global, 40) and `tmsg` (local, the address of A's `msg`: an
+// ABS64 relocation inside .tdata); main adds 2 to its thread's `tcount`, writes `msg` through `tmsg`, and returns
+// tget(). Module U: its own thread-local `u7` (7), and tget(), which returns `tcount` (defined in T) + `u7`.
+Module moduleT() {
+    Module m;
+    m.globals.push_back(tlsGlobal("tcount", word(40), false));
+    m.globals.push_back(tlsGlobal("tmsg", word(0), true, "msg"));
+    Inst st = mk(Op::Store, -1, R(0), R(2));
+    st.extra = 8;
+    m.funcs.push_back(fn("main", 0,
+                         {leaTls(0, "tcount"), load(1, 0), mk(Op::Add, 2, R(1), N(2)), st, leaTls(3, "tmsg"), load(4, 3),
+                          syscall(5, {N(64), N(1), R(4), N(3)}), mk(Op::Call, 6, Operand(), Operand(), "tget"),
+                          mk(Op::Ret, -1, R(6))}));
+    return m;
+}
+
+Module moduleU() {
+    Module m;
+    m.globals.push_back(tlsGlobal("u7", word(7), true));
+    m.funcs.push_back(fn("tget", 0,
+                         {leaTls(0, "tcount"), load(1, 0), leaTls(2, "u7"), load(3, 2), mk(Op::Add, 4, R(1), R(3)),
+                          mk(Op::Ret, -1, R(4))}));
+    return m;
+}
+
 std::vector<unsigned char> object(const Module& m) {
     std::string err;
     std::vector<unsigned char> o = arm64::elfObject(m, err);
@@ -199,5 +244,47 @@ int main() {
     std::vector<unsigned char> a128 = a;
     check("the counter has loads to retype", retype(a128, 286, 299) > 0);
     check("a 16-byte load of an unaligned symbol is refused", linkObjects({b, a128}, why).empty() && has(why, "not aligned"), why);
+
+    // Thread-local data: the linker lays out the main thread's block (16-byte TCB, then each .tdata), the start code
+    // points TPIDR_EL0 at it, and 541 + 542 load each variable's TP offset from a GOT entry the linker fills in.
+    std::vector<unsigned char> t = object(moduleT());
+    std::vector<unsigned char> u = object(moduleU());
+    check("T has initial-exec ADRP relocations (541)", retype(t, 541, 541) == 2);
+    check("T has initial-exec LDR relocations (542)", retype(t, 542, 542) == 2);
+    check("U has initial-exec relocations", retype(u, 541, 541) == 2 && retype(u, 542, 542) == 2);
+    for (int order = 0; order < 2; ++order) {
+        std::vector<unsigned char> tex = order == 0 ? linkObjects({t, u, a}, err) : linkObjects({a, u, t}, err);
+        check("link objects with thread-local data", !tex.empty(), err);
+        arm64sim::Machine mt;
+        arm64sim::Result rt = mt.run(tex);
+        check("the thread-local program runs", rt.ok, rt.error);
+        check("tcount 40 + 2, seen from the other object, plus u7: exit 49", rt.exitCode == 49,
+              "exit " + std::to_string(rt.exitCode));
+        check("the address in .tdata (ABS64 to msg) was relocated", rt.out == "ok\n", "[" + rt.out + "]");
+    }
+    // A program without thread-local data keeps its start code byte for byte (no MSR TPIDR_EL0).
+    bool msr = false;
+    for (std::size_t i = 0; i + 4 <= exe.size(); i += 4)
+        if (rd(exe, i, 4) == 0xD51BD040u) msr = true;
+    check("no thread-local data: the start code does not set TPIDR_EL0", !msr);
+    std::vector<unsigned char> tPlain = t;
+    check("T's TLS ADRP retyped to a plain ADRP", retype(tPlain, 541, 275) == 2);
+    check("a plain relocation against a thread-local symbol is refused",
+          linkObjects({tPlain, u, a}, why).empty() && has(why, "not for TLS"), why);
+    std::vector<unsigned char> bTls = b;
+    check("B's GOT ADRP retyped to a TLS one", retype(bTls, 311, 541) > 0);
+    check("a TLS relocation against an ordinary symbol is refused",
+          linkObjects({bTls, a}, why).empty() && has(why, "not thread-local"), why);
+    std::vector<unsigned char> tBadLdr = t;
+    check("T's TLS LDR relocation moved onto the ADRP", retype(tBadLdr, 541, 542) == 2);
+    check("542 on an instruction that is not a 64-bit LDR is refused",
+          linkObjects({tBadLdr, u, a}, why).empty() && has(why, "not on a 64-bit LDR"), why);
+    Module tlsX64;
+    tlsX64.globals.push_back(tlsGlobal("tx", word(1), false));
+    Inst lx = leaTls(0, "tx");
+    tlsX64.funcs.push_back(fn("main", 0, {lx, load(1, 0), mk(Op::Ret, -1, R(1))}));
+    std::vector<unsigned char> x64Tls = x64::elfObject(tlsX64, err);
+    check("an x86-64 object with thread-local data builds", !x64Tls.empty(), err);
+    check("x86-64 thread-local data is refused, not dropped", linkObjects({x64Tls}, why).empty() && has(why, "only into AArch64"), why);
     return okaycodegen_test::finish("arm64 link");
 }

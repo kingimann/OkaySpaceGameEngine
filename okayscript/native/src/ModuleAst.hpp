@@ -33,12 +33,15 @@ inline const char* VisibilityWord(Visibility v) {
 }
 
 struct TypeRef {
-    enum class Kind { Named, Ptr, Array, Slice, Func } kind = Kind::Named;
+    // Value (design note 122): a number given for a `const` type parameter (`Fixed<int, 4>`, `Fixed<int, N * 2>`); `size`
+    // holds it. A single name (`Fixed<int, SIZE>`) stays Named: the checker reads it as a constant there.
+    enum class Kind { Named, Ptr, Array, Slice, Func, Value } kind = Kind::Named;
     std::string name;               // Named: int, bool, Vec2, ...
     std::unique_ptr<TypeRef> elem;  // Ptr: ptr<elem>; Array: T[N]; Slice: T[]; Func: the result (null: void)
     std::unique_ptr<Expr> size;     // Array: the N, a constant expression
     std::vector<std::unique_ptr<TypeRef>> args;  // Named: the type arguments of a generic (`List<int>`); Func: parameters
     bool cFunc = false;  // Func written `extern "C" (T, U) => R`: a C function pointer (design note 41)
+    bool readOnly = false;  // Slice written `const T[]` (a parameter's type, design note 210): its items are only read
     std::unique_ptr<TypeRef> error;  // Func written `(T) => R throws E`: a function value whose call can fail (note 50)
     int line = 0;
     int col = 0;
@@ -60,7 +63,8 @@ enum class ExprKind {
     Index,      // kids[0][kids[1]]
     Cast,       // kids[0] as type
     StructLit,  // text: struct name; fieldNames[i] = kids[i]
-    ArrayLit,   // [a, b, c]: kids are the elements
+    ArrayLit,   // [a, b, c]: kids are the elements; with op ":" a map literal {k: v, ..}: kids are key, value, key, ..
+                // (design note 126; where a List<T> or a Map<K, V> is wanted the checker makes it a Query that fills one)
     Slice,      // kids[0][kids[1] .. kids[2]]: kids[1] or kids[2] may be null (`a[..n]`, `a[i..]`)
     IsType,     // kids[0] is T: `type` is T; `text` names the struct it is seen as, in `if (x is T name)`
     Lambda,     // (T a, U b) => expr, (a, b) => { ... }, own (..) => ..: `lambda`; after checking, kids are the names it
@@ -104,6 +108,15 @@ struct FormatMarks {
 };
 // Read `text` (what follows the hole's ':') into `out`; "" or what is wrong with it.
 std::string ReadFormatMarks(const std::string& text, FormatMarks& out);
+
+// Design note 98: two places a call is given that may be the same item of a List (`F(ref xs.At(i), ref xs.At(j))`):
+// the call panics when they are (address of kids[a] - address of kids[b] == delta; kid 0 is the receiver).
+struct SameItemCheck {
+    int a = 0;
+    int b = 0;
+    long long delta = 0;
+};
+inline constexpr const char* kSameItemMessage = "the same List item is given twice to one call that changes it with `ref`";
 
 struct Expr {
     ExprKind kind = ExprKind::Int;
@@ -152,6 +165,7 @@ struct Expr {
     bool moveFrom = false;   // Name: the value moves out of this variable here (its cleanup will not run)
     bool dropAfter = false;  // a new value that needs cleanup, only lent: it is cleaned up when the statement ends
     bool refPlace = false;   // Call of a function with a `ref` result: the call names a place (it yields its address)
+    std::vector<SameItemCheck> sameItem;  // Call (filled by the checker, design note 98): run-time checks before the call
     bool defaultArg = false; // a call argument the call left out: a copy of the parameter's default value (section 29)
     bool fromIndex = false;  // Call: `x[i]` on a struct, turned into x.Get(i) (or x.At(i) where a place is changed)
     bool prechecked = false; // checked already (an operator's left side, looked at before it was turned into a call)
@@ -218,6 +232,9 @@ enum class StmtKind {
     // one copy of `loop` per field (or per case, meta.Cases<E>(); per value of a case, c.Fields()), in place of the
     // statement. name is the loop's name, expr what it walks.
     FieldLoop,
+    // `const assert(condition, "message")` (design note 116.4): expr = the condition, name = the message (may be
+    // empty). Checked while compiling; the checker leaves an empty Block in its place.
+    ConstAssert,
     // `defer statement` (round E8, X25): body[0] runs at every way out of the block the `defer` is written in (its end,
     // `return`, `break`, `continue`, an error leaving), the latest `defer` first. Only directly in a block.
     Defer,
@@ -259,6 +276,9 @@ struct Stmt {
     std::unique_ptr<Stmt> thenS;   // If
     std::unique_ptr<Stmt> elseS;   // If (may be null)
     std::unique_ptr<Stmt> loop;    // While, DoWhile, For, ForEach body
+    // A loop's name (`rows: for ..`), or the loop a Break or Continue names (`break rows`); design note 116.2
+    std::string label;
+    int labelLine = 0, labelCol = 0;
     std::unique_ptr<Stmt> init;    // For
     std::unique_ptr<Stmt> step;    // For
     int opLine = 0, opCol = 0;     // Assign, IncDec: where the operator is (panic messages point there)
@@ -320,6 +340,14 @@ struct TypeParam {
     int col = 0;
     // `T: Shape` (section 29): the interfaces a type argument must implement. Shared, so declarations copy cheaply.
     std::vector<std::shared_ptr<TypeRef>> constraints;
+    // `const unsigned long N` (design note 122): a number known while compiling, of the whole-number type constType,
+    // instead of a type. Each value makes its own instance; N reads as a typed constant in the generic's body and types.
+    bool isConst = false;
+    std::shared_ptr<TypeRef> constType;
+    // `const int N = 4` (design note 123): the value a use that leaves the argument out gets. Only a `const` parameter
+    // has one, and every parameter after it has one too. Worked out in the generic's module; it may read the
+    // parameters before it (`const int H = W`).
+    std::shared_ptr<Expr> constDefault;
 };
 
 struct FuncDecl {
@@ -486,7 +514,11 @@ struct GlobalDecl {
     bool isConst = false;
     bool isPublic = false;
     bool isThreadLocal = false;  // `threadlocal T name`: one per thread (design note 23.4, 30)
+    // `const T[N] name = [...]` / `const T[] name = [...]` (design note 82): a module variable that is only read (isConst
+    // stays false: it is data in memory, indexed at run time, not a number folded in)
+    bool constArray = false;
     std::string name;
+    std::string shownName;  // a constant array declared inside a function (design note 155): its name as written
     int line = 0;
     int col = 0;
     std::unique_ptr<TypeRef> type;  // null: from the value
@@ -524,6 +556,25 @@ struct ExportList {
     std::vector<ExportListEntry> entries;
 };
 
+// `type Name = Existing` (design note 116.3): another name for a type; with type parameters (`type Many<T> = List<T>`)
+// a name for a family of them. Not a new type.
+struct AliasDecl {
+    std::string name;
+    int line = 0;
+    int col = 0;
+    bool isPublic = false;
+    std::vector<TypeParam> typeParams;
+    std::unique_ptr<TypeRef> target;
+};
+
+// `const assert(condition, "message")` at module level (design note 116.4).
+struct AssertDecl {
+    std::unique_ptr<Expr> cond;
+    std::string message;
+    int line = 0;
+    int col = 0;
+};
+
 struct ModuleFile {
     std::string path;  // the file, for messages
     std::string name;  // `module a.b`
@@ -537,6 +588,8 @@ struct ModuleFile {
     std::vector<FuncDecl> funcs;
     std::vector<GlobalDecl> globals;
     std::vector<AttributeDecl> attributes;  // round E3
+    std::vector<AliasDecl> aliases;         // design note 116.3
+    std::vector<AssertDecl> asserts;        // design note 116.4
     std::vector<ExportList> exportLists;   // round E8
     bool usesDynamic = false;  // the word `dynamic` is written in the file: the program needs okay.dynamic (design note 62)
     // A program file (design note 65): the file given to build/run/check without a `module` line. Its top-level

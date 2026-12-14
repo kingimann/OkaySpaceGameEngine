@@ -1,0 +1,11 @@
+8
+0123
+0123....x
+9
+0123....x...
+0
+kept
+Truncate to 2^63: invalid argument
+Truncate of a closed File: not an open file
+Sync of a closed File: not an open file
+kept

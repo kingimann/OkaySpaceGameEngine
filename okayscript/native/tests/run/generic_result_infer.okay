@@ -1,0 +1,55 @@
+// Design note 151: a type parameter that no argument tells is worked out from the place the call's result goes: a
+// variable's declared type, a parameter's type, a field's, a `return`. Where the arguments tell, they decide.
+import okay.collections as c
+
+function Id<T>(T v) -> T {
+    return v
+}
+
+function Make<T>() -> T {
+    return T()
+}
+
+function Empty<T>() -> c.List<T> {
+    return c.List<T>()
+}
+
+function Parse<T>(string_view s, T fallback) -> T {
+    if (s == "") return fallback
+    return T()
+}
+
+function Nothing<T>() -> T? {
+    return None
+}
+
+function Count(c.List<string_view> names) -> unsigned long {
+    return names.Length()
+}
+
+struct Bag {
+    public c.List<double> items
+}
+
+function Fresh() -> c.List<long> {
+    return Empty()
+}
+
+long x = Make()
+print(x)                         // 0
+c.List<int> xs = Empty()
+xs.Push(4)
+print(xs.Length())               // 1
+print(Count(Empty()))            // 0: from the parameter's type
+Bag bag = Bag { items = Empty() }
+bag.items.Push(1.5)
+print(bag.items[0])              // 1.5: from the field's type
+var fresh = Fresh()
+fresh.Push(9)
+print(fresh[0])                  // 9: from the function's result type
+int? none = Nothing()
+print(none ?? 7)                 // 7
+string_view s = Parse("", "none")  // the argument tells T
+print(s)                         // none
+long big = Id(3000000000)        // a bare literal does not decide: T is long, from the place
+print(big)                       // 3000000000

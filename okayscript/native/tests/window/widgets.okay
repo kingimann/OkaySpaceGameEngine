@@ -1,0 +1,292 @@
+import okay.fs
+import okay.os
+import okay.text
+import okay.window
+import okay.window.controls
+
+// okay.window.controls' bigger controls against a real X server (Xvfb), driven by simulated clicks, the wheel and keys
+// (XTEST): a ListBox (clicks, keys, a double click, the wheel), a TextArea (a click, Shift with a click, dragging, the
+// wheel, its scroll bar, copy and paste through the window clipboard), a context menu, a menu bar (a disabled item, a
+// press outside an open menu, Escape), a scroll area, the status line, and the file dialog drawn by the form (a missing
+// file refused, a folder gone into, Up, a file chosen). $1 is a folder with a.txt and a folder sub/.
+
+struct State {
+    public controls.TextEdit t
+    public List<string> items
+    public controls.ListState list
+    public controls.ScrollState scroll
+    public string log
+    public controls.ListAction action
+    public bool ctxOpen
+}
+
+function Frame(ref window.Display d, window.Window w, ref controls.Form f, ref State s) throws window.WindowError {
+    window.Event e = window.Event()
+    while (try d.Wait(ref e, 100)) {
+        f.Feed(e)
+    }
+    try f.SyncClipboard(ref d, w)
+    f.Begin(w.width, w.height)
+    f.MenuBar()
+    if (f.Menu("File")) {
+        if (f.MenuItem("First")) {
+            s.log.Append("First;")
+        }
+        if (f.MenuItem("Off", "", false)) {
+            s.log.Append("Off;")
+        }
+        f.EndMenu()
+    }
+    f.EndMenuBar()
+    f.Row()
+    controls.ListAction a = f.ListBox("list", s.items, ref s.list, 100, 5)
+    if (a != controls.ListAction.None) {
+        s.action = a
+    }
+    f.TextArea("text", ref s.t, 0, 5 * (d.fontAscent + d.fontDescent) + 4, true)
+    f.EndRow()
+    s.ctxOpen = f.ContextMenu("ctx")
+    if (s.ctxOpen) {
+        if (f.MenuItem("Upper")) {
+            string upper = text.ToUpper(s.t.SelectedText().AsStr())
+            s.t.Insert(upper.AsStr())
+        }
+        f.EndMenu()
+    }
+    f.BeginScroll("scroll", ref s.scroll, 0, 50)
+    for i in 0..10 {
+        f.Label($"row {i}")
+    }
+    f.EndScroll(ref s.scroll)
+    f.StatusLine("status")
+    f.End()
+    try d.Show(w, f.canvas)
+    try d.Sync()
+}
+
+function Click(ref window.Display d, int x, int y, int button = 1) throws window.WindowError {
+    try d.SimulateMove(x, y)
+    try d.SimulateButton(button, true)
+    try d.SimulateButton(button, false)
+}
+
+function Key(ref window.Display d, unsigned int key, bool ctrl = false, bool shift = false) throws window.WindowError {
+    if (ctrl) {
+        try d.SimulateKey(window.KEY_CONTROL, true)
+    }
+    if (shift) {
+        try d.SimulateKey(window.KEY_SHIFT, true)
+    }
+    try d.SimulateKey(key, true)
+    try d.SimulateKey(key, false)
+    if (shift) {
+        try d.SimulateKey(window.KEY_SHIFT, false)
+    }
+    if (ctrl) {
+        try d.SimulateKey(window.KEY_CONTROL, false)
+    }
+}
+
+function ActionName(controls.ListAction a) -> string_view {
+    match (a) {
+        None => return "none"
+        Selected => return "selected"
+        Opened => return "opened"
+    }
+    return ""
+}
+
+function Widgets(ref window.Display d) throws window.WindowError {
+    window.Window w = try d.NewWindow("Widgets", 320, 200)
+    controls.Form f = controls.Form(d)
+    State s = State { t = controls.TextEdit(), items = List<string>(), list = controls.ListState(),
+        scroll = controls.ScrollState(), log = string(""), action = controls.ListAction.None, ctxOpen = false }
+    string lines = string("alpha beta")
+    for i in 1..30 {
+        lines.Append($"\nline {i}")
+    }
+    s.t.SetText(lines.AsStr())
+    for i in 0..20 {
+        s.items.Add($"item {i}")
+    }
+    try Frame(ref d, w, ref f, ref s)
+    int lh = d.fontAscent + d.fontDescent
+    int cw = d.charWidth
+    int top = lh + 8 + 6                         // below the menu bar
+    int listH = 5 * lh + 4
+    int textX = 112 + 3 * cw + 8                 // the text area at x 112; its gutter (two digits and one) and padding
+    int textY = top + 2
+    window.Canvas shot = try d.Capture(w)
+    print($"bar {shot.Pixel(2, 2) == controls.FACE} status {shot.Pixel(2, 199) == controls.FACE}")
+    // the list: a click, keys, a double click, the wheel
+    try Click(ref d, 30, top + 2 + 2 * lh + lh / 2)
+    try Frame(ref d, w, ref f, ref s)
+    print($"list {s.list.selected} {ActionName(s.action)} focus [{f.Focused()}]")
+    try Key(ref d, window.KEY_DOWN)
+    try Key(ref d, window.KEY_DOWN)
+    try Frame(ref d, w, ref f, ref s)
+    print($"list {s.list.selected} top {s.list.top}")
+    try Key(ref d, window.KEY_END)
+    try Frame(ref d, w, ref f, ref s)
+    print($"list {s.list.selected} top {s.list.top}")
+    try Key(ref d, window.KEY_DOWN)                // already at the end: stays
+    try Key(ref d, window.KEY_ENTER)
+    try Frame(ref d, w, ref f, ref s)
+    print($"list {s.list.selected} {ActionName(s.action)}")
+    s.action = controls.ListAction.None
+    try Click(ref d, 30, top + 2 + lh / 2)
+    try Click(ref d, 30, top + 2 + lh / 2)
+    try Frame(ref d, w, ref f, ref s)
+    print($"list {s.list.selected} {ActionName(s.action)}")
+    try Click(ref d, 30, top + 2 + lh / 2, 4)    // the wheel up three items
+    try Frame(ref d, w, ref f, ref s)
+    print($"list top {s.list.top}")
+    try Click(ref d, 30, top + 2 + lh / 2, 5)
+    try Click(ref d, 30, top + 2 + lh / 2, 5)
+    try Frame(ref d, w, ref f, ref s)
+    print($"list top {s.list.top}")              // not past the last page
+    // the text area: a click, Shift with a click, dragging
+    try Click(ref d, textX + 2 * cw + 1, textY + lh + lh / 2)
+    try Frame(ref d, w, ref f, ref s)
+    print($"caret {s.t.CaretLine()}:{s.t.CaretColumn()} focus [{f.Focused()}]")
+    try d.SimulateKey(window.KEY_SHIFT, true)
+    try Click(ref d, textX + 4 * cw + 1, textY + 2 * lh + lh / 2)
+    try d.SimulateKey(window.KEY_SHIFT, false)
+    try Frame(ref d, w, ref f, ref s)
+    print($"selected [{s.t.SelectedText()}]")
+    try d.SimulateMove(textX + 1, textY + lh / 2)
+    try d.SimulateButton(1, true)
+    try Frame(ref d, w, ref f, ref s)
+    try d.SimulateMove(textX + 5 * cw + 1, textY + lh / 2)
+    try Frame(ref d, w, ref f, ref s)
+    try d.SimulateButton(1, false)
+    try Frame(ref d, w, ref f, ref s)
+    print($"dragged [{s.t.SelectedText()}]")
+    // the context menu: a right click on the text area (the control placed last) opens it at the mouse; Upper
+    try Click(ref d, textX + 2 * cw, textY + lh / 2, 3)   // inside the selection: it stays
+    try Frame(ref d, w, ref f, ref s)
+    shot = try d.Capture(w)
+    print($"ctx {s.ctxOpen} drawn {shot.Pixel(textX + 2 * cw + 4, textY + lh / 2 + 4) == controls.FACE}")
+    try Click(ref d, textX + 2 * cw + 8, textY + lh / 2 + 2 + lh / 2 + 4)
+    try Frame(ref d, w, ref f, ref s)
+    try Frame(ref d, w, ref f, ref s)
+    print($"ctx {s.ctxOpen} [{s.t.Line(0)}]")
+    try Click(ref d, 30, top + 4, 3)              // a right click on the list: not the control placed last
+    try Frame(ref d, w, ref f, ref s)
+    print($"ctx on the list {s.ctxOpen}")
+    // copy and paste through the window clipboard (a double click selects the word first)
+    try Click(ref d, textX + 2 * cw + 1, textY + lh / 2)
+    try Click(ref d, textX + 2 * cw + 1, textY + lh / 2)
+    try Frame(ref d, w, ref f, ref s)
+    try Key(ref d, 'c' as unsigned int, true)
+    try Frame(ref d, w, ref f, ref s)
+    try Frame(ref d, w, ref f, ref s)
+    string clip = try d.Clipboard(w, 2000)
+    print($"clipboard [{clip}]")
+    try Key(ref d, window.KEY_END, true)
+    try Key(ref d, 'v' as unsigned int, true)
+    try Frame(ref d, w, ref f, ref s)
+    print($"pasted [{s.t.Line(s.t.LineCount() - 1)}] top {s.t.topLine}")
+    // the wheel and the scroll bar of the text area
+    try Key(ref d, window.KEY_HOME, true)
+    try Frame(ref d, w, ref f, ref s)
+    try Click(ref d, textX + 20, textY + 10, 5)
+    try Frame(ref d, w, ref f, ref s)
+    print($"text top {s.t.topLine}")
+    try Click(ref d, 320 - 6 - 5, top + listH - 3)  // the scroll bar's track below its thumb: a page down
+    try Frame(ref d, w, ref f, ref s)
+    print($"text top {s.t.topLine}")
+    // the menu bar: a disabled item does nothing; a press outside closes the menu and goes no further; Escape
+    try Click(ref d, 12, 8)
+    try Frame(ref d, w, ref f, ref s)
+    int item = lh + 8 + 2 + (lh + 8) / 2
+    try Click(ref d, 20, item + lh + 8)          // Off
+    try Frame(ref d, w, ref f, ref s)
+    shot = try d.Capture(w)
+    print($"log [{s.log}] still open {shot.Pixel(68, item) == controls.FACE}")
+    long before = s.list.selected
+    try Click(ref d, 30, top + 2 + 4 * lh + lh / 2)  // on the list, under no menu: the press only closes it
+    try Frame(ref d, w, ref f, ref s)
+    print($"list unchanged {s.list.selected == before}")
+    try Click(ref d, 12, 8)
+    try Frame(ref d, w, ref f, ref s)
+    try Key(ref d, window.KEY_ESCAPE)
+    try Frame(ref d, w, ref f, ref s)
+    try Click(ref d, 20, item)                   // the menu is closed: this is a click on the list
+    try Frame(ref d, w, ref f, ref s)
+    print($"log [{s.log}]")
+    try Click(ref d, 12, 8)
+    try Frame(ref d, w, ref f, ref s)
+    try Click(ref d, 20, item)                   // First
+    try Frame(ref d, w, ref f, ref s)
+    print($"log [{s.log}]")
+    // the scroll area: the wheel, up to its end
+    int areaY = top + listH + 6
+    try Click(ref d, 60, areaY + 20, 5)
+    try Frame(ref d, w, ref f, ref s)
+    print($"scroll {s.scroll.offset} of {s.scroll.content}")
+    for i in 0..10 {
+        try Click(ref d, 60, areaY + 20, 5)
+    }
+    try Frame(ref d, w, ref f, ref s)
+    try Frame(ref d, w, ref f, ref s)
+    print($"scroll {s.scroll.offset}")
+    try d.CloseWindow(w)
+}
+
+// The file dialog drawn by the form, in its own window.
+function Dialog(ref window.Display d, string_view folder) throws window.WindowError {
+    window.Window w = try d.NewWindow("Dialog", 320, 200)
+    controls.Form f = controls.Form(d)
+    controls.FileDialog dlg = controls.FileDialog()
+    try dlg.Start(ref d, w, controls.DialogMode.Open, folder, "")
+    controls.DialogResult r = controls.DialogResult.Waiting
+    int lh = d.fontAscent + d.fontDescent
+    int listTop = 6 + (lh + 8 + 6) * 2
+    for step in 0..9 {
+        window.Event e = window.Event()
+        while (try d.Wait(ref e, 100)) {
+            f.Feed(e)
+        }
+        f.Begin(w.width, w.height)
+        r = f.ShowFileDialog(ref dlg)
+        f.End()
+        try d.Show(w, f.canvas)
+        try d.Sync()
+        if (step == 0) {
+            print($"entries {dlg.folder.AsStr() == folder} name focus [{f.Focused()}]")
+            foreach (c in "missing.txt") {
+                try d.SimulateKey(c as unsigned int, true)
+                try d.SimulateKey(c as unsigned int, false)
+            }
+            try d.SimulateKey(window.KEY_ENTER, true)
+            try d.SimulateKey(window.KEY_ENTER, false)
+        } else if (step == 1) {
+            print($"error [{dlg.error}]")
+            try Click(ref d, 30, listTop + 2 + lh / 2)    // sub/ (folders first), twice: into it
+            try Click(ref d, 30, listTop + 2 + lh / 2)
+        } else if (step == 2) {
+            print($"in sub {text.EndsWith(dlg.folder.AsStr(), "/sub")}")
+            try Click(ref d, 12, 6 + lh + 8 + 6 + 8)      // Up
+        } else if (step == 3) {
+            print($"back {dlg.folder.AsStr() == folder}")
+            try Click(ref d, 30, listTop + 2 + lh + lh / 2)  // a.txt: its name goes into the field
+        } else if (step == 4) {
+            print($"name [{dlg.name}]")
+            try Key(ref d, window.KEY_ENTER)               // the list has the keys: Enter opens a.txt
+        } else if (r != controls.DialogResult.Waiting) {
+            break
+        }
+    }
+    print($"chosen {r == controls.DialogResult.Chosen} {fs.FileName(dlg.path.AsStr())} active {dlg.active}")
+    try d.CloseWindow(w)
+}
+
+try {
+    window.Display d = try window.Open()
+    try Widgets(ref d)
+    try Dialog(ref d, os.Args()[1].AsStr())
+    d.Close()
+} catch (window.WindowError e) {
+    print(window.ErrorText(e))
+}

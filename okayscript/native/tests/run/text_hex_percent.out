@@ -1,0 +1,11 @@
+00ff204162
+00FF204162
+true kept:OK
+false false kept:OK
+a%20b%2F%C3%BC~-._
+a+b
+true [a b/ü]
+true [a b]
+true [a+b]
+false false false [x]
+round trips: 1000 of 1000

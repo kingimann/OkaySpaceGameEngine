@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace okay {
 namespace phys {
@@ -16,6 +17,16 @@ constexpr float kFaceCos = 0.995f;      // a face "faces" d when its normal is w
 constexpr float kEdgeSin = 0.1f;        // an edge or the side of a round shape faces d within about 5.7 degrees
 
 float Sgn(float v) { return v < 0.0f ? -1.0f : 1.0f; }
+
+// floor(v) as an int; a NaN or a value outside int's range gives INT_MIN. A plain (int) cast of such a value is
+// undefined in C++, and the CPUs differ: x86-64 gives INT_MIN, AArch64 saturates (and gives 0 for a NaN), so a height
+// grid seen through a zero scale (an infinite query box) found triangles on arm64 and none on x86-64. INT_MIN is what
+// the Windows releases always did, and what the OkayScript port (okayscript/engine/physics/shape.okay FloorInt) does.
+int FloorToInt(float v) {
+    const float f = std::floor(v);
+    if (!(f >= -2147483648.0f && f < 2147483648.0f)) return std::numeric_limits<int>::min();
+    return (int)f;
+}
 
 // The covariance of the canonical tetrahedron (0, e1, e2, e3) with unit density (Blow and Binstock 2004).
 const float kCanon[3][3] = {{2.0f / 120.0f, 1.0f / 120.0f, 1.0f / 120.0f},
@@ -98,8 +109,8 @@ HeightGridSource::HeightGridSource(int cols, int rows, float x0, float z0, float
 }
 void HeightGridSource::Collect(const Aabb& box, std::vector<Tri3>& out) const {
     if (!box.Overlaps(m_bounds)) return;
-    const int i0 = std::max(0, (int)std::floor((box.lo.x - m_x0) / m_cx)), i1 = std::min(m_cols - 2, (int)std::floor((box.hi.x - m_x0) / m_cx));
-    const int j0 = std::max(0, (int)std::floor((box.lo.z - m_z0) / m_cz)), j1 = std::min(m_rows - 2, (int)std::floor((box.hi.z - m_z0) / m_cz));
+    const int i0 = std::max(0, FloorToInt((box.lo.x - m_x0) / m_cx)), i1 = std::min(m_cols - 2, FloorToInt((box.hi.x - m_x0) / m_cx));
+    const int j0 = std::max(0, FloorToInt((box.lo.z - m_z0) / m_cz)), j1 = std::min(m_rows - 2, FloorToInt((box.hi.z - m_z0) / m_cz));
     std::size_t made = 0;
     for (int j = j0; j <= j1; ++j)
         for (int i = i0; i <= i1; ++i) {

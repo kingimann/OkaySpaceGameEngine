@@ -1,0 +1,5 @@
+// design note 157: `when` tests a top-level `const bool`, not another constant
+const long LEVEL = 2
+when LEVEL {
+    print(LEVEL)
+}

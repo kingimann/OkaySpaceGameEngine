@@ -1,0 +1,495 @@
+module engine.okayguard.client_detect_c
+import okay.mem
+import okay.math
+import engine.okayguard.rule_pack as rp
+import engine.okayguard.client_detect as cl
+import engine.okayinput.text_bytes as tb
+
+// The C interface of client_detect.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. One
+// handle keeps a rule pack, an allowlist, a code baseline, a file recheck, a scanner, a heartbeat and a guard. Text in is
+// a pointer and a count, text out a buffer and its room (the whole length returned). Lists come in as lines with
+// tab-separated fields (numbers in decimal, bytes in hex), signals go out as "rule|category|evidence" lines and findings
+// as "check|detail" lines, as okayguard_client_compare.cpp writes the C++'s. The probes are one C function
+// probe(user, kind, in, n, &len) -> text (kinds below), so the port asks for exactly what the C++ asks for.
+//   okay_guard_client_new() -> uint64_t, free(h), pack(h, text, builtIns) -> bool, builtins(h), allow_clear(h),
+//   allow_dir/file/name(h, text), allow_default(h, root, windowsDir, hasManifest, files), allowed(h, path) -> bool,
+//   normalize(text, out), file_name(text, out), is_code_file(text) -> bool, modules(h, lines, out),
+//   debugger(hasLocal, local, hasRemote, remote, out), access(h, holders, tracer, out), code(h, regions, debugger, out),
+//   code_reset(h), pe(bytes, out), pe_rva(bytes, rva, &off) -> bool, pe_section(bytes, i, base, out) -> length or 2^63,
+//   maps(text, out), injected(h, mods, out), exec(h, ranges, out), threads(h, starts, ranges, out), drivers(h, lines, out),
+//   files(h, lines), files_step(h, probe, user, out), files_checked(h), scan_new(h, 7 intervals, hashModules),
+//   scan_tick(h, have, probe, user, now, out), scan_all(h, out), scan_available(h, have, out), hb_new(h, tol, win,
+//   sustain), hb_issue(h, now, nonce) -> seq, hb_accept(h, nonce, seq, clientMs, tagOk, now) -> verdict, hb_state(h, out),
+//   hb_reset(h), guard_new(h, mode), guard_tick(h, have, probe, user) -> bool, guard_log(h, out)
+// Probe kinds: 1 holders, 2 tracer, 3 code regions, 4 modules, 5 exec regions, 6 thread starts, 7 module ranges,
+// 8 drivers, 9 a file's hash (in: its path), 10 a manifest file still right (in: its index); the guard's 20 local
+// debugger, 21 remote debugger, 22 modules, 23 trusted ms, 24 game ms. `have` bits: the scanner's 1 holders, 2 tracer,
+// 4 code, 8 modules, 16 exec, 32 starts, 64 ranges, 128 drivers; the guard's 1 local, 2 remote, 4 modules, 8 trusted,
+// 16 game. Our own code.
+
+public struct Kept {
+    public rp.Pack pack
+    public cl.Allowlist allow
+    public cl.CodeIntegrity code
+    public cl.FileRecheck files
+    public cl.Scanner scan
+    public cl.Heartbeat hb
+    public cl.Guard guard
+}
+
+function New() -> unsigned long {
+    unsafe {
+        ptr<Kept> h = mem.Alloc(SizeOf<Kept>()) as ptr<Kept>
+        *h = Kept {
+            pack = rp.WithBuiltIns(rp.Pack()), allow = cl.Allowlist(), code = cl.CodeIntegrity(), files = cl.NewFileRecheck(List<string>()),
+            scan = cl.NewScanner(cl.ScanConfig(), cl.Allowlist()), hb = cl.NewHeartbeat(0.05, 2000, 3), guard = cl.NewGuard(0, cl.Allowlist())
+        }
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<Kept> p = h as ptr<Kept>
+        Kept t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<Kept>())
+    }
+}
+unsafe function K(unsigned long h) -> ptr<Kept> { return h as ptr<Kept> }
+
+// ---- reading the lists
+
+function Lines(string_view s) -> List<string> {
+    List<string> out = List<string>()
+    unsigned long a = 0
+    while (a < s.length) {
+        unsigned long b = a
+        while (b < s.length && s[b] != 10) { b++ }
+        out.Push(string(s.ByteRange(a, b)))
+        a = b + 1
+    }
+    return out
+}
+function Fields(string_view s) -> List<string> {
+    List<string> out = List<string>()
+    unsigned long a = 0
+    while (true) {
+        unsigned long b = a
+        while (b < s.length && s[b] != 9) { b++ }
+        out.Push(string(s.ByteRange(a, b)))
+        if (b >= s.length) { return out }
+        a = b + 1
+    }
+    return out
+}
+function Num(string_view s) -> unsigned long {
+    unsigned long v = 0
+    for (unsigned long i = 0; i < s.length; i++) { v = v *% 10 +% ((s[i] - 48) as unsigned long) }
+    return v
+}
+function HexNibble(unsigned char c) -> unsigned char { return if (c >= 97) c - 87 else c - 48 }
+function Bytes(string_view s) -> List<unsigned char> {
+    List<unsigned char> out = List<unsigned char>()
+    for (unsigned long i = 0; i + 1 < s.length; i = i + 2) { out.Push((HexNibble(s[i]) << 4) | HexNibble(s[i + 1])) }
+    return out
+}
+function Field(List<string> f, unsigned long i) -> string { return if (i < f.Length()) f[i].Copy() else string() }
+
+function Holders(string_view text) -> List<cl.HandleHolder> {
+    List<cl.HandleHolder> out = List<cl.HandleHolder>()
+    List<string> ls = Lines(text)
+    for (unsigned long i = 0; i < ls.Length(); i++) {
+        List<string> f = Fields(ls[i].AsStr())
+        out.Push(cl.HandleHolder {
+            access = Num(Field(f, 0).AsStr()) as unsigned int, system = Field(f, 1) == "1", parent = Field(f, 2) == "1",
+            nameHash = Field(f, 3)
+        })
+    }
+    return out
+}
+function Regions(string_view text) -> List<cl.CodeRegion> {
+    List<cl.CodeRegion> out = List<cl.CodeRegion>()
+    List<string> ls = Lines(text)
+    for (unsigned long i = 0; i < ls.Length(); i++) {
+        List<string> f = Fields(ls[i].AsStr())
+        cl.CodeRegion r = cl.CodeRegion()
+        r.name = Field(f, 0)
+        r.address = Num(Field(f, 1).AsStr())
+        r.hasExpected = Field(f, 2) == "1"
+        r.memory = Bytes(Field(f, 3).AsStr())
+        r.expected = Bytes(Field(f, 4).AsStr())
+        r.memHash = Field(f, 5)
+        out.Push(r)
+    }
+    return out
+}
+function Modules(string_view text) -> List<cl.ModuleInfo> {
+    List<cl.ModuleInfo> out = List<cl.ModuleInfo>()
+    List<string> ls = Lines(text)
+    for (unsigned long i = 0; i < ls.Length(); i++) {
+        List<string> f = Fields(ls[i].AsStr())
+        out.Push(cl.ModuleInfo { path = Field(f, 0), sha256 = Field(f, 1), nameHash = Field(f, 2) })
+    }
+    return out
+}
+function Ranges(string_view text) -> List<cl.Range> {
+    List<cl.Range> out = List<cl.Range>()
+    List<string> ls = Lines(text)
+    for (unsigned long i = 0; i < ls.Length(); i++) {
+        List<string> f = Fields(ls[i].AsStr())
+        out.Push(cl.Range { base = Num(Field(f, 0).AsStr()), size = Num(Field(f, 1).AsStr()) })
+    }
+    return out
+}
+function Starts(string_view text) -> List<unsigned long> {
+    List<unsigned long> out = List<unsigned long>()
+    List<string> ls = Lines(text)
+    for (unsigned long i = 0; i < ls.Length(); i++) { out.Push(Num(ls[i].AsStr())) }
+    return out
+}
+function Drivers(string_view text) -> List<cl.DriverInfo> {
+    List<cl.DriverInfo> out = List<cl.DriverInfo>()
+    List<string> ls = Lines(text)
+    for (unsigned long i = 0; i < ls.Length(); i++) {
+        List<string> f = Fields(ls[i].AsStr())
+        out.Push(cl.DriverInfo { name = Field(f, 0), sha256 = Field(f, 1) })
+    }
+    return out
+}
+
+// ---- writing the answers
+
+function SignalsText(List<cl.Signal> l) -> string {
+    string s = string()
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        s.Append(l[i].rule.AsStr())
+        s.Append("|")
+        s.AppendI64(l[i].category as long)
+        s.Append("|")
+        s.Append(l[i].evidence.AsStr())
+        s.Append("\n")
+    }
+    return s
+}
+function FindingsText(List<cl.Finding> l) -> string {
+    string s = string()
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        s.Append(l[i].check.AsStr())
+        s.Append("|")
+        s.Append(l[i].detail.AsStr())
+        s.Append("\n")
+    }
+    return s
+}
+
+// ---- the probes as one C function
+
+public struct CProbes : cl.Probes {
+    public unsigned int have
+    public extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn
+    public unsigned long user
+    public function Ask(ref this, int kind, string_view input) -> string {
+        string t = string()
+        unsafe {
+            unsigned long n = 0
+            string q = string(input)
+            ptr<unsigned char> p = fn(user, kind, q.AsStr().Data(), q.Length(), &n as ptr<unsigned long>)
+            if (n > 0) { t.AppendBytes(p, n) }
+        }
+        return t
+    }
+    public function HasHandleHolders(ref this) -> bool { return (have & 1) != 0 }
+    public function HandleHolders(ref this) -> List<cl.HandleHolder> { return Holders(Ask(1, "").AsStr()) }
+    public function HasTracer(ref this) -> bool { return (have & 2) != 0 }
+    public function Tracer(ref this) -> bool { return Ask(2, "") == "1" }
+    public function HasCodeRegions(ref this) -> bool { return (have & 4) != 0 }
+    public function CodeRegions(ref this) -> List<cl.CodeRegion> { return Regions(Ask(3, "").AsStr()) }
+    public function HasModules(ref this) -> bool { return (have & 8) != 0 }
+    public function Modules(ref this) -> List<cl.ModuleInfo> { return Modules(Ask(4, "").AsStr()) }
+    public function HasExecPrivate(ref this) -> bool { return (have & 16) != 0 }
+    public function ExecPrivate(ref this) -> List<cl.Range> { return Ranges(Ask(5, "").AsStr()) }
+    public function HasThreadStarts(ref this) -> bool { return (have & 32) != 0 }
+    public function ThreadStarts(ref this) -> List<unsigned long> { return Starts(Ask(6, "").AsStr()) }
+    public function HasModuleRanges(ref this) -> bool { return (have & 64) != 0 }
+    public function ModuleRanges(ref this) -> List<cl.Range> { return Ranges(Ask(7, "").AsStr()) }
+    public function HasDrivers(ref this) -> bool { return (have & 128) != 0 }
+    public function Drivers(ref this) -> List<cl.DriverInfo> { return Drivers(Ask(8, "").AsStr()) }
+    public function FileHash(ref this, string_view path) -> string { return Ask(9, path) }
+    public function FileOk(ref this, unsigned long index) -> bool {
+        string i = string()
+        i.AppendU64(index)
+        return Ask(10, i.AsStr()) == "1"
+    }
+}
+public struct CGuardProbes : cl.GuardProbes {
+    public CProbes c
+    public function HasLocal(ref this) -> bool { return (c.have & 1) != 0 }
+    public function Local(ref this) -> bool { return c.Ask(20, "") == "1" }
+    public function HasRemote(ref this) -> bool { return (c.have & 2) != 0 }
+    public function Remote(ref this) -> bool { return c.Ask(21, "") == "1" }
+    public function HasModules(ref this) -> bool { return (c.have & 4) != 0 }
+    public function Modules(ref this) -> List<string> { return Lines(c.Ask(22, "").AsStr()) }
+    public function HasTrustedMs(ref this) -> bool { return (c.have & 8) != 0 }
+    public function TrustedMs(ref this) -> unsigned long { return Num(c.Ask(23, "").AsStr()) }
+    public function HasGameMs(ref this) -> bool { return (c.have & 16) != 0 }
+    public function GameMs(ref this) -> unsigned long { return Num(c.Ask(24, "").AsStr()) }
+}
+
+// ---- the functions
+
+function Pack(unsigned long h, unsigned char[] text, bool builtIns) -> bool {
+    rp.Pack p = rp.Pack()
+    rp.ParseResult r = rp.ParseResult()
+    if (!rp.Parse(tb.FromC(text), ref p, ref r)) { return false }
+    unsafe { (*K(h)).pack = if (builtIns) rp.WithBuiltIns(p) else p }
+    return true
+}
+function BuiltIns(unsigned long h) {
+    unsafe { (*K(h)).pack = rp.WithBuiltIns(rp.Pack()) }
+}
+function AllowClear(unsigned long h) {
+    unsafe { (*K(h)).allow = cl.Allowlist() }
+}
+function AllowDir(unsigned long h, unsigned char[] t) {
+    unsafe { cl.AllowDir(ref (*K(h)).allow, tb.FromC(t)) }
+}
+function AllowFile(unsigned long h, unsigned char[] t) {
+    unsafe { cl.AllowFile(ref (*K(h)).allow, tb.FromC(t)) }
+}
+function AllowName(unsigned long h, unsigned char[] t) {
+    unsafe { cl.AllowName(ref (*K(h)).allow, tb.FromC(t)) }
+}
+function AllowDefault(unsigned long h, unsigned char[] root, unsigned char[] windir, bool hasManifest, unsigned char[] files) {
+    unsafe { (*K(h)).allow = cl.DefaultModuleAllowlist(tb.FromC(root), tb.FromC(windir), hasManifest, Lines(tb.FromC(files))) }
+}
+function Allowed(unsigned long h, unsigned char[] path) -> bool {
+    unsafe { return cl.ModuleAllowed((*K(h)).allow, tb.FromC(path)) }
+}
+function Normalize(unsigned char[] t, unsigned char[] out) -> unsigned long { return tb.ToC(cl.NormalizeModulePath(tb.FromC(t)), out) }
+function FileName(unsigned char[] t, unsigned char[] out) -> unsigned long { return tb.ToC(cl.FileNameOf(tb.FromC(t)), out) }
+function IsCodeFile(unsigned char[] t) -> bool { return cl.IsCodeFile(tb.FromC(t)) }
+function CheckModules(unsigned long h, unsigned char[] lines, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(FindingsText(cl.CheckModules(Lines(tb.FromC(lines)), (*K(h)).allow)), out) }
+}
+function Debugger(bool hl, bool l, bool hr, bool r, unsigned char[] out) -> unsigned long {
+    return tb.ToC(FindingsText(cl.CheckDebugger(hl, l, hr, r)), out)
+}
+function Access(unsigned long h, unsigned char[] holders, bool tracer, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(SignalsText(cl.CheckProcessAccess(Holders(tb.FromC(holders)), tracer, (*K(h)).pack)), out) }
+}
+function Code(unsigned long h, unsigned char[] regions, bool debugger, unsigned char[] out) -> unsigned long {
+    unsafe {
+        ptr<Kept> k = K(h)
+        return tb.ToC(SignalsText(cl.CheckCode(ref (*k).code, Regions(tb.FromC(regions)), debugger, (*k).pack)), out)
+    }
+}
+function CodeReset(unsigned long h) {
+    unsafe { cl.ResetBaseline(ref (*K(h)).code) }
+}
+function Pe(unsigned char[] bytes, unsigned char[] out) -> unsigned long {
+    cl.PeImage im = cl.PeImage()
+    if (!cl.ParsePe(bytes, ref im)) { return tb.ToC("0", out) }
+    string s = string(if (im.pe64) "1 1 " else "1 0 ")
+    s.AppendU64(im.imageBase)
+    s.Append(" ")
+    s.AppendU64(im.relocRva as unsigned long)
+    s.Append(" ")
+    s.AppendU64(im.relocSize as unsigned long)
+    s.Append("\n")
+    for (unsigned long i = 0; i < im.sections.Length(); i++) {
+        s.Append(im.sections[i].name.AsStr())
+        s.Append("\t")
+        s.AppendU64(im.sections[i].rva as unsigned long)
+        s.Append("\t")
+        s.AppendU64(im.sections[i].virtualSize as unsigned long)
+        s.Append("\t")
+        s.AppendU64(im.sections[i].rawOffset as unsigned long)
+        s.Append("\t")
+        s.AppendU64(im.sections[i].rawSize as unsigned long)
+        s.Append("\t")
+        s.AppendU64(im.sections[i].characteristics as unsigned long)
+        s.Append("\n")
+    }
+    return tb.ToC(s, out)
+}
+function PeRva(unsigned char[] bytes, unsigned int rva, ptr<unsigned int> off) -> bool {
+    cl.PeImage im = cl.PeImage()
+    if (!cl.ParsePe(bytes, ref im)) { return false }
+    unsigned int o = 0
+    if (!cl.RvaToOffset(im, rva, ref o)) { return false }
+    unsafe { off[0] = o }
+    return true
+}
+function PeSection(unsigned char[] bytes, unsigned long index, unsigned long base, unsigned char[] out) -> unsigned long {
+    cl.PeImage im = cl.PeImage()
+    if (!cl.ParsePe(bytes, ref im) || index >= im.sections.Length()) { return 9223372036854775808 }
+    List<unsigned char> b = List<unsigned char>()
+    if (!cl.LoadedSectionBytes(bytes, im, im.sections[index], base, ref b)) { return 9223372036854775808 }
+    for (unsigned long i = 0; i < b.Length() && i < out.length; i++) { out[i] = b[i] }
+    return b.Length()
+}
+function Maps(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    List<cl.MapEntry> l = cl.ParseMaps(tb.FromC(text))
+    string s = string()
+    for (unsigned long i = 0; i < l.Length(); i++) {
+        s.AppendU64(l[i].start)
+        s.Append(" ")
+        s.AppendU64(l[i].end)
+        s.Append(" ")
+        s.AppendU64(l[i].offset)
+        s.Append(if (cl.Exec(l[i])) " x " else " - ")
+        s.Append(l[i].perms.AsStr())
+        s.Append("|")
+        s.Append(l[i].path.AsStr())
+        s.Append("\n")
+    }
+    return tb.ToC(s, out)
+}
+function Injected(unsigned long h, unsigned char[] mods, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(SignalsText(cl.CheckInjectedModules(Modules(tb.FromC(mods)), (*K(h)).allow, (*K(h)).pack)), out) }
+}
+function Exec(unsigned long h, unsigned char[] ranges, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(SignalsText(cl.CheckExecPrivate(Ranges(tb.FromC(ranges)), (*K(h)).pack)), out) }
+}
+function Threads(unsigned long h, unsigned char[] starts, unsigned char[] ranges, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(SignalsText(cl.CheckThreads(Starts(tb.FromC(starts)), Ranges(tb.FromC(ranges)), (*K(h)).pack)), out) }
+}
+function DriversCheck(unsigned long h, unsigned char[] lines, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(SignalsText(cl.CheckDrivers(Drivers(tb.FromC(lines)), (*K(h)).pack)), out) }
+}
+function Files(unsigned long h, unsigned char[] lines) {
+    unsafe { (*K(h)).files = cl.NewFileRecheck(Lines(tb.FromC(lines))) }
+}
+function FilesStep(unsigned long h, extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn,
+                   unsigned long user, unsigned char[] out) -> unsigned long {
+    CProbes p = CProbes { have = 0, fn = fn, user = user }
+    unsafe {
+        ptr<Kept> k = K(h)
+        long i = cl.StepIndex(ref (*k).files)
+        List<cl.Signal> l = List<cl.Signal>()
+        if (i >= 0) { l = cl.StepResult(ref (*k).files, i as unsigned long, p.FileOk(i as unsigned long), (*k).pack) }
+        return tb.ToC(SignalsText(l), out)
+    }
+}
+function FilesChecked(unsigned long h) -> unsigned long {
+    unsafe { return cl.Checked((*K(h)).files) }
+}
+function ScanNew(unsigned long h, double handles, double code, double modules, double exec, double threads, double files, double drivers,
+                 bool hashModules) {
+    cl.ScanConfig c = cl.ScanConfig {
+        handlesEvery = handles, codeEvery = code, modulesEvery = modules, execEvery = exec, threadsEvery = threads, filesEvery = files,
+        driversEvery = drivers, hashModules = hashModules
+    }
+    unsafe {
+        ptr<Kept> k = K(h)
+        (*k).scan = cl.NewScanner(c, (*k).allow)
+        (*k).scan.files = (*k).files.Copy()
+    }
+}
+function ScanTick(unsigned long h, unsigned int have,
+                  extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn, unsigned long user,
+                  double now, unsigned char[] out) -> unsigned long {
+    CProbes p = CProbes { have = have, fn = fn, user = user }
+    unsafe {
+        ptr<Kept> k = K(h)
+        return tb.ToC(SignalsText(cl.Tick(ref (*k).scan, ref p, now, (*k).pack)), out)
+    }
+}
+function ScanAll(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(SignalsText(cl.All((*K(h)).scan)), out) }
+}
+function ScanAvailable(unsigned long h, unsigned int have, unsigned char[] out) -> unsigned long {
+    unsafe {
+        CProbes p = CProbes { have = have, fn = 0 as extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char>, user = 0 }
+        return tb.ToC(cl.Available((*K(h)).scan, ref p), out)
+    }
+}
+function HbNew(unsigned long h, double tol, unsigned long win, int sustain) {
+    unsafe { (*K(h)).hb = cl.NewHeartbeat(tol, win, sustain) }
+}
+function HbIssue(unsigned long h, unsigned long now, unsigned long nonce) -> unsigned int {
+    unsafe { return cl.Issue(ref (*K(h)).hb, now, nonce) }
+}
+function HbAccept(unsigned long h, unsigned long nonce, unsigned int seq, unsigned long clientMs, bool tagOk, unsigned long now) -> int {
+    unsafe { return cl.Accept(ref (*K(h)).hb, nonce, seq, clientMs, tagOk, now) }
+}
+function HbState(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        ptr<Kept> k = K(h)
+        s.AppendHex(math.Bits((*k).hb.last), 16)
+        s.Append(" ")
+        s.AppendI64((*k).hb.flags as long)
+        s.Append(" ")
+        s.AppendI64((*k).hb.bad as long)
+        s.Append(" ")
+        s.AppendU64(cl.Outstanding((*k).hb))
+    }
+    return tb.ToC(s, out)
+}
+function HbReset(unsigned long h) {
+    unsafe { cl.ResetHeartbeat(ref (*K(h)).hb) }
+}
+function GuardNew(unsigned long h, int mode) {
+    unsafe { (*K(h)).guard = cl.NewGuard(mode, (*K(h)).allow) }
+}
+function GuardTick(unsigned long h, unsigned int have,
+                   extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn, unsigned long user) -> bool {
+    CGuardProbes p = CGuardProbes { c = CProbes { have = have, fn = fn, user = user } }
+    unsafe { return cl.GuardTick(ref (*K(h)).guard, ref p) }
+}
+function GuardLog(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        ptr<Kept> k = K(h)
+        for (unsigned long i = 0; i < (*k).guard.log.Length(); i++) {
+            s.Append((*k).guard.log[i].AsStr())
+            s.Append("\n")
+        }
+    }
+    return tb.ToC(s, out)
+}
+
+export "C" "okay_guard_client_" {
+    new = New
+    free = Free
+    pack = Pack
+    builtins = BuiltIns
+    allow_clear = AllowClear
+    allow_dir = AllowDir
+    allow_file = AllowFile
+    allow_name = AllowName
+    allow_default = AllowDefault
+    allowed = Allowed
+    normalize = Normalize
+    file_name = FileName
+    is_code_file = IsCodeFile
+    modules = CheckModules
+    debugger = Debugger
+    access = Access
+    code = Code
+    code_reset = CodeReset
+    pe = Pe
+    pe_rva = PeRva
+    pe_section = PeSection
+    maps = Maps
+    injected = Injected
+    exec = Exec
+    threads = Threads
+    drivers = DriversCheck
+    files = Files
+    files_step = FilesStep
+    files_checked = FilesChecked
+    scan_new = ScanNew
+    scan_tick = ScanTick
+    scan_all = ScanAll
+    scan_available = ScanAvailable
+    hb_new = HbNew
+    hb_issue = HbIssue
+    hb_accept = HbAccept
+    hb_state = HbState
+    hb_reset = HbReset
+    guard_new = GuardNew
+    guard_tick = GuardTick
+    guard_log = GuardLog
+}

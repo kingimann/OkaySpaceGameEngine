@@ -1,1 +1,1 @@
-okay/math.okay:176:27: error OS2057: `b` is only lent here (a parameter without `own`): its value cannot move out of it (in Min<string>, used at bad/math_min_string.okay:9:21)
+okay/math.okay:177:27: error OS2057: `b` is only lent here (a parameter without `own`): its value cannot move out of it (in Min<string>, used at bad/math_min_string.okay:9:21)

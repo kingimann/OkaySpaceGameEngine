@@ -11,6 +11,7 @@
 #include "ir/build.hpp"
 #include "obj/coff.hpp"
 #include "obj/elf.hpp"  // resolveLocal: the jumps between labels of one Image
+#include "obj/pdb.hpp"
 #include "obj/pe.hpp"
 #include "x64/abi_win64.hpp"
 #include "x64/encode.hpp"
@@ -229,6 +230,12 @@ void exportEntry(Image& im, const std::string& name, const std::string& body, in
     im.frames.push_back(unwind);
 }
 
+// The start of every stand-in (standIn, standInThreadForObject): the promises of the Microsoft x64 convention checked.
+const std::vector<unsigned char> kCheck = {
+    0x48, 0x89, 0xE0, 0x48, 0x83, 0xE0, 0x0F, 0x48, 0x83, 0xF8, 0x08, 0x74, 0x02, 0x0F, 0x0B,  // rsp % 16 == 8, or ud2
+    0x48, 0x89, 0x4C, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10,                                // rcx, rdx to the shadow
+    0x4C, 0x89, 0x44, 0x24, 0x18, 0x4C, 0x89, 0x4C, 0x24, 0x20};                               // r8, r9 to the shadow
+
 // Stand-ins for the kernel32 functions, for standInElf: each takes the Microsoft x64 arguments, checks what the
 // convention promises the callee (rsp is 8 mod 16 on entry, 32 bytes of shadow space above the return address, which it
 // fills with its register arguments as it may; WriteFile's fifth argument, lpOverlapped, is 0 on the stack) and does
@@ -239,10 +246,6 @@ void exportEntry(Image& im, const std::string& name, const std::string& body, in
 // lea rdi, [rsp+24] (the first argument's shadow slot); sub rsp, 8 (16-aligned for the System V call); call; add rsp, 8;
 // pop rdi; pop rsi; ret.
 bool standIn(Image& im, const std::string& name, bool own) {
-    static const std::vector<unsigned char> kCheck = {
-        0x48, 0x89, 0xE0, 0x48, 0x83, 0xE0, 0x0F, 0x48, 0x83, 0xF8, 0x08, 0x74, 0x02, 0x0F, 0x0B,  // rsp % 16 == 8, or ud2
-        0x48, 0x89, 0x4C, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10,                                // rcx, rdx to the shadow
-        0x4C, 0x89, 0x44, 0x24, 0x18, 0x4C, 0x89, 0x4C, 0x24, 0x20};                               // r8, r9 to the shadow
     // ReadFile and WriteFile: lpOverlapped == 0 or ud2; the system call (eax set before) on fd rcx, buffer rdx, count
     // r8 with rsi and rdi kept; the count done to [r9]; TRUE, or FALSE when the call failed.
     auto readWrite = [](unsigned char nr) {
@@ -351,6 +354,18 @@ bool standIn(Image& im, const std::string& name, bool own) {
                 0xC3, 0x31, 0xC0, 0x5F, 0x5E, 0xC3, 0xBF, 0x02, 0x10, 0x00, 0x00, 0x31, 0xF6, 0xB8, 0x9E, 0x00,
                 0x00, 0x00, 0x0F, 0x05, 0x31, 0xED, 0x58, 0x59, 0x48, 0x83, 0xEC, 0x20, 0xFF, 0xD0, 0x89, 0xC7,
                 0xB8, 0x3C, 0x00, 0x00, 0x00, 0x0F, 0x05};
+    // The clock of okay.sync's timed waits (__okay_os_clock_gettime) in a stand-in object, which has no OkayScript
+    // stand-ins (2026-12-09; a threaded object did not link without them). QueryPerformanceCounter(&count): the count
+    // is nanoseconds, clock_gettime(CLOCK_MONOTONIC 1, &ts) (228) with the timespec in the first two shadow slots and rcx
+    // kept in the third (syscall changes rcx), count = ts.tv_sec * 10^9 + ts.tv_nsec; TRUE. rsi and rdi are kept.
+    // QueryPerformanceFrequency(&frequency): 10^9; TRUE. Microsoft's pages of both functions; clock_gettime(2).
+    else if (name == "QueryPerformanceCounter")
+        body = {0x56, 0x57, 0x48, 0x89, 0x4C, 0x24, 0x28, 0xBF, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8D, 0x74, 0x24,
+                0x18, 0xB8, 0xE4, 0x00, 0x00, 0x00, 0x0F, 0x05, 0x48, 0x8B, 0x4C, 0x24, 0x28, 0x48, 0x8B, 0x44,
+                0x24, 0x18, 0x48, 0x69, 0xC0, 0x00, 0xCA, 0x9A, 0x3B, 0x48, 0x03, 0x44, 0x24, 0x20, 0x48, 0x89,
+                0x01, 0x5F, 0x5E, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3};
+    else if (name == "QueryPerformanceFrequency")
+        body = {0x48, 0xC7, 0x01, 0x00, 0xCA, 0x9A, 0x3B, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3};
     else return false;
     std::size_t at = im.bytes.size();
     im.labels[name] = at;
@@ -359,6 +374,91 @@ bool standIn(Image& im, const std::string& name, bool own) {
     for (unsigned char c : body) u8(im, c);
     codeSymbol(im, name, at, im.bytes.size(), false);
     return true;
+}
+
+// Threads in a stand-in object (standInObject: Windows code linked into a C or C++ program on Linux, design note 96).
+// The C library of that program owns the thread pointer (fs) and each thread's thread-local copies, so CreateThread and
+// ExitThread cannot be the clone and exit of standIn above: a thread the C library did not make has none, and the
+// code's thread-local data (Inst::tls) would be another thread's. Here CreateThread asks the C library for the thread
+// (pthread_create, then pthread_detach: nobody joins it; the program's own code waits on its done word) and ExitThread
+// ends it by returning from the thread's first function, which the C library's thread start called, so the C library
+// frees the thread. The thread's first function, __okay_standin_thread_main(record), keeps its stack pointer in the
+// thread-local word kStandInExitRsp, frees the record (start and param, 16 bytes of a page from mmap), calls
+// start(param) the Microsoft way and returns 0; ExitThread loads that stack pointer back and jumps to its end. A
+// thread "handle" is 2^41 + 1 (CloseHandle's stand-in gives TRUE for anything). Encodings from the Intel SDM vol. 2;
+// pthread_create and pthread_detach as POSIX describes them; Linux mmap 9, munmap 11.
+const char* const kStandInExitRsp = "__okay_standin_exit_rsp";
+const char* const kStandInThreadMain = "__okay_standin_thread_main";
+
+bool standInThreadForObject(Image& im, const std::string& name) {
+    auto bytes = [&](std::initializer_list<unsigned> b) {
+        for (unsigned c : b) u8(im, c);
+    };
+    const std::string done = std::string(kStandInThreadMain) + ".done";
+    if (name == "CreateThread") {
+        const std::string fail = "CreateThread.fail";
+        std::size_t at = im.bytes.size();
+        im.labels[name] = at;
+        note(im, [] { return std::string("stand-in for CreateThread (pthread_create)"); });
+        for (unsigned char c : kCheck) u8(im, c);
+        // push rsi; push rdi; push rbx; sub rsp, 16 (16-aligned; [rsp] the pthread_t). The shadow slots of the entry
+        // rsp E are at E + 8 .. E + 48, here rsp + 48 .. rsp + 88: start at rsp + 64, param at + 72, lpThreadId at + 88.
+        bytes({0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x10});
+        // mmap(0, 4096, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)
+        bytes({0x31, 0xFF, 0xBE, 0x00, 0x10, 0x00, 0x00, 0xBA, 0x03, 0x00, 0x00, 0x00, 0x41, 0xBA, 0x22, 0x00, 0x00, 0x00,
+               0x49, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF, 0x45, 0x31, 0xC9, 0xB8, 0x09, 0x00, 0x00, 0x00, 0x0F, 0x05});
+        bytes({0x48, 0x85, 0xC0});  // test rax, rax
+        jccRel(im, 0x8, fail);      // js fail
+        // mov rbx, rax; mov rax, [rsp+64]; mov [rbx], rax; mov rax, [rsp+72]; mov [rbx+8], rax
+        bytes({0x48, 0x89, 0xC3, 0x48, 0x8B, 0x44, 0x24, 0x40, 0x48, 0x89, 0x03, 0x48, 0x8B, 0x44, 0x24, 0x48, 0x48, 0x89,
+               0x43, 0x08});
+        // pthread_create(&t (rsp), NULL, __okay_standin_thread_main, record)
+        bytes({0x48, 0x89, 0xE7, 0x31, 0xF6, 0x48, 0x8D, 0x15});
+        rel32(im, kStandInThreadMain, FixKind::Pc32);
+        bytes({0x48, 0x89, 0xD9, 0xE8});
+        rel32(im, "pthread_create", FixKind::Plt32);
+        bytes({0x85, 0xC0});  // test eax, eax
+        jneRel(im, fail);
+        bytes({0x48, 0x8B, 0x3C, 0x24, 0xE8});  // mov rdi, [rsp]; call pthread_detach
+        rel32(im, "pthread_detach", FixKind::Plt32);
+        // lpThreadId: 1 when given; the handle 2^41 + 1
+        bytes({0x48, 0x8B, 0x4C, 0x24, 0x58, 0x48, 0x85, 0xC9, 0x74, 0x06, 0xC7, 0x01, 0x01, 0x00, 0x00, 0x00,
+               0x48, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00});
+        bytes({0x48, 0x83, 0xC4, 0x10, 0x5B, 0x5F, 0x5E, 0xC3});
+        im.labels[fail] = im.bytes.size();
+        bytes({0x31, 0xC0, 0x48, 0x83, 0xC4, 0x10, 0x5B, 0x5F, 0x5E, 0xC3});
+        codeSymbol(im, name, at, im.bytes.size(), false);
+        // The thread's first function (System V, the record in rdi), called by the C library's thread start.
+        at = im.bytes.size();
+        im.labels[kStandInThreadMain] = at;
+        note(im, [] { return std::string("the first function of a stand-in thread"); });
+        // push rbp, rbx, r12-r15; sub rsp, 8 (16-aligned); mov rbx, rdi
+        bytes({0x55, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x08, 0x48, 0x89, 0xFB});
+        leaTls(im, Rax, kStandInExitRsp);
+        bytes({0x48, 0x89, 0x20});  // mov [rax], rsp
+        // mov r12, [rbx]; mov r13, [rbx+8]; munmap(record, 4096)
+        bytes({0x4C, 0x8B, 0x23, 0x4C, 0x8B, 0x6B, 0x08, 0x48, 0x89, 0xDF, 0xBE, 0x00, 0x10, 0x00, 0x00, 0xB8, 0x0B, 0x00,
+               0x00, 0x00, 0x0F, 0x05});
+        // mov rcx, r13; sub rsp, 32 (the shadow space); call r12; add rsp, 32
+        bytes({0x4C, 0x89, 0xE9, 0x48, 0x83, 0xEC, 0x20, 0x41, 0xFF, 0xD4, 0x48, 0x83, 0xC4, 0x20});
+        im.labels[done] = im.bytes.size();
+        // add rsp, 8; pop r15, r14, r13, r12, rbx, rbp; xor eax, eax; ret
+        bytes({0x48, 0x83, 0xC4, 0x08, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5B, 0x5D, 0x31, 0xC0, 0xC3});
+        codeSymbol(im, kStandInThreadMain, at, im.bytes.size(), true);
+        return true;
+    }
+    if (name == "ExitThread") {
+        std::size_t at = im.bytes.size();
+        im.labels[name] = at;
+        note(im, [] { return std::string("stand-in for ExitThread (back to the thread's first function)"); });
+        for (unsigned char c : kCheck) u8(im, c);
+        leaTls(im, Rax, kStandInExitRsp);
+        bytes({0x48, 0x8B, 0x20});  // mov rsp, [rax]
+        jmpRel(im, done);
+        codeSymbol(im, name, at, im.bytes.size(), false);
+        return true;
+    }
+    return false;
 }
 
 // The code and data of a systemVInside program in `im`: the functions, the adapters, (for standInElf) the stand-ins and
@@ -431,25 +531,106 @@ bool systemVImage(const Module& m, const PeOptions& options, bool standIns, Imag
 }  // namespace
 
 std::vector<unsigned char> peExecutable(const Module& m, std::string& error, const PeOptions& options) {
+    std::vector<unsigned char> pdb;
+    PeOptions o = options;
+    o.pdbPath.clear();
+    return peExecutable(m, error, o, pdb);
+}
+
+std::vector<unsigned char> peExecutable(const Module& m, std::string& error, const PeOptions& options,
+                                        std::vector<unsigned char>& pdb) {
+    pdb.clear();
     if (!defines(m, "main")) {
         error = "missing main";
         return {};
     }
     if (!options.systemVInside) return peExecutable(m, error);
     Image im;
+    im.debugTypes = m.debugTypes;  // for the PDB (obj/pdb.hpp); the selector records the functions and variables
     std::size_t entry = 0;
     if (!systemVImage(m, options, false, im, entry, error)) return {};
     if (!resolveLocal(im)) {
         error = im.why;
         return {};
     }
-    std::vector<unsigned char> object = writeCoffObject(im);
+    // The unwind tables (.pdata, .xdata), as an object for a C++ program has them: a debugger walks the stack with them
+    // (without them it takes every function for a leaf and stops at the first frame), and so does the system's unwinder.
+    CoffUnwind unwind;
+    if (!unwindTables(im, unwind, error)) return {};
+    std::vector<unsigned char> object = writeCoffObject(im, unwind);
     std::vector<PeImport> imports;
     for (const std::string& n : options.imports) {
         auto dll = options.importDlls.find(n);
         imports.push_back({dll == options.importDlls.end() ? "kernel32.dll" : dll->second, n});
     }
-    return linkPe({object}, imports, "_start", error, options.stackReserve);
+    if (options.pdbPath.empty()) return linkPe({object}, imports, "_start", error, options.stackReserve);
+    // The PDB's GUID comes from the object and the PDB's name, so the same build gives the same files.
+    PeDebugRecord rec;
+    rec.pdbPath = options.pdbPath;
+    std::vector<unsigned char> seed = object;
+    seed.insert(seed.end(), options.pdbPath.begin(), options.pdbPath.end());
+    pdbGuidOf(seed, rec.guid);
+    std::string map;
+    std::vector<unsigned char> exe = linkPe({object}, imports, "_start", error, options.stackReserve, &rec, &map);
+    if (exe.empty()) return exe;
+    // Where the object's code landed: okay-link's map has a "piece .text <rva> <size> <object> .text" line for it.
+    PdbInput in;
+    bool found = false;
+    std::size_t at = 0;
+    while (!found && at < map.size()) {
+        std::size_t end = map.find('\n', at);
+        if (end == std::string::npos) end = map.size();
+        const std::string line = map.substr(at, end - at);
+        at = end + 1;
+        if (line.compare(0, 12, "piece .text ") != 0 || line.size() < 6 || line.compare(line.size() - 6, 6, " .text") != 0)
+            continue;
+        in.codeRva = static_cast<std::uint32_t>(std::stoul(line.substr(12, 8), nullptr, 16));
+        found = true;
+    }
+    // The PE's section table ("PE Format": e_lfanew at 0x3C, the 20-byte COFF header after "PE\0\0", its section count
+    // at +2 and optional header size at +16, then 40 bytes per section).
+    auto rd = [&](std::size_t p, int n) {
+        std::uint32_t v = 0;
+        for (int i = 0; i < n; ++i) v |= static_cast<std::uint32_t>(exe[p + static_cast<std::size_t>(i)]) << (8 * i);
+        return v;
+    };
+    if (!found || exe.size() < 0x40) {
+        error = "okay-link's map does not say where the code is";
+        return {};
+    }
+    const std::size_t pe = rd(0x3C, 4);
+    const std::size_t count = rd(pe + 6, 2);
+    const std::size_t table = pe + 24 + rd(pe + 20, 2);
+    if (table + 40 * count > exe.size()) {
+        error = "the PE file's section table is cut short";
+        return {};
+    }
+    in.sectionHeaders.assign(exe.begin() + static_cast<std::ptrdiff_t>(table),
+                             exe.begin() + static_cast<std::ptrdiff_t>(table + 40 * count));
+    in.image = &im;
+    in.codeEnd = im.textEnd;
+    for (std::string f : m.files) {
+        if (!options.pdbSourceDir.empty() && !f.empty() && f[0] != '/' && f[0] != '\\' &&
+            !(f.size() > 1 && f[1] == ':')) {
+            while (f.compare(0, 2, "./") == 0 || f.compare(0, 2, ".\\") == 0) f = f.substr(2);
+            const char sep = options.pdbSourceDir.find('\\') != std::string::npos ? '\\' : '/';
+            std::string dir = options.pdbSourceDir;
+            if (!dir.empty() && dir.back() != '/' && dir.back() != '\\') dir += sep;
+            if (sep == '\\')
+                for (char& c : f)
+                    if (c == '/') c = '\\';
+            f = dir + f;
+        }
+        in.files.push_back(f);
+    }
+    in.moduleName = in.files.empty() ? std::string("program") : in.files[0];
+    for (int i = 0; i < 16; ++i) in.guid[i] = rec.guid[i];
+    in.age = rec.age;
+    in.signature = static_cast<std::uint32_t>(rec.guid[0]) | static_cast<std::uint32_t>(rec.guid[1]) << 8 |
+                   static_cast<std::uint32_t>(rec.guid[2]) << 16 | static_cast<std::uint32_t>(rec.guid[3]) << 24;
+    pdb = writePdb(in, error);
+    if (pdb.empty()) return {};
+    return exe;
 }
 
 std::vector<unsigned char> standInElf(const Module& m, std::string& error, const PeOptions& options) {
@@ -512,6 +693,7 @@ bool unwindInfo(const Image::Frame& f, bool asPrologue, int extra, std::vector<u
 // (through its __imp_ pointer), the Microsoft x64 entry of each export and, for the stand-in object, the stand-ins and
 // their pointers. No start code: the C or C++ program owns main.
 bool systemVObjectImage(const Module& m, const WindowsObjectOptions& options, bool standIns, Image& im, std::string& error) {
+    im.coffTls = !standIns;  // thread-local data: COFF's .tls$ and _tls_index, or (stand-ins) ELF's initial exec
     for (const Function& f : m.funcs) selectFunction(im, f, Target::SysVOnWindows);
     if (im.bad) {
         error = im.why;
@@ -519,7 +701,17 @@ bool systemVObjectImage(const Module& m, const WindowsObjectOptions& options, bo
     }
     Module data = m;
     for (const std::string& n : options.imports) {
-        if (standIns && !standIn(im, n, false)) continue;  // no stand-in: a call of it fails to link (undefined name)
+        // no stand-in: a call of it fails to link (undefined name)
+        if (standIns && !standInThreadForObject(im, n) && !standIn(im, n, false)) continue;
+        if (standIns && n == "CreateThread") {
+            Global g;  // the stack pointer ExitThread's stand-in goes back to, one per thread
+            g.name = kStandInExitRsp;
+            g.localSym = true;
+            g.tls = true;
+            g.size = 8;
+            g.bytes.assign(8, 0);
+            data.globals.push_back(g);
+        }
         auto a = options.importArgs.find(n);
         adapter(im, n, a == options.importArgs.end() ? 0 : a->second, true);
         if (standIns) {

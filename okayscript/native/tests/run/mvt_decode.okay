@@ -1,0 +1,412 @@
+module mvt_decode
+import okay.mvt
+import okay.protobuf
+import okay.random
+
+// okay.mvt: reading. The specification's examples (section 4.3.5) read back to their points, with the rings' roles from
+// their areas (surveyor's formula: the hole (13,13)-(17,17) of the multipolygon has -32 and is interior). Properties
+// come back with their keys and values. Then 400 random features (okay.random.Rng seed 2024) of every type, with
+// random ids and properties, written and read back: each must come back the same (a ring the writer turned comes back
+// with its points the other way round after the first). Then malformed tiles, each made by hand from the
+// specification's rules with okay.protobuf.Writer, and the error each must give: an unknown command id (3), a count past
+// the end ([17, 10, 14]: two points, one pair), a ClosePath with a count of 2 or 0, LineTo of count 0, a LineTo before
+// any MoveTo, a point with a LineTo or two MoveTos, a linestring MoveTo of count 2, a line with no LineTo, a ring not
+// closed, a polygon whose first ring is interior ((3,6), (20,34), (8,12): area -38), a ClosePath in a linestring, an
+// unknown value type (field 8), a value with two types or none, tags not in pairs or past the keys or values, a feature
+// with no geometry, geometry type 4, a layer with no name, version 3, extent 0, two layers of one name, coordinates past
+// 32 bits, and a cut tile; a layer with no version or extent reads as version 1, extent 4096; a tile's unknown
+// field (an extension) is skipped, (a wire-format error from okay.protobuf with its offset).
+
+function Print(mvt.Tile t) {
+    foreach (layer in t.layers) {
+        print($"layer {layer.name} version {layer.version} extent {layer.extent} features {layer.features.Length()}")
+        foreach (f in layer.features) {
+            string line = string($"  {f.type}")
+            if (f.hasId) {
+                line.Append($" id {f.id}")
+            }
+            for i in 0..f.parts.Length() {
+                line.Append(" ")
+                if (f.type == mvt.GeomType.Polygon) {
+                    line.Append(if (f.exterior[i]) "outer" else "hole")
+                }
+                line.Append($"{f.parts[i]}")
+            }
+            for i in 0..f.keys.Length() {
+                line.Append($" {f.keys[i]}={f.values[i]}")
+            }
+            print(line)
+        }
+    }
+}
+
+function P(int x, int y) -> mvt.Point {
+    return mvt.Point { x = x, y = y }
+}
+
+function Examples() throws mvt.BuildError {
+    var layer = mvt.LayerBuilder("spec")
+    var point = mvt.Feature()
+    point.AddPoint(25, 17)
+    point.SetId(1)
+    point.Set("name", mvt.Value.Text(string("a point")))
+    point.Set("height", mvt.Value.Double(12.5))
+    try layer.Add(point)
+    var multi = mvt.Feature()
+    multi.AddPoint(5, 7)
+    multi.AddPoint(3, 2)
+    multi.Set("ok", mvt.Value.Bool(true))
+    multi.Set("big", mvt.Value.UInt(18446744073709551615))
+    try layer.Add(multi)
+    mvt.Point[3] l1 = [P(2, 2), P(2, 10), P(10, 10)]
+    mvt.Point[2] l2 = [P(1, 1), P(3, 5)]
+    var line = mvt.Feature()
+    line.AddLine(l1)
+    line.AddLine(l2)
+    line.Set("f", mvt.Value.Float(0.5))
+    line.Set("neg", mvt.Value.Int(-3))
+    line.Set("z", mvt.Value.SInt(-4))
+    try layer.Add(line)
+    mvt.Point[4] sq1 = [P(0, 0), P(10, 0), P(10, 10), P(0, 10)]
+    mvt.Point[4] sq2 = [P(11, 11), P(20, 11), P(20, 20), P(11, 20)]
+    mvt.Point[4] hole = [P(13, 13), P(13, 17), P(17, 17), P(17, 13)]
+    var mp = mvt.Feature()
+    mp.AddPolygon(sq1)
+    mp.AddPolygon(sq2)
+    mp.AddHole(hole)
+    mp.SetId(18446744073709551615)
+    try layer.Add(mp)
+    var tb = mvt.TileBuilder()
+    try tb.AddLayer(layer)
+    var second = mvt.LayerBuilder("second", 256)
+    var p2 = mvt.Feature()
+    p2.AddPoint(-5, 300)  // outside the extent: a tile's buffer
+    try second.Add(p2)
+    try tb.AddLayer(second)
+    try {
+        Print(try mvt.Decode(tb.AsStr()))
+        var t = try mvt.Decode(tb.AsStr())
+        ref var f0 = t.layers.At(0).features.At(0)
+        print(f0.Get("height"), f0.Get("missing"))
+    } catch (mvt.DecodeError e) {
+        print(mvt.Describe(e))
+    }
+}
+
+// ---- random round trips
+
+function RandomRing(ref random.Rng rng, int x0, int y0) -> List<mvt.Point> {
+    while (true) {
+        List<mvt.Point> ring = List<mvt.Point>()
+        long n = rng.RangeI64(3, 8)
+        for k in 0..(n as unsigned long) {
+            mvt.Point p = P(x0 + rng.RangeI32(0, 300), y0 + rng.RangeI32(0, 300))
+            if (ring.Length() == 0 || !ring[ring.Length() - 1].Equals(p)) {
+                ring.Push(p)
+            }
+        }
+        if (ring.Length() >= 3 && !ring[ring.Length() - 1].Equals(ring[0]) && mvt.RingArea2(ring.Items()) != 0) {
+            return ring
+        }
+    }
+}
+
+// The ring as written, or turned: its first point, then the others backwards.
+function SameRing(List<mvt.Point> got, List<mvt.Point> want) -> bool {
+    if (got.Length() != want.Length()) {
+        return false
+    }
+    bool same = true
+    bool turned = got[0].Equals(want[0])
+    unsigned long n = want.Length()
+    for i in 0..n {
+        same = same && got[i].Equals(want[i])
+        if (i > 0) {
+            turned = turned && got[i].Equals(want[n - i])
+        }
+    }
+    return same || turned
+}
+
+function RoundTrips() -> long throws mvt.BuildError {
+    var rng = random.Rng(2024)
+    var layer = mvt.LayerBuilder("random")
+    List<mvt.Feature> made = List<mvt.Feature>()
+    for i in 0..(400 as unsigned long) {
+        var f = mvt.Feature()
+        unsigned int kind = rng.Below(3)
+        if (kind == 0) {
+            long n = rng.RangeI64(1, 5)
+            for k in 0..(n as unsigned long) {
+                f.AddPoint(rng.RangeI32(-64, 4160), rng.RangeI32(-64, 4160))
+            }
+        } else if (kind == 1) {
+            long lines = rng.RangeI64(1, 3)
+            for k in 0..(lines as unsigned long) {
+                List<mvt.Point> pts = List<mvt.Point>()
+                long n = rng.RangeI64(2, 9)
+                while (pts.Length() < (n as unsigned long)) {
+                    mvt.Point p = P(rng.RangeI32(-64, 4160), rng.RangeI32(-64, 4160))
+                    if (pts.Length() == 0 || !pts[pts.Length() - 1].Equals(p)) {
+                        pts.Push(p)
+                    }
+                }
+                f.AddLine(pts.Items())
+            }
+        } else {
+            long polys = rng.RangeI64(1, 3)
+            for k in 0..(polys as unsigned long) {
+                var outer = RandomRing(ref rng, rng.RangeI32(0, 3000), rng.RangeI32(0, 3000))
+                f.AddPolygon(outer.Items())
+                long holes = rng.RangeI64(0, 2)
+                for h in 0..(holes as unsigned long) {
+                    var inner = RandomRing(ref rng, rng.RangeI32(0, 3000), rng.RangeI32(0, 3000))
+                    f.AddHole(inner.Items())
+                }
+            }
+        }
+        if (rng.Bool()) {
+            f.SetId(rng.NextUInt64())
+        }
+        long props = rng.RangeI64(0, 4)
+        for k in 0..(props as unsigned long) {
+            string key = string($"k{rng.Below(6)}")
+            unsigned int vk = rng.Below(7)
+            if (vk == 0) {
+                f.Set(key.AsStr(), mvt.Value.Text(string($"t{rng.Below(5)}")))
+            } else if (vk == 1) {
+                f.Set(key.AsStr(), mvt.Value.Float(rng.Value()))
+            } else if (vk == 2) {
+                f.Set(key.AsStr(), mvt.Value.Double(rng.ValueDouble()))
+            } else if (vk == 3) {
+                f.Set(key.AsStr(), mvt.Value.Int(rng.RangeI64(-1000, 1000)))
+            } else if (vk == 4) {
+                f.Set(key.AsStr(), mvt.Value.UInt(rng.NextUInt64()))
+            } else if (vk == 5) {
+                f.Set(key.AsStr(), mvt.Value.SInt(rng.RangeI64(-1000, 1000)))
+            } else {
+                f.Set(key.AsStr(), mvt.Value.Bool(rng.Bool()))
+            }
+        }
+        try layer.Add(f)
+        made.Push(f)
+    }
+    var tb = mvt.TileBuilder()
+    try tb.AddLayer(layer)
+    print("random tile:", tb.Length(), "bytes,", layer.KeyCount(), "keys,", layer.ValueCount(), "values")
+    long bad = 0
+    try {
+        var t = try mvt.Decode(tb.AsStr())
+        ref var got = t.layers.At(0).features
+        if (got.Length() != made.Length()) {
+            return 1000000
+        }
+        for i in 0..made.Length() {
+            ref var want = made.At(i)
+            ref var f = got.At(i)
+            bool same = f.type == want.type && f.hasId == want.hasId && f.id == want.id
+            same = same && f.parts.Length() == want.parts.Length() && f.keys.Length() == want.keys.Length()
+            if (same) {
+                for k in 0..f.parts.Length() {
+                    if (f.type == mvt.GeomType.Polygon) {
+                        same = same && f.exterior[k] == want.exterior[k] && SameRing(f.parts[k], want.parts[k])
+                    } else {
+                        same = same && f.parts[k].Equals(want.parts[k])
+                    }
+                }
+                for k in 0..f.keys.Length() {
+                    same = same && f.keys[k].Equals(want.keys[k]) && $"{f.values[k]}".Equals($"{want.values[k]}")
+                }
+            }
+            if (!same) {
+                bad++
+            }
+        }
+    } catch (mvt.DecodeError e) {
+        print(mvt.Describe(e))
+        return 1000000
+    }
+    return bad
+}
+
+// ---- malformed tiles
+
+function FeatureBytes(unsigned int type, unsigned int[] geometry, unsigned int[] tags) -> string {
+    var w = protobuf.Writer()
+    w.PackedUInt32(2, tags)
+    w.UInt32(3, type)
+    w.PackedUInt32(4, geometry)
+    return string(w.AsStr())
+}
+
+// A tile of one layer named "l", version 2, holding the feature and `extra` layer records (keys, values, ...).
+function TileOf(string_view feature, string_view extra) -> string {
+    var w = protobuf.Writer()
+    w.BeginMessage(3)
+    w.String(1, "l")
+    w.Bytes(2, feature)
+    w.UInt32(15, 2)
+    w.bytes.Append(extra)  // after the version: a version here is the one read (the last of a field wins)
+    w.EndMessage()
+    return string(w.AsStr())
+}
+
+function Try(string_view name, string_view tile) {
+    try {
+        var t = try mvt.Decode(tile)
+        print($"{name}: read, {t.layers.Length()} layers")
+        Print(t)
+    } catch (mvt.DecodeError e) {
+        print($"{name}: {mvt.Describe(e)}")
+    }
+}
+
+function Geom(string_view name, unsigned int type, unsigned int[] geometry) {
+    unsigned int[1] none = [0]
+    string f = FeatureBytes(type, geometry, none[0..0])
+    string t = TileOf(f.AsStr(), "")
+    Try(name, t.AsStr())
+}
+
+function Malformed() {
+    unsigned int[3] ok = [9, 50, 34]
+    Geom("good point", 1, ok)
+    unsigned int[4] badId = [9, 50, 34, 3]
+    Geom("command id 3", 1, badId)
+    unsigned int[3] pastEnd = [17, 10, 14]
+    Geom("count past the end", 1, pastEnd)
+    unsigned int[9] close2 = [9, 6, 12, 18, 10, 12, 24, 44, 23]
+    Geom("ClosePath count 2", 3, close2)
+    unsigned int[9] close0 = [9, 6, 12, 18, 10, 12, 24, 44, 7]
+    Geom("ClosePath count 0", 3, close0)
+    unsigned int[4] line0 = [9, 2, 2, 2]
+    Geom("LineTo count 0", 2, line0)
+    unsigned int[3] lineFirst = [10, 2, 2]
+    Geom("LineTo first", 2, lineFirst)
+    unsigned int[6] pointLine = [9, 2, 2, 10, 2, 2]
+    Geom("point with LineTo", 1, pointLine)
+    unsigned int[6] pointTwice = [9, 2, 2, 9, 2, 2]
+    Geom("point with two MoveTo", 1, pointTwice)
+    unsigned int[1] pointNone = [1]
+    Geom("MoveTo count 0", 1, pointNone)
+    unsigned int[8] lineMove2 = [17, 4, 4, 2, 2, 10, 2, 2]
+    Geom("line MoveTo count 2", 2, lineMove2)
+    unsigned int[3] lineAlone = [9, 2, 2]
+    Geom("line with no LineTo", 2, lineAlone)
+    unsigned int[9] lineClosed = [9, 4, 4, 18, 0, 16, 16, 0, 15]
+    Geom("ClosePath in a linestring", 2, lineClosed)
+    unsigned int[8] open = [9, 6, 12, 18, 10, 12, 24, 44]
+    Geom("ring not closed", 3, open)
+    unsigned int[9] inner = [9, 6, 12, 18, 34, 56, 23, 43, 15]
+    Geom("first ring interior", 3, inner)
+    unsigned int[7] short = [9, 6, 12, 10, 10, 12, 15]
+    Geom("ring of 2 points", 3, short)
+    unsigned int[12] lineAfterClose = [9, 6, 12, 18, 10, 12, 24, 44, 15, 10, 2, 2]
+    Geom("LineTo after ClosePath", 3, lineAfterClose)
+    unsigned int[5] huge = [17, 4294967294, 0, 4294967294, 0]
+    Geom("coordinate past 32 bits", 1, huge)
+    unsigned int[2] unknownLike = [9, 2]
+    Geom("type 0 with a cut MoveTo", 0, unknownLike)
+    unsigned int[7] unknownOk = [9, 2, 2, 10, 4, 4, 15]
+    Geom("type 0 read as commands", 0, unknownOk)
+    Geom("geometry type 4", 4, ok)
+
+    // tags and values
+    unsigned int[1] odd = [0]
+    string fOdd = FeatureBytes(1, ok, odd)
+    var kv = protobuf.Writer()
+    kv.String(3, "k")
+    kv.BeginMessage(4)
+    kv.String(1, "v")
+    kv.EndMessage()
+    string t1 = TileOf(fOdd.AsStr(), kv.AsStr())
+    Try("tags not in pairs", t1.AsStr())
+    unsigned int[2] keyPast = [1, 0]
+    string fKey = FeatureBytes(1, ok, keyPast)
+    string t2 = TileOf(fKey.AsStr(), kv.AsStr())
+    Try("key index past the keys", t2.AsStr())
+    unsigned int[2] valuePast = [0, 1]
+    string fVal = FeatureBytes(1, ok, valuePast)
+    string t3 = TileOf(fVal.AsStr(), kv.AsStr())
+    Try("value index past the values", t3.AsStr())
+    unsigned int[2] pair = [0, 0]
+    string fPair = FeatureBytes(1, ok, pair)
+    string t4 = TileOf(fPair.AsStr(), kv.AsStr())
+    Try("one good tag", t4.AsStr())
+    var v8 = protobuf.Writer()
+    v8.String(3, "k")
+    v8.BeginMessage(4)
+    v8.UInt64(8, 1)
+    v8.EndMessage()
+    string t5 = TileOf(fPair.AsStr(), v8.AsStr())
+    Try("value type 8", t5.AsStr())
+    var v2 = protobuf.Writer()
+    v2.String(3, "k")
+    v2.BeginMessage(4)
+    v2.String(1, "a")
+    v2.Bool(7, true)
+    v2.EndMessage()
+    string t6 = TileOf(fPair.AsStr(), v2.AsStr())
+    Try("value with two types", t6.AsStr())
+    var v0 = protobuf.Writer()
+    v0.String(3, "k")
+    v0.BeginMessage(4)
+    v0.EndMessage()
+    string t7 = TileOf(fPair.AsStr(), v0.AsStr())
+    Try("value with no type", t7.AsStr())
+    var vw = protobuf.Writer()
+    vw.String(3, "k")
+    vw.BeginMessage(4)
+    vw.UInt64(3, 1)  // a double written as a varint
+    vw.EndMessage()
+    string t8 = TileOf(fPair.AsStr(), vw.AsStr())
+    Try("double as a varint", t8.AsStr())
+
+    // features and layers
+    var noGeom = protobuf.Writer()
+    noGeom.UInt32(3, 1)
+    string t9 = TileOf(noGeom.AsStr(), "")
+    Try("feature with no geometry", t9.AsStr())
+    unsigned int[1] none = [0]
+    string fOk = FeatureBytes(1, ok, none[0..0])
+    var noName = protobuf.Writer()
+    noName.BeginMessage(3)
+    noName.Bytes(2, fOk.AsStr())
+    noName.EndMessage()
+    Try("layer with no name", noName.AsStr())
+    var plain = protobuf.Writer()
+    plain.BeginMessage(3)
+    plain.String(1, "plain")
+    plain.Bytes(2, fOk.AsStr())
+    plain.EndMessage()
+    Try("no version or extent (1 and 4096)", plain.AsStr())
+    var v3 = protobuf.Writer()
+    v3.UInt32(15, 3)
+    string t10 = TileOf(fOk.AsStr(), v3.AsStr())
+    Try("version 3", t10.AsStr())
+    var e0 = protobuf.Writer()
+    e0.UInt32(5, 0)
+    string t11 = TileOf(fOk.AsStr(), e0.AsStr())
+    Try("extent 0", t11.AsStr())
+    string one = TileOf(fOk.AsStr(), "")
+    string two = string(one.AsStr())
+    two.Append(one.AsStr())
+    Try("two layers of one name", two.AsStr())
+    var ext = protobuf.Writer()
+    ext.UInt64(16, 5)  // an extension field of the tile: skipped
+    ext.bytes.Append(one.AsStr())
+    Try("tile with an extension", ext.AsStr())
+    string cut = string(one.AsStr().ByteRange(0, one.Length() - 3))
+    Try("cut tile", cut.AsStr())
+    Try("empty tile", "")
+}
+
+function main() {
+    try {
+        try Examples()
+        print("random features that differ:", try RoundTrips())
+    } catch (mvt.BuildError e) {
+        print(mvt.DescribeBuild(e))
+    }
+    Malformed()
+}

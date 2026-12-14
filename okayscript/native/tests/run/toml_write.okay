@@ -1,0 +1,98 @@
+module toml_write
+import okay.toml
+import okay.random
+
+// design note 185: toml.Write. The texts of the first documents were worked out by hand from the TOML 1.0.0
+// specification (plain keys first, then [tables] and [[arrays of tables]], inline arrays and tables inside arrays,
+// quoted keys and escapes); then Read(Write(d)) must give d back for those and for 300 random documents.
+
+function Show(string_view source) {
+    try {
+        dynamic d = try toml.Read(source)
+        string text = toml.Write(d) catch string("write failed")
+        print(text)
+        dynamic back = toml.Read(text) catch DynamicList()
+        print($"same: {back.Equals(d)}")
+    } catch (toml.ReadError e) {
+        print(toml.Describe(e))
+    }
+}
+
+// a random document: tables nest up to `depth`, values of every kind, keys that need quotes
+function RandomValue(ref random.Rng r, long depth) -> dynamic {
+    unsigned int pick = r.Below(if (depth > 0) 9 else 6)
+    if (pick == 0) {
+        return FromBool(r.Bool())
+    }
+    if (pick == 1) {
+        return FromLong(r.RangeI64(-1000000, 1000000))
+    }
+    if (pick == 2) {
+        return FromDouble(r.RangeF64(-1.0e6, 1.0e6))
+    }
+    if (pick == 3) {
+        string_view[6] texts = ["plain", "with \"quotes\"", "tab\there", "line\nbreak", "back\\slash", "é ünïcode"]
+        return FromText(texts[r.Below(6) as unsigned long])
+    }
+    if (pick == 4 || pick == 5) {
+        dynamic list = DynamicList()
+        for i in 0..r.Below(4) {
+            list.Push(FromLong(i as long))
+        }
+        return list
+    }
+    if (pick == 6 || pick == 7) {
+        return RandomTable(ref r, depth - 1)
+    }
+    dynamic tables = DynamicList()  // an array of tables
+    for i in 0..(r.Below(3) + 1) {
+        tables.Push(RandomTable(ref r, depth - 1))
+    }
+    return tables
+}
+function RandomTable(ref random.Rng r, long depth) -> dynamic {
+    string_view[7] keys = ["a", "b_2", "with space", "dotted.key", "", "-dash", "ключ"]
+    dynamic t = DynamicMap()
+    for i in 0..r.Below(5) {
+        t.Set(keys[r.Below(7) as unsigned long], RandomValue(ref r, depth))
+    }
+    return t
+}
+
+function main() {
+    Show("title = \"game\"\n[window]\nsize = [1280, 720]\nscale = 1.5\n[window.colors]\nsky = 0x7FC0FF\n[[enemy]]\nname = \"bat\"\n[[enemy]]\nname = \"rat\"\nloot = { gold = 5, items = [\"key\"] }\n[[enemy.drops]]\nchance = 0.25\n")
+    Show("\"a b\" = 1\n\"quote\\\"\" = \"tab\\tnew\\nline\\u0001\"\nmixed = [[1, 2], [\"x\"], { a = true }]\nempty = {}\nnone = []\nwhen = 1979-05-27T07:32:00Z\nbig = 1e300\nneg = -inf\nzero = -0.0\n[empty_table]\n")
+    Show("n = nan\n")  // written as nan; it reads back as a NaN, which is never equal to itself: same is false
+    random.Rng r = random.Rng(185)
+    long bad = 0
+    for round in 0..300 {
+        dynamic d = RandomTable(ref r, 3)
+        string text = toml.Write(d) catch string("")
+        dynamic back = toml.Read(text) catch DynamicList()
+        if (!back.Equals(d)) {
+            bad++
+            if (bad < 3) {
+                print(text)
+            }
+        }
+    }
+    print($"random documents that did not come back: {bad}")
+    dynamic list = DynamicList()
+    dynamic withNull = DynamicMap()
+    withNull.Set("x", FromLong(1))
+    dynamic inner = DynamicMap()
+    inner.Set("y", dynamic())
+    withNull.Set("t", inner)
+    try {
+        string t = try toml.Write(list)
+        print(t)
+    } catch (toml.WriteError e) {
+        print(toml.DescribeWriteError(e))
+    }
+    try {
+        string t = try toml.Write(withNull)
+        print(t)
+    } catch (toml.WriteError e) {
+        print(toml.DescribeWriteError(e))
+    }
+}

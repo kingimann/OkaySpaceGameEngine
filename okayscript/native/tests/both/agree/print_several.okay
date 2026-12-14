@@ -1,0 +1,15 @@
+// `print(a, b, c)` writes the values with one space between them and a newline, as `print($"{a} {b} {c}")` (design
+// note 191; the script VM writes the same).
+struct Score {
+    public long points
+}
+long n = -3
+double d = 2.5
+float f = 0.1
+var s = Score { points = 7 }
+print("n is", n, "and d is", d)
+print(true, 'c', f, 1e20)
+print(s.points, n * 2)
+print("one")
+print()
+print("end")

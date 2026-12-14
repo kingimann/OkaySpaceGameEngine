@@ -1,0 +1,8 @@
+channel operation lists: 6000 compared, 0 differ
+channel long runs: 3 compared, 0 differ
+pose quantizing: 200000 compared, 0 differ
+snapshots encoded: 12000 (3636 empty), 0 differ
+snapshot decodes accepted by the C++: 35931
+snapshot decodes: 96000 compared, 0 differ
+peeks, acks and same-base checks: 12000 compared, 0 differ
+identical

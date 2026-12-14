@@ -100,7 +100,7 @@ inline const VsPaletteCategory kPaletteCategories[] = {
     {"Bars & Layout",   "Progress bars, game HUD parts, app parts, tabs and pages, scroll areas and grids, layout helpers and themes.", "Sound, Camera & Screen"},
     {"Popups & Dialogs", "Toasts, tooltips, modals and bottom sheets.", "Sound, Camera & Screen"},
     // ---- Scenes and the environment
-    {"Scenes & Levels", "Load, restart and quit scenes, and read which scene is open.", "Scenes & Environment"},
+    {"Scenes & Levels", "Load, restart and quit scenes, read which scene is open, and make ground, roads and buildings.", "Scenes & Environment"},
     {"Lighting & Sky",  "Ambient light, background color and the lights in a scene.", "Scenes & Environment"},
     {"Weather & Fog",   "Weather, wind and fog.", "Scenes & Environment"},
     {"Post Effects",    "Full-screen looks: bloom, exposure, color grade and the like.", "Scenes & Environment"},
@@ -158,6 +158,7 @@ inline const VsPaletteSub kPaletteSubs[] = {
     // Flow
     {"Branches & Gates", "State Machines", "Keep one state at a time and react when it changes."},
     {"Waiting & Timers", "Delayed Calls", "Call something later, or every few seconds, from a script."},
+    {"Scenes & Levels", "Ground, Roads & Buildings", "Make ground, water, roads and buildings, and read how high the ground is."},
     {"Time & Game Speed", "Clock", "What time it is, and how long the last frame took."},
     {"Time & Game Speed", "Game Speed", "Slow motion, fast forward and hit stops."},
     {"Time & Game Speed", "Pausing", "Pause the game and ask who paused it."},

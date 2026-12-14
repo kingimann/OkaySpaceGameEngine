@@ -1,0 +1,9 @@
+module b
+
+function Count<const int N = true>() -> int {
+    return N
+}
+
+function main() {
+    print(Count())
+}

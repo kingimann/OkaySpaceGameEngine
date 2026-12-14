@@ -1,0 +1,1 @@
+unsigned char b = 255; print(b + 1)

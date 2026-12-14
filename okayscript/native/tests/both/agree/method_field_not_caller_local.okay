@@ -1,0 +1,32 @@
+// A method reads and changes its own field, not a caller's local of the same name (design note 194; the VM once
+// found the caller's `s` first, so `AreaOf(Cube s)` gave 24 instead of 6 and a field write changed the caller's local).
+interface Shape {
+    function Area(this) -> long
+}
+struct Cube : Shape {
+    public long s
+    public function Area(this) -> long { return s * s }
+    public function Grow(ref this) { s = s + 1 }
+}
+function AreaOf(Cube s) -> long {
+    return s.Area()
+}
+function AreaOfShape(Shape s) -> long {
+    return s.Area()
+}
+function Twice(long s) -> long {
+    Cube c = Cube(s)
+    c.Grow()
+    return c.Area() + s
+}
+function main() {
+    print(AreaOf(Cube(4)))
+    long s = 3
+    Cube c = Cube(2)
+    print(c.Area() + s)
+    print(AreaOfShape(c))
+    c.Grow()
+    print(c.s)
+    print(s)
+    print(Twice(5))
+}

@@ -191,6 +191,7 @@ const ResourceDef kResources[] = {
     {"okay://project/files", "project-files", "Project files", "Every asset of the open project with its type (asset.list).", "application/json", "asset.list"},
     {"okay://console/log", "console-log", "Console log", "The newest lines of the engine log: errors, warnings and script prints (log.read).", "application/json", "log.read"},
     {"okay://commands", "command-reference", "Command reference", "Every automation command with its parameters and what it returns, as Markdown.", "text/markdown", ""},
+    {"okay://model/guide", "modeling-guide", "Modeling guide", "How to model here in few calls: directions and units, faces and pick rules, and the build, inspect, fix, change order (model.guide).", "application/json", "model.guide"},
 };
 
 struct PromptArg { const char* name; const char* description; bool required; };
@@ -200,10 +201,11 @@ const std::vector<PromptDef>& Prompts() {
         {"build_level", "Build a level from a description", "Plan and build a level in the open scene from a description, one undoable step at a time.",
          {{"description", "What the level should be: its layout, mood, gameplay.", true}, {"style", "A look to aim for (low poly, cartoon, realistic ...).", false}},
          "Build a level in the open OkaySpace scene: {description}{style}\n\n"
-         "First read the scene (scene_hierarchy, or the okay://scene/hierarchy resource) and write a short numbered plan. Then build it with "
-         "object_create, transform_set, component_add / component_set, material_create / material_assign, terrain_stroke and prefab_instantiate. "
-         "Every edit is one undo step. Check your work with viewport_screenshot and scene_validate, fix what is wrong, and finish with a short "
-         "summary of what you made."},
+         "First read the scene (world_objects) and write a short numbered plan with sizes in metres. Then build it in few calls: "
+         "world_place for many things at once (kind, position, rotation, scale, color, onGround), terrain_stroke and world_scatter for land and "
+         "plants, scene_environment for sky, fog and light, component_set for details. Every call is one undo step. Then check and look: "
+         "world_check (world_fix settles floating and sunk things), viewport_screenshot with frame scene from side top and side corner. Fix what "
+         "is wrong and look again until the check is clean and the pictures look right. Finish with a short summary of what you made."},
         {"fix_validation", "Fix the scene's problems", "Find what the Problems panel reports for the open scene and fix each one.", {},
          "Run scene_validate on the open OkaySpace scene (or read okay://scene/problems). For each problem, find its cause with scene_find, "
          "object_inspect and component_get, fix it with the smallest change (component_set, object_delete, vs_* for graph problems), and run "
@@ -213,6 +215,16 @@ const std::vector<PromptDef>& Prompts() {
          "Play-test the open OkaySpace scene: {goal}\n\nStart Play (play_start), drive it with play_step (keys, frames), read the state with "
          "object_inspect, physics_bodies and log_read, take a viewport_screenshot where it helps, then play_stop. Report what worked, what did "
          "not, and any errors from the log."},
+        {"modeling", "Make a model", "Make a 3D model in few calls: build it from a recipe, inspect it, fix what is safe, change single features, inspect again.",
+         {{"what", "What to make, with its real size if known (a dining chair 0.9 m high ...).", true}},
+         "Make this model in the open OkaySpace scene: {what}\n\n"
+         "Work in few calls with short answers (read okay://model/guide once if unsure). 1. Build it in one call: model_recipe_make with a part "
+         "graph (each part: name, shape, size in metres, at from the model's foot, color; +y up, +z forward), or model_template_make / "
+         "model_character_make when a template or body plan fits. 2. model_inspect with as (the real thing's kind) and the budget: it answers the "
+         "score and the three worst problems with where and the fix. 3. model_fix for the safe fixes (one undo step). 4. Change what is still "
+         "wrong one feature at a time (model_recipe_edit, model_part_edit), never rebuilding the whole model, and model_inspect again. "
+         "5. model_views with sides front and cells 24 only when the numbers do not tell you enough. Stop when model_inspect has no broken or "
+         "off problems, and say the final score and what is left."},
         {"tidy_hierarchy", "Tidy the hierarchy", "Group and rename the open scene's objects so the Hierarchy reads well.", {},
          "Tidy the open OkaySpace scene's Hierarchy: read it (scene_hierarchy), group related objects under clearly named empty parents "
          "(object_create kind empty, object_reparent keepWorld true), give unclear names plain ones (object_rename), and change nothing else. "
@@ -361,13 +373,16 @@ json::Value McpServer::HandleOne(const json::Value& msg, bool& reply, bool inBat
         res.Set("protocolVersion", json::Value::Str(m_version));
         res.Set("capabilities", std::move(caps));
         res.Set("serverInfo", std::move(info));
+        // The units, shapes and build loop told to every client (the command table's world notes; none for a table
+        // that was given none).
+        const std::string notes = m_registry.WorldNotes();
         res.Set("instructions", json::Value::Str(m_opt.instructions.empty()
             ? std::string("Every engine and editor command of OkayEngine is a tool. Objects are named by their id (a GUID "
                           "from scene_hierarchy), a path such as Parent/Child, or a unique name. Edits are one undo step "
                           "each (undo_undo / undo_redo). automation_describe gives any command's full description. Long commands "
                           "(build_run, a long play_step, light_bake, nav_bake) report progress and can be cancelled. The resources "
                           "okay://scene/hierarchy, okay://scene/problems, okay://project/files, okay://console/log and okay://commands "
-                          "describe the open project.")
+                          "describe the open project.") + (notes.empty() ? std::string() : "\n" + notes)
             : m_opt.instructions));
         return RpcResult(idv, std::move(res));
     }

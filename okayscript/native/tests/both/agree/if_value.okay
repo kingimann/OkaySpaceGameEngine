@@ -1,0 +1,25 @@
+// `if (c) a else b` gives a value on both sides (design note 143), with `else if` chains, in a `return`, an argument, a
+// declaration and a lambda.
+function Sign(long v) -> int {
+    return if (v < 0) -1 else if (v == 0) 0 else 1
+}
+print(Sign(-5))
+print(Sign(0))
+print(Sign(9))
+long a = 3
+long b = 7
+var m = if (a > b) a else b
+print(m)
+string_view s = if (m > 5) "big" else "small"
+print(s)
+print(if (a == 3) "three" else "other")
+var half = (long n) => if (n % 2 == 0) n / 2 else n
+print(half(10))
+print(half(7))
+function Loud() -> long {
+    print("worked out")
+    return 1
+}
+long picked = if (a < b) a * 10 else Loud()
+print(picked)
+print(if (a > b) a * 10 else Loud())

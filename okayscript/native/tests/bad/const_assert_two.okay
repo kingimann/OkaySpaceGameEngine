@@ -1,0 +1,10 @@
+module const_assert_two
+
+// design notes 116.4 and 117: every module-level check that fails is reported in one run
+const int SIZE = 4
+const assert(SIZE == 8, "the size is 8")
+const assert(SIZE > 100, "the size is over 100")
+
+function main() {
+    print(SIZE)
+}

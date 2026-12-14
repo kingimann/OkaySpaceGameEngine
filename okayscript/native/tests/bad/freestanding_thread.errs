@@ -1,0 +1,6 @@
+bad/freestanding_thread.okay:8:19: error OS2241: a --freestanding program has no operating system layer: this reaches `okay.thread.SpawnBlock`, then `okay.mem.Alloc`, then `okay.mem.OsMap`, which makes the `mmap` system call (writing, files, the heap, threads and time need the operating system)
+        var t = spawn Work()
+                      ^
+bad/freestanding_thread.okay:9:7: error OS2241: a --freestanding program has no operating system layer: this reaches `okay.thread.Handle<NoResult>.Join`, then `okay.thread.Release`, which makes the `munmap` system call (writing, files, the heap, threads and time need the operating system)
+        t.Join()
+          ^

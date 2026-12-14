@@ -1,0 +1,1 @@
+bad/bit_function_rotate_one.okay:7:16: error OS2005: `math.RotateRight` takes 2 arguments, got 1

@@ -1,0 +1,10 @@
+// wasm32: a struct crosses to JavaScript only in C's layout: numbers, bool, pointers and structs of them (OS2041;
+// docs/design/okayscript_wasm.md section 5). Text inside one has no C layout.
+struct Named {
+    public string_view name
+    public double size
+}
+
+export "C" function SizeOf(Named n) -> double {
+    return n.size
+}

@@ -1,0 +1,106 @@
+id | name | team | score
+1 | 'ann' | 1 | 30
+2 | 'bob' | 1 | 10
+3 | 'cy' | 2 | 25
+4 | 'dee' | NULL | 5
+5 | 'eve' | 2 | 40
+name | team
+'ann' | 'red'
+'bob' | 'red'
+'cy' | 'blue'
+'eve' | 'blue'
+name | name
+'bob' | 'red'
+'dee' | NULL
+team | n | sum(score) | avg(score) | max(name)
+NULL | 1 | 5 | 5.0 | 'dee'
+1 | 2 | 40 | 20.0 | 'bob'
+2 | 2 | 65 | 32.5 | 'eve'
+name | count(p.id)
+'green' | 0
+name
+'ann'
+'bob'
+name | (SELECT name FROM team WHERE id = player.team)
+'bob' | 'red'
+'cy' | 'blue'
+count(*) | count(team) | count(DISTINCT team) | total(score) | group_concat(name, '-')
+5 | 4 | 2 | 110.0 | 'ann-bob-cy-dee-eve'
+1 + 2 * 3 | 7 / 2 | 7 % 3 | 7.0 / 2 | 'a' || 'b' | -5 | abs(-3) | lower('AbC') | length('héllo') | substr('hello', 2, 3) | typeof(1.5) | coalesce(NULL, 2) | 9223372036854775807 + 1
+7 | 3 | 1 | 3.5 | 'ab' | -5 | 3 | 'abc' | 5 | 'ell' | 'real' | 2 | 9.223372036854776e18
+CASE WHEN 1 > 2 THEN 'x' ELSE 'y' END | CASE 3 WHEN 3 THEN 'three' END | CAST('12abc' AS INTEGER) | CAST(3.9 AS INTEGER) | NULL IS NULL | 5 BETWEEN 1 AND 10 | 'abc' LIKE 'A_C' | round(2.567, 2) | replace('aXbX', 'X', '-') | instr('hello', 'll') | hex('AB') | upper(NULL)
+'y' | 'three' | 12 | 3 | 1 | 1 | 1 | 2.57 | 'a-b-' | 3 | '4142' | NULL
+name
+'bob'
+'cy'
+'eve'
+team
+NULL
+1
+2
+name
+'ann'
+'blue'
+'cy'
+'eve'
+'green'
+'red'
+id
+3
+name | score
+'cy' | 25
+'eve' | 40
+typeof(score) | score
+'integer' | 40
+error: constraint failed (SQLITE_CONSTRAINT): CHECK constraint failed: score >= 0
+error: constraint failed (SQLITE_CONSTRAINT): UNIQUE constraint failed: team.name
+error: constraint failed (SQLITE_CONSTRAINT): NOT NULL constraint failed: player.name
+
+
+id | name
+2 | 'blue'
+3 | 'green'
+9 | 'red'
+
+id | name
+2 | 'blue'
+3 | 'green'
+9 | 'red2'
+name | score
+'ann' | 31
+'bob' | 11
+id | name | team | score
+4 | 'dee' | NULL | 5
+name | seq
+'player' | 5
+error: SQLITE_ERROR: no such column: nope
+error: SQLITE_ERROR: near "SELEC": syntax error
+error: SQLITE_ERROR: no such table: missing
+4
+107
+name | level
+'ann' | 1
+'bob' | 1
+'cy' | 1
+'eve' | 1
+id | name
+2 | 'blue'
+3 | 'green'
+9 | 'red2'
+cid | name | type | notnull | dflt_value | pk
+0 | 'id' | 'INTEGER' | 0 | NULL | 1
+1 | 'name' | 'TEXT' | 1 | NULL | 0
+2 | 'team' | 'INTEGER' | 0 | NULL | 0
+3 | 'score' | 'INTEGER' | 0 | '0' | 0
+4 | 'level' | 'INTEGER' | 0 | '1' | 0
+integrity_check
+'ok'
+column1 | column2
+1 | 'a'
+2 | 'b'
+name
+'side'
+'sqlite_autoindex_side_1'
+'sqlite_sequence'
+'player'
+'player_team'

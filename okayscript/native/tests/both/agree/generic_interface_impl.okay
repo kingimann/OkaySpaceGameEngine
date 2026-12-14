@@ -1,0 +1,23 @@
+// A struct implements a generic interface with its type arguments (T-42), and a value of it is given where the
+// interface with those arguments is wanted.
+interface Source<T> {
+    function Next(ref this) -> T
+}
+
+struct Counter : Source<long> {
+    public long n
+    public function Next(ref this) -> long {
+        n += 1
+        return n
+    }
+}
+
+function Twice(Counter c) -> long {
+    var copy = c
+    return copy.Next() + copy.Next()
+}
+
+var c = Counter { n = 0 }
+print(c.Next())
+print(c.Next())
+print(Twice(c))

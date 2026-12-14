@@ -407,7 +407,7 @@ void DrawAndroidPage(BuildWindowCtx& c) {
             else PathLine(kGood, "Done. APK: ", st.apk, "");
         }
         if (st.logcat && ImGui::SmallButton("Stop the log")) andr::Stop();
-        ImGui::BeginChild("##andlog", ImVec2(0, 180), ImGuiChildFlags_Borders);
+        ImGui::BeginChild("##andlog", ImVec2(0, UiPx(180)), ImGuiChildFlags_Borders);
         const size_t from = st.log.size() > 300 ? st.log.size() - 300 : 0;
         for (size_t i = from; i < st.log.size(); ++i) {
             const std::string& l = st.log[i];

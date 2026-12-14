@@ -1,0 +1,1 @@
+bad/void_ptr_index.okay:10:16: error OS2263: indexing (`p[i]`) needs to know what the pointer points at, and a `ptr<void>` does not say: convert it first (`p as ptr<T>`)

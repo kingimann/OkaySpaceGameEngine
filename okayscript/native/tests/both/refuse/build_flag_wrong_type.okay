@@ -1,0 +1,3 @@
+// design notes 157 and 195, both sides: the value a `-D` gives must suit the constant's type (the .flags file)
+const long LEVEL = 2
+print(LEVEL)

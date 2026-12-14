@@ -11,6 +11,7 @@
 #include <iostream>
 #include <charconv>
 #include <limits>
+#include <cmath>
 #include <locale>
 #include "okay/Animation/HumanoidLibrary.hpp"
 #include "okay/Animation/HumanoidActions.hpp"
@@ -351,11 +352,15 @@ void RegisterBuiltinComponentSerializers() {
         for (auto* w : go.GetComponents<Water>()) {
             const Water d;   // a fresh one: write the record only when something differs from it
             if (w->style == d.style && w->waveDirection == d.waveDirection && w->waveSteepness == d.waveSteepness &&
-                w->waveCount == d.waveCount && w->waveSeed == d.waveSeed && w->current.x == d.current.x && w->current.y == d.current.y) continue;
+                w->waveCount == d.waveCount && w->waveSeed == d.waveSeed && w->current.x == d.current.x && w->current.y == d.current.y &&
+                w->spectrumKind == d.spectrumKind && w->windSpeed == d.windSpeed && w->fetch == d.fetch && w->patchSize == d.patchSize &&
+                w->choppiness == d.choppiness && w->spectrumScale == d.spectrumScale) continue;
             out << "  waterwaves";
             KvOut k{out};
             k("style", (int)w->style)("dir", w->waveDirection)("steep", w->waveSteepness)("count", w->waveCount)
-             ("seed", w->waveSeed)("curx", w->current.x)("cury", w->current.y);
+             ("seed", w->waveSeed)("curx", w->current.x)("cury", w->current.y)
+             ("spk", w->spectrumKind)("wind", w->windSpeed)("fetch", w->fetch)("patch", w->patchSize)("chop", w->choppiness)
+             ("spsc", w->spectrumScale);
             out << "\n";
         }
     };
@@ -367,7 +372,14 @@ void RegisterBuiltinComponentSerializers() {
         int style = 0;
         k.i("style", style); k.f("dir", w->waveDirection); k.f("steep", w->waveSteepness); k.i("count", w->waveCount);
         k.i("seed", w->waveSeed); k.f("curx", w->current.x); k.f("cury", w->current.y);
-        w->style = style == 1 ? Water::WaveStyle::Ocean : style == 2 ? Water::WaveStyle::Calm : Water::WaveStyle::Classic;
+        k.i("spk", w->spectrumKind); k.f("wind", w->windSpeed); k.f("fetch", w->fetch); k.f("patch", w->patchSize);
+        k.f("chop", w->choppiness); k.f("spsc", w->spectrumScale);
+        w->style = style == 1 ? Water::WaveStyle::Ocean : style == 2 ? Water::WaveStyle::Calm
+                 : style == 3 ? Water::WaveStyle::Spectrum : Water::WaveStyle::Classic;
+        auto fin = [](float& v, float lo, float hi, float fallback) { if (!std::isfinite(v)) v = fallback; v = std::min(hi, std::max(lo, v)); };
+        w->spectrumKind = w->spectrumKind == 0 ? 0 : 1;
+        fin(w->windSpeed, 0.5f, 60.0f, 10.0f); fin(w->fetch, 0.1f, 10000.0f, 200.0f); fin(w->patchSize, 4.0f, 4000.0f, 120.0f);
+        fin(w->choppiness, 0.0f, 3.0f, 1.0f); fin(w->spectrumScale, 0.0f, 20.0f, 1.0f);
         if (!std::isfinite(w->waveDirection)) w->waveDirection = 0.0f;
         if (!std::isfinite(w->waveSteepness)) w->waveSteepness = 0.5f;
         w->waveSteepness = std::min(1.0f, std::max(0.0f, w->waveSteepness));
@@ -388,6 +400,8 @@ void RegisterBuiltinComponentSerializers() {
                 w->clarity == def.clarity && w->assumedDepth == def.assumedDepth && w->foamAmount == def.foamAmount &&
                 w->shoreFoamWidth == def.shoreFoamWidth && w->scatter == def.scatter && w->ripples == def.ripples &&
                 w->rippleSize == def.rippleSize && w->lodRings == def.lodRings && w->infinite == def.infinite &&
+                w->foamThreshold == def.foamThreshold && w->causticStrength == def.causticStrength &&
+                w->causticDepth == def.causticDepth && w->refractionStrength == def.refractionStrength &&
                 sameCol(w->shallowColor, def.shallowColor) && sameCol(w->deepColor, def.deepColor) && sameCol(w->foamColor, def.foamColor)) continue;
             out << "  watervis";
             KvOut k{out};
@@ -395,7 +409,8 @@ void RegisterBuiltinComponentSerializers() {
              ("clar", w->clarity)("adep", w->assumedDepth).col("fm", w->foamColor)
              ("foam", w->foamAmount)("shore", w->shoreFoamWidth)
              ("scat", w->scatter)("rip", w->ripples)("ripsz", w->rippleSize).b("lod", w->lod)("rings", w->lodRings)
-             .b("inf", w->infinite).b("inter", w->interactive).b("under", w->underwaterEffect).b("bub", w->bubbles);
+             .b("inf", w->infinite).b("inter", w->interactive).b("under", w->underwaterEffect).b("bub", w->bubbles)
+             ("fthr", w->foamThreshold)("caus", w->causticStrength)("causd", w->causticDepth)("refr", w->refractionStrength);
             out << "\n";
         }
     };
@@ -411,11 +426,14 @@ void RegisterBuiltinComponentSerializers() {
         k.f("scat", w->scatter); k.f("rip", w->ripples); k.f("ripsz", w->rippleSize);
         k.b("lod", w->lod); k.i("rings", w->lodRings); k.b("inf", w->infinite); k.b("inter", w->interactive);
         k.b("under", w->underwaterEffect); k.b("bub", w->bubbles);
+        k.f("fthr", w->foamThreshold); k.f("caus", w->causticStrength); k.f("causd", w->causticDepth); k.f("refr", w->refractionStrength);
         w->seaState = std::min(4, std::max(0, w->seaState));
         w->lodRings = std::min(8, std::max(1, w->lodRings));
         fin(w->clarity, 0.05f, 200.0f, 6.0f); fin(w->assumedDepth, 0.0f, 10000.0f, 12.0f); fin(w->foamAmount, 0.0f, 1.0f, 0.5f);
         fin(w->shoreFoamWidth, 0.0f, 50.0f, 1.2f); fin(w->scatter, 0.0f, 1.0f, 0.4f); fin(w->ripples, 0.0f, 1.0f, 0.0f);
         fin(w->rippleSize, 0.05f, 20.0f, 1.0f);
+        fin(w->foamThreshold, -2.0f, 2.0f, 0.45f); fin(w->causticStrength, 0.0f, 4.0f, 0.8f); fin(w->causticDepth, 0.05f, 200.0f, 3.0f);
+        fin(w->refractionStrength, 0.0f, 2.0f, 1.0f);
         for (float* c : {&w->shallowColor.r, &w->shallowColor.g, &w->shallowColor.b, &w->shallowColor.a, &w->deepColor.r, &w->deepColor.g,
                          &w->deepColor.b, &w->deepColor.a, &w->foamColor.r, &w->foamColor.g, &w->foamColor.b, &w->foamColor.a}) fin(*c, 0.0f, 1000.0f, 0.5f);
         if (w->realisticLook || w->lod) w->Apply();     // the look decides the material colour, normal map and mesh
@@ -743,10 +761,12 @@ void RegisterBuiltinComponentSerializers() {
         KvOut k{out};
         if (which > 0) k("i", which);   // the first terrain omits it: an older file has no index
         k("n", (int)t->layers.size())("res", t->splatResolution);
+        if (t->layerHeightBlend > 0.0f) k("hb", t->layerHeightBlend);   // round 13: only when set (older files have none)
         for (std::size_t i = 0; i < t->layers.size(); ++i) {
             const std::string p = "l" + std::to_string(i);
             const TerrainLayer& l = t->layers[i];
             k.str((p + "n").c_str(), l.name).str((p + "t").c_str(), l.texture).col((p + "c").c_str(), l.tint)((p + "s").c_str(), l.tiling);
+            if (!l.normalMap.empty()) k.str((p + "nm").c_str(), l.normalMap);   // round 14: only when set
         }
         k.str("w", t->EncodeSplat());
         out << "\n";
@@ -762,6 +782,9 @@ void RegisterBuiltinComponentSerializers() {
         int n = 0;
         k.i("n", n); k.i("res", t->splatResolution);
         t->splatResolution = std::min(4096, std::max(64, t->splatResolution));
+        t->layerHeightBlend = 0.0f;
+        k.f("hb", t->layerHeightBlend);
+        t->layerHeightBlend = std::isfinite(t->layerHeightBlend) ? std::min(1.0f, std::max(0.0f, t->layerHeightBlend)) : 0.0f;
         n = std::min(n, Terrain::kMaxLayers);
         t->layers.clear();
         for (int i = 0; i < n; ++i) {
@@ -769,6 +792,7 @@ void RegisterBuiltinComponentSerializers() {
             TerrainLayer l;
             k.str((p + "n").c_str(), l.name); k.str((p + "t").c_str(), l.texture);
             k.col((p + "c").c_str(), l.tint); k.f((p + "s").c_str(), l.tiling);
+            k.str((p + "nm").c_str(), l.normalMap);
             t->layers.push_back(l);
         }
         t->ResetSplatPublic();
@@ -856,6 +880,9 @@ void RegisterBuiltinComponentSerializers() {
         out << "  decal";
         KvOut{out}.str("tex", d->texture).col("t", d->tint)("x", d->size.x)("y", d->size.y)("z", d->size.z)
             ("angle", d->maxAngle)("lift", d->lift);
+        if (!d->normalMap.empty()) KvOut{out}.str("nmap", d->normalMap)("nstr", d->normalStrength);
+        if (d->roughness >= 0.0f) KvOut{out}("rough", d->roughness);
+        if (d->angleFade != 15.0f || d->fadeDistance != 0.0f) KvOut{out}("afade", d->angleFade)("fdist", d->fadeDistance);
         out << "\n";
         }
     };
@@ -864,6 +891,11 @@ void RegisterBuiltinComponentSerializers() {
         KvIn k(in);
         k.str("tex", d->texture); k.col("t", d->tint); k.f("x", d->size.x); k.f("y", d->size.y); k.f("z", d->size.z);
         k.f("angle", d->maxAngle); k.f("lift", d->lift);
+        k.str("nmap", d->normalMap); k.f("nstr", d->normalStrength); k.f("rough", d->roughness);
+        k.f("afade", d->angleFade); k.f("fdist", d->fadeDistance);
+        if (!std::isfinite(d->roughness) || d->roughness > 1.0f) d->roughness = -1.0f;
+        if (!std::isfinite(d->angleFade) || d->angleFade < 0.0f) d->angleFade = 15.0f;
+        if (!std::isfinite(d->fadeDistance) || d->fadeDistance < 0.0f) d->fadeDistance = 0.0f;
     };
     ComponentSerializerRegistry::Register(std::move(dec));
 
@@ -1003,7 +1035,7 @@ void RegisterBuiltinComponentSerializers() {
     };
     ComponentSerializerRegistry::Register(std::move(tbtn));
     // Last, so every record written before keeps its place. Saved from their PropertyRegistry entries, no code of their own (none of them was saved before).
-    for (const char* type : {"CheckpointTrigger", "TimedDestroy", "NetworkAvatarMotion", "Ragdoll"})   // (Ragdoll: record `activeragdoll`)
+    for (const char* type : {"CheckpointTrigger", "TimedDestroy", "NetworkAvatarMotion", "Ragdoll", "ReflectionProbe"})   // (Ragdoll: record `activeragdoll`)
         ComponentSerializerRegistry::RegisterFromProperties(type);
 }
 } // namespace detail

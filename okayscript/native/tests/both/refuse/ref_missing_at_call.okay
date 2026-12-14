@@ -1,0 +1,7 @@
+// A `ref` parameter needs `ref` at the call (OS2048, design note 139).
+function Inc(ref int n) {
+    n += 1
+}
+int x = 1
+Inc(x)
+print(x)

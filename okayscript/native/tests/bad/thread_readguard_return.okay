@@ -1,0 +1,13 @@
+module thread_readguard_return
+import okay.sync
+
+// A ReadGuard returned from the function that took it would outlive its RwLock (here a local one): refused, as a Guard.
+function Get() -> sync.ReadGuard<long> {
+    var l = sync.RwLock<long>(5)
+    return l.Read()
+}
+
+function main() {
+    var g = Get()
+    print(g.Get())
+}

@@ -1,0 +1,1 @@
+bad/type_alias_primitive.okay:3:6: error OS2261: `int` is a type of the language: give the alias another name

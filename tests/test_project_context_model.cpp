@@ -512,6 +512,50 @@ int main() {
         CHECK(LaunchRefusal("a/b.txt").empty() && !LaunchRefusal("a/b.EXE").empty());
     }
 
+    // ---- native text and the database's UTF-8 (ToNative, FromNative) ----
+    // The Project panel holds native paths and the asset database UTF-8 ones. On Windows the native text is the ANSI code page: the
+    // panel passed it straight to the database, so a folder named "Café" or "日本" was not found (an empty folder), and a name the code
+    // page cannot hold threw while the panel was drawn. These must hold on every system (Linux: both sides are the same text).
+    {
+        using namespace okaypb::paths;
+        const std::string latin = "C:/Proj/Assets/Caf\xC3\xA9 \xC3\xBCn\xC3\xAF/na\xC3\xAFve.png";      // Café ünï/naïve.png
+        const std::string cjk   = "C:/Proj/Assets/\xE6\x97\xA5\xE6\x9C\xAC/\xE6\x97\xA5.png";              // 日本/日.png
+        const std::string ascii = "C:/Proj/Assets/Models/hero.obj";
+        for (const std::string& u : {latin, cjk, ascii}) {
+            std::string native;
+            bool threw = false;
+            try { native = ToNative(u); } catch (...) { threw = true; }
+            CHECK(!threw);                                 // never throws, whatever the code page
+            CHECK(!native.empty());
+            CHECK(FromNative(native) == u);                // and comes back to the same database text
+        }
+        CHECK(ToNative(ascii).find("hero.obj") != std::string::npos);
+        CHECK(IsMultiByteUtf8("Caf\xC3\xA9") && IsMultiByteUtf8("\xE6\x97\xA5"));
+        CHECK(!IsMultiByteUtf8("Caf\xE9"));               // ANSI text with an accent is not UTF-8
+        CHECK(!IsMultiByteUtf8("plain"));                  // nothing over 127: not "multi-byte"
+        CHECK(!IsMultiByteUtf8("\xC3"));                   // cut short
+        CHECK(!IsMultiByteUtf8("\xC0\x80"));               // overlong
+        CHECK(!IsMultiByteUtf8("\xED\xA0\x80"));           // a surrogate
+    }
+    // ---- names typed in the New scene / New script dialogs (Utf8Stem, Utf8FileName) ----
+    // The panel took the stem with path::string(): on Windows that is the ANSI code page and throws for "日本", which stopped the editor
+    // when a scene or script got a non-Latin name; an accented name became a garbled scene name or script class.
+    {
+        using namespace okaypb::paths;
+        bool threw = false;
+        std::string stem, file, stem2;
+        try {
+            stem  = Utf8Stem("\xE6\x97\xA5\xE6\x9C\xAC.okayscene");                          // 日本.okayscene
+            file  = Utf8FileName("C:/Proj/Assets/Caf\xC3\xA9/\xE6\x97\xA5.png");               // Café/日.png
+            stem2 = Utf8Stem("Caf\xC3\xA9 Level.okayscene");
+        } catch (...) { threw = true; }
+        CHECK(!threw);
+        CHECK(stem == "\xE6\x97\xA5\xE6\x9C\xAC");
+        CHECK(file == "\xE6\x97\xA5.png");
+        CHECK(stem2 == "Caf\xC3\xA9 Level");
+        CHECK(Utf8Stem("NewScript.okay") == "NewScript" && Utf8FileName("Assets") == "Assets" && Utf8Stem("") == "");
+    }
+
     // ---- path text: Normalize, SameOrInside, Outermost, NearestFolder ----
     {
         // On Windows "/a/b" has no drive, so Normalize makes it "D:/a/b" (the current drive): spell the paths with it.

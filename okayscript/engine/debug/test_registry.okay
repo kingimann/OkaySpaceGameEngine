@@ -1,0 +1,555 @@
+module engine.debug.test_registry
+import okay.text as tx
+import engine.core.text_util as tu
+import engine.okayinput.text_bytes as tb
+import engine.debug.debug_util as du
+
+// The play-mode test runner's text side in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and
+// automation"; design note 107 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/src/Testing/TestRegistry.cpp (okay::testing): the name patterns (`*` any run, `?` any one byte, a pattern with
+// neither a substring), Select (sorted by suite, then name, stably), the console's result lines with their details and
+// the summary, RenderTextReport, RenderJUnitXml, and RunMain's command line over a list of tests whose outcomes are
+// given as data. What stays C++: running a test body (std::function, exceptions, the clock), TestContext's thread slot and
+// writing the report files (here each file's write result is an input). tests/okayscript_compare/interop/
+// debug_tests_compare.cpp checks both give the same answers. Written from our own C++; our own code.
+
+public const int PASSED = 0
+public const int FAILED = 1
+public const int ERRORED = 2
+public const int SKIPPED = 3
+
+public struct Failure : Copying {
+    public string message
+    public string file
+    public int line
+}
+
+// A registered test: its suite and name (the runner's TestCase without the body).
+public struct Case : Copying {
+    public string suite
+    public string name
+}
+
+public struct Result : Copying {
+    public string suite
+    public string name
+    public string file
+    public int line
+    public int status
+    public double seconds
+    public List<Failure> failures
+    public List<string> notes
+    public string skipReason
+    public string error
+}
+
+public function FullName(string_view suite, string_view name) -> string {
+    string s = string(suite)
+    s.PushByte(46)
+    s.Append(name)
+    return s
+}
+
+// ---- patterns
+
+// The glob match on C strings (both end at a NUL byte, as c_str() does): one way back, to the last '*'.
+function GlobMatch(string_view p, string_view s) -> bool {
+    unsigned long pi = 0
+    unsigned long si = 0
+    long star = -1
+    unsigned long resume = 0
+    while (si < s.length) {
+        if (pi < p.length && p[pi] == 42) {
+            star = pi as long
+            pi++
+            resume = si
+        } else if (pi < p.length && (p[pi] == 63 || p[pi] == s[si])) {
+            pi++
+            si++
+        } else if (star >= 0) {
+            pi = (star as unsigned long) + 1
+            resume++
+            si = resume
+        } else {
+            return false
+        }
+    }
+    while (pi < p.length && p[pi] == 42) { pi++ }
+    return pi == p.length
+}
+
+// TestRegistry::Matches.
+public function Matches(string_view pattern, string_view fullName) -> bool {
+    if (pattern.length == 0) { return false }
+    bool wild = false
+    for (unsigned long i = 0; i < pattern.length; i++) {
+        if (pattern[i] == 42 || pattern[i] == 63) { wild = true }
+    }
+    if (!wild) { return tx.Contains(fullName, pattern) }
+    return GlobMatch(tb.CStr(pattern), tb.CStr(fullName))
+}
+
+function AnyMatches(List<string> patterns, string_view full) -> bool {
+    for (unsigned long i = 0; i < patterns.Length(); i++) {
+        if (Matches(patterns[i], full)) { return true }
+    }
+    return false
+}
+
+// The indexes of the cases that match an `include` pattern (all when there is none) and no `exclude` one, by suite then
+// name (equal ones in registration order).
+public function Select(List<Case> cases, List<string> include, List<string> exclude) -> List<unsigned long> {
+    List<unsigned long> out = List<unsigned long>()
+    for (unsigned long i = 0; i < cases.Length(); i++) {
+        string full = FullName(cases[i].suite, cases[i].name)
+        if (include.Length() > 0 && !AnyMatches(include, full)) { continue }
+        if (AnyMatches(exclude, full)) { continue }
+        out.Push(i)
+    }
+    out.SortBy((unsigned long a, unsigned long b) => CaseBefore(cases, a, b))
+    return out
+}
+function CaseBefore(List<Case> cases, unsigned long a, unsigned long b) -> bool {
+    if (cases[a].suite != cases[b].suite) { return cases[a].suite < cases[b].suite }
+    if (cases[a].name != cases[b].name) { return cases[a].name < cases[b].name }
+    return a < b   // stable
+}
+
+// ---- text
+
+// Whole milliseconds, rounded half up (SafeInt64: NaN is 0, out of range saturates; OkayScript's cast does the same).
+function Millis(double seconds) -> long { return (seconds * 1000.0 + 0.5) as long }
+
+// The detail lines under a result: failures, the exception, the skip reason, and the notes (when something went wrong,
+// or verbose).
+public function AppendDetails(ref string out, Result r, bool verbose) {
+    for (unsigned long i = 0; i < r.failures.Length(); i++) {
+        ref var f = r.failures.Get(i)
+        out.Append("    ")
+        if (f.file.Length() > 0) {
+            out.Append(f.file)
+            out.PushByte(58)
+            out.AppendI64(f.line as long)
+            out.Append(": ")
+        }
+        out.Append(f.message)
+        out.PushByte(10)
+    }
+    if (r.status == ERRORED) {
+        out.Append("    exception: ")
+        out.Append(r.error)
+        out.PushByte(10)
+    }
+    if (r.status == SKIPPED && r.skipReason.Length() > 0) {
+        out.Append("    reason: ")
+        out.Append(r.skipReason)
+        out.PushByte(10)
+    }
+    if (verbose || r.status == FAILED || r.status == ERRORED) {
+        for (unsigned long i = 0; i < r.notes.Length(); i++) {
+            out.Append("    | ")
+            out.Append(r.notes[i])
+            out.PushByte(10)
+        }
+    }
+}
+
+public function ResultLine(ref string out, Result r) {
+    out.Append(if (r.status == PASSED) "[       OK ]" else if (r.status == FAILED) "[  FAILED  ]"
+               else if (r.status == ERRORED) "[  ERROR   ]" else "[  SKIPPED ]")
+    out.PushByte(32)
+    out.Append(FullName(r.suite, r.name))
+    out.Append(" (")
+    out.AppendI64(Millis(r.seconds))
+    out.Append(" ms)\n")
+}
+
+function CountOf(List<Result> results, int status) -> long {
+    long n = 0
+    for (unsigned long i = 0; i < results.Length(); i++) {
+        if (results[i].status == status) { n++ }
+    }
+    return n
+}
+function Plural(ref string out, long n, string_view word) {
+    out.AppendI64(n)
+    out.PushByte(32)
+    out.Append(word)
+    if (n != 1) { out.PushByte(115) }
+}
+
+public function SummaryText(ref string out, List<Result> results, double seconds) {
+    out.Append("[==========] ")
+    Plural(ref out, results.Length() as long, "test")
+    out.Append(" ran (")
+    out.AppendI64(Millis(seconds))
+    out.Append(" ms total)\n[  PASSED  ] ")
+    out.AppendI64(CountOf(results, PASSED))
+    out.PushByte(10)
+    long skipped = CountOf(results, SKIPPED)
+    if (skipped != 0) {
+        out.Append("[  SKIPPED ] ")
+        out.AppendI64(skipped)
+        out.PushByte(10)
+    }
+    long bad = CountOf(results, FAILED) + CountOf(results, ERRORED)
+    if (bad != 0) {
+        out.Append("[  FAILED  ] ")
+        Plural(ref out, bad, "test")
+        out.Append(", listed below:\n")
+        for (unsigned long i = 0; i < results.Length(); i++) {
+            ref var r = results.Get(i)
+            if (r.status == FAILED || r.status == ERRORED) {
+                out.Append("[  FAILED  ] ")
+                out.Append(FullName(r.suite, r.name))
+                out.PushByte(10)
+            }
+        }
+    }
+}
+
+// RenderTextReport: every result's line and details (not verbose), then the summary.
+public function TextReport(List<Result> results, double seconds) -> string {
+    string out = string()
+    for (unsigned long i = 0; i < results.Length(); i++) {
+        ResultLine(ref out, results[i])
+        AppendDetails(ref out, results[i], false)
+    }
+    SummaryText(ref out, results, seconds)
+    return out
+}
+
+// The XML escape of the report: & < > " ' as entities, a control byte XML 1.0 does not allow as '?'.
+function Xml(ref string out, string_view s) {
+    unsafe { tu.XmlEscape(s.Data()[0..s.length], ref out, 63) }
+}
+function Attr(ref string out, string_view name, string_view value) {
+    out.PushByte(32)
+    out.Append(name)
+    out.Append("=\"")
+    Xml(ref out, value)
+    out.PushByte(34)
+}
+function AttrNum(ref string out, string_view name, long value) {
+    out.PushByte(32)
+    out.Append(name)
+    out.Append("=\"")
+    out.AppendI64(value)
+    out.PushByte(34)
+}
+// "%.3f" (numparse::FixedText: a NaN with its sign).
+function AttrSeconds(ref string out, double s) {
+    out.Append(" time=\"")
+    du.AppendFixedText(ref out, s, 3)
+    out.PushByte(34)
+}
+function FailureText(Result r) -> string {
+    string t = string()
+    for (unsigned long i = 0; i < r.failures.Length(); i++) {
+        ref var f = r.failures.Get(i)
+        if (f.file.Length() > 0) {
+            t.Append(f.file)
+            t.PushByte(58)
+            t.AppendI64(f.line as long)
+            t.Append(": ")
+        }
+        t.Append(f.message)
+        t.PushByte(10)
+    }
+    return t
+}
+
+// RenderJUnitXml: one <testsuite> per suite, in the order the suites first appear.
+public function JUnitXml(List<Result> results, double seconds, string_view rootName) -> string {
+    List<string> suites = List<string>()
+    for (unsigned long i = 0; i < results.Length(); i++) {
+        bool seen = false
+        for (unsigned long k = 0; k < suites.Length(); k++) {
+            if (suites[k] == results[i].suite) { seen = true }
+        }
+        if (!seen) { suites.Push(results[i].suite.Copy()) }
+    }
+    string x = string("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites")
+    Attr(ref x, "name", rootName)
+    AttrNum(ref x, "tests", results.Length() as long)
+    AttrNum(ref x, "failures", CountOf(results, FAILED))
+    AttrNum(ref x, "errors", CountOf(results, ERRORED))
+    AttrNum(ref x, "skipped", CountOf(results, SKIPPED))
+    AttrSeconds(ref x, seconds)
+    x.Append(">\n")
+    for (unsigned long si = 0; si < suites.Length(); si++) {
+        long tests = 0
+        long fails = 0
+        long errs = 0
+        long skips = 0
+        double secs = 0.0
+        for (unsigned long i = 0; i < results.Length(); i++) {
+            ref var r = results.Get(i)
+            if (r.suite != suites[si]) { continue }
+            tests++
+            secs = secs + r.seconds
+            if (r.status == FAILED) {
+                fails++
+            } else if (r.status == ERRORED) {
+                errs++
+            } else if (r.status == SKIPPED) {
+                skips++
+            }
+        }
+        x.Append("  <testsuite")
+        Attr(ref x, "name", suites[si])
+        AttrNum(ref x, "tests", tests)
+        AttrNum(ref x, "failures", fails)
+        AttrNum(ref x, "errors", errs)
+        AttrNum(ref x, "skipped", skips)
+        AttrSeconds(ref x, secs)
+        x.Append(">\n")
+        for (unsigned long i = 0; i < results.Length(); i++) {
+            ref var r = results.Get(i)
+            if (r.suite != suites[si]) { continue }
+            x.Append("    <testcase")
+            Attr(ref x, "classname", r.suite)
+            Attr(ref x, "name", r.name)
+            AttrSeconds(ref x, r.seconds)
+            if (r.file.Length() > 0) {
+                Attr(ref x, "file", r.file)
+                AttrNum(ref x, "line", r.line as long)
+            }
+            bool hasNotes = r.notes.Length() > 0
+            if (r.status == PASSED && !hasNotes) {
+                x.Append("/>\n")
+                continue
+            }
+            x.Append(">\n")
+            if (r.status == FAILED) {
+                x.Append("      <failure")
+                Attr(ref x, "message", if (r.failures.Length() == 0) "test failed" else r.failures[0].message.AsStr())
+                x.Append(" type=\"AssertionFailure\">")
+                Xml(ref x, FailureText(r))
+                x.Append("</failure>\n")
+            } else if (r.status == ERRORED) {
+                x.Append("      <error")
+                Attr(ref x, "message", r.error)
+                x.Append(" type=\"Exception\">")
+                string body = r.error.Copy()
+                body.PushByte(10)
+                body.Append(FailureText(r))
+                Xml(ref x, body)
+                x.Append("</error>\n")
+            } else if (r.status == SKIPPED) {
+                x.Append("      <skipped")
+                Attr(ref x, "message", r.skipReason)
+                x.Append("/>\n")
+            }
+            if (hasNotes) {
+                string n = string()
+                for (unsigned long k = 0; k < r.notes.Length(); k++) {
+                    n.Append(r.notes[k])
+                    n.PushByte(10)
+                }
+                x.Append("      <system-out>")
+                Xml(ref x, n)
+                x.Append("</system-out>\n")
+            }
+            x.Append("    </testcase>\n")
+        }
+        x.Append("  </testsuite>\n")
+    }
+    x.Append("</testsuites>\n")
+    return x
+}
+
+// ---- the command line
+
+public function Usage() -> string_view { return "usage: okay-playtest [options] [pattern ...]\n  patterns match \"suite.name\"; `*` and `?` are wildcards, a plain word matches as a substring\n  --list                  list the selected tests and exit\n  --filter=PAT[,PAT...]   run only tests matching a pattern (same as bare patterns)\n  --exclude=PAT[,PAT...]  skip tests matching a pattern\n  --junit=FILE            also write a JUnit XML report\n  --text=FILE             also write the plain text report\n  --verbose, -v           show notes of passing tests too\n  --fail-fast             stop at the first failing test\n  --allow-empty           a filter that selects no test is not an error\nexit code: 0 passed, 1 a test failed, 2 usage error, 3 no test matched\n" }
+
+// What RunMain read from its arguments. `code` is -1 when it goes on to select (and maybe run); else RunMain ends there
+// with that code and `output` (the usage, or what was wrong).
+public struct Plan : Copying {
+    public int code
+    public string output
+    public List<string> include
+    public List<string> exclude
+    public bool list
+    public bool verbose
+    public bool failFast
+    public bool allowEmpty
+    public string junitPath
+    public string textPath
+}
+
+// The pieces of a comma list, empty ones left out.
+function SplitPatterns(string_view list, ref List<string> into) {
+    unsigned long pos = 0
+    while (pos <= list.length) {
+        unsigned long end = pos
+        while (end < list.length && list[end] != 44) { end++ }
+        if (end > pos) { into.Push(string(list.ByteRange(pos, end))) }
+        pos = end + 1
+    }
+}
+
+// `--name=value` or `--name value`: 1 with the value, -1 when the value is missing, 0 for another argument.
+function ValueOf(List<string> args, ref unsigned long i, string_view name, ref string val) -> int {
+    string_view a = args[i].AsStr()
+    if (a.length > name.length && a.ByteRange(0, name.length) == name && a[name.length] == 61) {
+        val = string(a.ByteRange(name.length + 1, a.length))
+        return 1
+    }
+    if (a == name) {
+        if (i + 1 >= args.Length()) { return -1 }
+        i++
+        val = args[i].Copy()
+        return 1
+    }
+    return 0
+}
+
+public function ParseArgs(List<string> args) -> Plan {
+    Plan p = Plan()
+    p.code = -1
+    unsigned long i = 0
+    while (i < args.Length()) {
+        string a = args[i].Copy()
+        string v = string()
+        int got = 0
+        if (a == "--help" || a == "-h") {
+            p.output = string(Usage())
+            p.code = 0
+            return p
+        } else if (a == "--list") {
+            p.list = true
+        } else if (a == "--verbose" || a == "-v") {
+            p.verbose = true
+        } else if (a == "--fail-fast") {
+            p.failFast = true
+        } else if (a == "--allow-empty") {
+            p.allowEmpty = true
+        } else {
+            got = ValueOf(args, ref i, "--filter", ref v)
+            if (got != 0) {
+                if (got < 0) { return Stop(p, "--filter needs a value\n") }
+                SplitPatterns(v, ref p.include)
+            } else {
+                got = ValueOf(args, ref i, "--exclude", ref v)
+                if (got != 0) {
+                    if (got < 0) { return Stop(p, "--exclude needs a value\n") }
+                    SplitPatterns(v, ref p.exclude)
+                } else {
+                    got = ValueOf(args, ref i, "--junit", ref v)
+                    if (got != 0) {
+                        if (got < 0) { return Stop(p, "--junit needs a file\n") }
+                        p.junitPath = v.Copy()
+                    } else {
+                        got = ValueOf(args, ref i, "--text", ref v)
+                        if (got != 0) {
+                            if (got < 0) { return Stop(p, "--text needs a file\n") }
+                            p.textPath = v.Copy()
+                        } else if (a.Length() > 0 && a.AsStr()[0] == 45) {
+                            string m = string("unknown option ")
+                            m.Append(a)
+                            m.PushByte(10)
+                            m.Append(Usage())
+                            return Stop(p, m)
+                        } else {
+                            SplitPatterns(a, ref p.include)
+                        }
+                    }
+                }
+            }
+        }
+        i++
+    }
+    return p
+}
+function Stop(Plan p, string_view why) -> Plan {
+    Plan q = p.Copy()
+    q.output = string(why)
+    q.code = 2
+    return q
+}
+
+// What one test did (the runner's TestResult without its name and file, which the case gives): the C++ gets it by
+// running the body.
+public struct Outcome : Copying {
+    public int status
+    public double seconds
+    public List<Failure> failures
+    public List<string> notes
+    public string skipReason
+    public string error
+}
+
+// The run's printed text: "Running N tests", each test's RUN line, result line and details, then the summary; with
+// failFast it stops after the first failed or errored test. The results run are added to `results`.
+public function RunText(List<Case> cases, List<unsigned long> selected, List<Outcome> outcomes, bool verbose, bool failFast,
+                        double seconds, ref List<Result> results) -> string {
+    string out = string("[==========] Running ")
+    Plural(ref out, selected.Length() as long, "test")
+    out.PushByte(10)
+    for (unsigned long k = 0; k < selected.Length(); k++) {
+        unsigned long i = selected[k]
+        out.Append("[ RUN      ] ")
+        out.Append(FullName(cases[i].suite, cases[i].name))
+        out.PushByte(10)
+        ref var o = outcomes.Get(i)
+        Result r = Result()
+        r.suite = cases[i].suite.Copy()
+        r.name = cases[i].name.Copy()
+        r.status = o.status
+        r.seconds = o.seconds
+        r.failures = o.failures.Copy()
+        r.notes = o.notes.Copy()
+        r.skipReason = o.skipReason.Copy()
+        r.error = o.error.Copy()
+        if ((r.status == PASSED || r.status == SKIPPED) && r.failures.Length() > 0) { r.status = FAILED }
+        ResultLine(ref out, r)
+        AppendDetails(ref out, r, verbose)
+        bool bad = r.status == FAILED || r.status == ERRORED
+        results.Push(r)
+        if (bad && failFast) { break }
+    }
+    SummaryText(ref out, results, seconds)
+    return out
+}
+
+// RunMain over `cases` (with `outcomes[i]` what running case i gives; `seconds` the run's time) and the report files'
+// write results (`junitOk`, `textOk`): the exit code and everything it prints.
+public function RunMain(List<string> args, List<Case> cases, List<Outcome> outcomes, double seconds, bool junitOk, bool textOk,
+                        ref string out) -> int {
+    Plan p = ParseArgs(args)
+    if (p.code >= 0) {
+        out.Append(p.output)
+        return p.code
+    }
+    List<unsigned long> selected = Select(cases, p.include, p.exclude)
+    if (p.list) {
+        for (unsigned long k = 0; k < selected.Length(); k++) {
+            out.Append(FullName(cases[selected[k]].suite, cases[selected[k]].name))
+            out.PushByte(10)
+        }
+        return 0
+    }
+    if (selected.Length() == 0 && !p.allowEmpty) {
+        out.Append("no test matches the filter (")
+        out.AppendU64(cases.Length())
+        out.Append(" registered)\n")
+        return 3
+    }
+    List<Result> results = List<Result>()
+    out.Append(RunText(cases, selected, outcomes, p.verbose, p.failFast, seconds, ref results))
+    int code = if (CountOf(results, FAILED) + CountOf(results, ERRORED) == 0) 0 else 1
+    if (p.junitPath.Length() > 0 && !junitOk) {
+        out.Append("cannot write ")
+        out.Append(p.junitPath)
+        out.PushByte(10)
+        code = 2
+    }
+    if (p.textPath.Length() > 0 && !textOk) {
+        out.Append("cannot write ")
+        out.Append(p.textPath)
+        out.PushByte(10)
+        code = 2
+    }
+    return code
+}

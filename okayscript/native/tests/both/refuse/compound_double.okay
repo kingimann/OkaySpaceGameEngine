@@ -1,0 +1,4 @@
+// `x += 2.5` for a long x (design note 190): natively "expected long, found double".
+long x = 1
+x += 2.5
+print(x)

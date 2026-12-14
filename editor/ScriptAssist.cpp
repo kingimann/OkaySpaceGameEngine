@@ -8,6 +8,7 @@
 #include "ScriptIde.hpp"   // scriptide::FuzzyScore
 #include "MainShared.hpp"          // g_showScriptDocs, g_codeFont, SectionHeader (main.cpp)
 #include "ConsolePanel.hpp"        // ConsoleLog
+#include "EditorWidgets.hpp"       // UiPx, UiEdgeLess: sizes that follow the UI scale
 #include "okay/Lua/Lua.hpp"         // okay::lua::kKeywords
 #include "okay/Lua/LuaScriptVM.hpp" // LuaLanguageWords: the bound engine names and their docs for Lua scripts
 #include "okay/JavaScript/JavaScript.hpp"   // okay::js::kKeywords
@@ -21,7 +22,7 @@ namespace oked {
 // the app. Opened from Help > Scripting Reference or the Script Editor's Docs.
 void DrawScriptDocs() {
     if (!g_showScriptDocs) return;
-    ImGui::SetNextWindowSize(ImVec2(680, 720), ImGuiCond_FirstUseEver);
+    oked::SetFirstUseToolWindowSize(680.0f, 720.0f);   // UI round 17: grows with the UI scale, inside the editor window (audit item 68)
     if (!ImGui::Begin("Scripting Reference", &g_showScriptDocs)) { ImGui::End(); return; }
 
     auto header = [](const char* s) {
@@ -152,16 +153,33 @@ void DrawScriptDocs() {
     ImGui::TextWrapped("OkaySpace scripts are written in OkayScript. Attach a Script component, "
         "then edit it in the Script Editor. A script's fields and functions ARE the component: "
         "no class or base type is needed. The engine calls these by name:");
+    // UI round 21 (audit item 98): the names come from the engine's API table (ScriptReferenceHooks), as a table of two columns
+    // with wrapped text. The lines here named Awake(), Update(), FixedUpdate() and Time.deltaTime, which are not part of the API
+    // and give an error when typed, and were lined up with spaces, which does not line up in this font.
     ImGui::Indent();
-    ImGui::TextDisabled("Awake() / OnEnable() / Start()   once, in that order, when the scene starts");
-    ImGui::TextDisabled("Update()                         every frame (Time.deltaTime = seconds since the last)");
-    ImGui::TextDisabled("FixedUpdate()                    50 times a second, however fast the game draws");
-    ImGui::TextDisabled("OnDisable() / OnDestroy()        when the object is destroyed");
+    if (ImGui::BeginTable("##scripthooks", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoSavedSettings)) {
+        float nameW = 0.0f;
+        for (const ScriptReferenceRow& r : ScriptReferenceHooks()) nameW = std::max(nameW, ImGui::CalcTextSize(r.name.c_str()).x);
+        ImGui::TableSetupColumn("name", ImGuiTableColumnFlags_WidthFixed, nameW + UiPx(16.0f));
+        ImGui::TableSetupColumn("when", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        for (const ScriptReferenceRow& r : ScriptReferenceHooks()) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.80f, 0.90f, 0.74f, 1.0f));   // the colour of a signature below
+            ImGui::TextUnformatted(r.name.c_str());
+            ImGui::PopStyleColor();
+            ImGui::TableNextColumn();
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.66f, 0.69f, 0.75f, 1.0f));   // and of its description
+            ImGui::TextWrapped("%s", r.when.c_str());
+            ImGui::PopStyleColor();
+        }
+        ImGui::EndTable();
+    }
     ImGui::Unindent();
 
     // Live filter so a long, complete reference stays searchable.
     static char s_docFilter[64] = "";
-    ImGui::SetNextItemWidth(-70.0f);
+    ImGui::SetNextItemWidth(UiEdgeLess(70.0f));
     ImGui::InputTextWithHint("##docfilter", "Filter functions (e.g. 'net', 'tween', 'ui_')...",
                              s_docFilter, sizeof(s_docFilter));
     ImGui::SameLine();

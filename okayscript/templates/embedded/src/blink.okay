@@ -1,0 +1,14 @@
+/// The device's logic, with no operating system calls, so `okayscript test` can check it on this machine.
+module blink
+
+/// The light's level (0 to 255) at step `step` of a breathing pattern: up for 256 steps, down for 256.
+public function Level(long step) -> long {
+    long s = step % 512
+    if (s < 0) {
+        s += 512
+    }
+    if (s < 256) {
+        return s
+    }
+    return 511 - s
+}

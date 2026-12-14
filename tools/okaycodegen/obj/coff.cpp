@@ -108,6 +108,13 @@ std::vector<unsigned char> writeCoffObject(const Image& im, const CoffUnwind& un
     data.name = ".data";
     data.bytes = slice(im.dataStart, im.dataEnd);
     data.flags = kData;
+    // Thread-local items (Image::tlsStart): `.tls$`, which the linker puts between the C runtime's `.tls` (its
+    // _tls_start) and `.tls$ZZZ` (_tls_end), so the loader gives each thread a copy (PE Format, "The .tls Section").
+    CoffSection tls;
+    tls.name = ".tls$";
+    tls.bytes = slice(im.tlsStart, im.tlsEnd);
+    tls.flags = kData & ~0x00F00000u;
+    tls.flags |= 0x00500000u;  // ALIGN_16BYTES
 
     std::map<std::string, std::uint32_t> index;
     for (const Image::Pub& p : im.pubs) {
@@ -145,9 +152,15 @@ std::vector<unsigned char> writeCoffObject(const Image& im, const CoffUnwind& un
             } else if (f.at >= im.roStart && f.at < im.roEnd) {
                 r.offset = static_cast<std::uint32_t>(f.at - im.roStart);
                 rdata.relocs.push_back(r);
+            } else if (f.at >= im.tlsStart && f.at < im.tlsEnd) {
+                r.offset = static_cast<std::uint32_t>(f.at - im.tlsStart);
+                tls.relocs.push_back(r);
             }
         } else if (f.at < im.textEnd) {
-            r.type = kRelRel32;  // the field holds 0: the address of the next instruction is the base
+            // IMAGE_REL_AMD64_SECREL (0x0B): the symbol's offset from the start of its section in the image (a
+            // thread-local symbol: from the start of .tls, which is where each thread's copy starts too)
+            // the others: the field holds 0, the address of the next instruction is the base
+            r.type = f.kind == FixKind::SecRel32 ? 0x0B : kRelRel32;
             r.offset = static_cast<std::uint32_t>(f.at);
             text.relocs.push_back(r);
         }
@@ -155,9 +168,9 @@ std::vector<unsigned char> writeCoffObject(const Image& im, const CoffUnwind& un
     // A section with no bytes and no symbol in it is left out, as compilers do: a linker that copies it makes an
     // image section of size 0, and Windows refuses such an image ("not a valid Win32 application", seen on the
     // okaycodegen-run Windows runner). Symbols' section numbers (1-based) follow the sections that stay.
-    CoffSection* all[3] = {&text, &rdata, &data};
-    std::int16_t renumber[4] = {0, 0, 0, 0};
-    for (int i = 0; i < 3; ++i) {
+    CoffSection* all[4] = {&text, &rdata, &data, &tls};
+    std::int16_t renumber[5] = {0, 0, 0, 0, 0};
+    for (int i = 0; i < 4; ++i) {
         bool used = !all[i]->bytes.empty() || !all[i]->relocs.empty();
         for (const CoffSymbol& s : obj.symbols) used = used || s.section == i + 1;
         if (!used) continue;
@@ -165,7 +178,7 @@ std::vector<unsigned char> writeCoffObject(const Image& im, const CoffUnwind& un
         renumber[i + 1] = static_cast<std::int16_t>(obj.sections.size());
     }
     for (CoffSymbol& s : obj.symbols)
-        if (s.section > 0 && s.section <= 3) s.section = renumber[s.section];
+        if (s.section > 0 && s.section <= 4) s.section = renumber[s.section];
     if (!unwind.pdata.empty()) {
         // IMAGE_SCN_CNT_INITIALIZED_DATA | MEM_READ | ALIGN_4BYTES (PE Format, "Section Flags"); ADDR32NB is type 3.
         constexpr std::uint32_t kUnwindFlags = 0x40000040u | 0x00300000u;

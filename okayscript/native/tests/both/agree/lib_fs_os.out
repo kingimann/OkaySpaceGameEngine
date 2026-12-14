@@ -1,0 +1,23 @@
+a/b.txt a/b b
+[c.txt] [b] [a/b] [] [/]
+[.txt] [] []
+a/c/d /x .. .
+../c c/d y a/b
+true false
+level 1
+level 2
+
+16 false true true false
+b,moved.txt
+a true 1
+a/b true 2
+a/b/c true 3
+a/moved.txt false 2
+save.txt false 1
+no such file or folder
+AlreadyExists
+FolderNotEmpty
+NotAFolder
+false
+false []
+true

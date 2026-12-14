@@ -1,5 +1,5 @@
 module main
-import okay.mem
+
 import geometry
 
 // `extend` (design note 2.3): the program gives the library's Rect and Ring its own interface, and new methods.

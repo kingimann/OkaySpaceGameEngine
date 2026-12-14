@@ -1,0 +1,48 @@
+// A variable with no value, set on every path before it is read, runs the same on both sides (design note 145).
+function Pick(bool c) -> long {
+    long x
+    if (c) {
+        x = 1
+    } else {
+        x = 2
+    }
+    return x
+}
+long a
+while (true) {
+    a = 3
+    break
+}
+long b
+do {
+    b = 4
+} while (false)
+long c
+repeat {
+    c = 5
+} until (true)
+long d
+long n = 2
+switch (n) {
+    case 1:
+        d = 6
+    default:
+        d = 7
+}
+long e
+for (;;) {
+    if (n == 2) {
+        e = 8
+        break
+    }
+}
+long? f
+f = 9
+long g
+g = match (n) {
+    1 => 10,
+    _ => 11,
+}
+print(Pick(true) + Pick(false))
+print(a + b + c + d + e + g)
+print(f ?? 0)

@@ -1,0 +1,10 @@
+// A parameter can be read, not changed: a struct's field through it is refused on both sides (OS2006, design note 134).
+struct P {
+    public long x
+}
+function Change(P p) {
+    p.x = 5
+}
+var a = P { x = 1 }
+Change(a)
+print(a.x)

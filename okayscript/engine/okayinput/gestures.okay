@@ -1,0 +1,509 @@
+module engine.okayinput.gestures
+import okay.math
+
+// OkayInput's touch logic in OkayScript (docs/status/okayscript_migration.md, row "OkayInput"; design note 97 of
+// docs/scripting/okayscript_systems_design.md), a comparative port of our own C++:
+//   - the gesture recogniser (okayinput/src/GestureRecognizer.cpp, okayinput/include/okay/Input/GestureRecognizer.hpp):
+//     tap, double tap, long press, swipe with its direction, pinch and two-finger rotate from a stream of finger
+//     samples, with the same settings, the same clamps and the same float and double steps in the same order;
+//   - the gesture names (okayinput/src/Gestures.cpp: Fold, NameIndex, NameKey, NameLabel and Matches), what a
+//     "gesture:" binding reads;
+//   - the finger maths (okayinput/include/okay/Input/TouchMath.hpp: FlingTrack, FlingStep, TouchTargetReach).
+// The C++ keeps what reads the devices (Gestures::Tick walks Input's finger list, TouchClaims, the bound actions).
+// tests/okayscript_compare/interop/okayinput_gestures_compare.cpp checks both give the same results, bit for bit.
+// Written from our own C++ (the files named above); no outside source. Our own code.
+
+// GestureKind, in the C++ order.
+public const int TAP = 0
+public const int DOUBLE_TAP = 1
+public const int LONG_PRESS = 2
+public const int SWIPE = 3
+public const int PINCH = 4
+public const int ROTATE = 5
+
+// A swipe's direction name: none, "up", "down", "left", "right".
+public const int DIR_NONE = 0
+public const int DIR_UP = 1
+public const int DIR_DOWN = 2
+public const int DIR_LEFT = 3
+public const int DIR_RIGHT = 4
+
+const float PI = 3.14159265358979323846
+const unsigned long MAX_FINGERS = 8
+
+// GestureSettings: the same fields in the same order (nine floats, the C layout of the C++ struct).
+public struct Settings {
+    public float moveSlop = 24.0
+    public float tapMaxSeconds = 0.30
+    public float doubleTapSeconds = 0.35
+    public float doubleTapSlop = 48.0
+    public float longPressSeconds = 0.50
+    public float swipeMinDistance = 64.0
+    public float swipeMinSpeed = 350.0
+    public float pinchStep = 0.06
+    public float rotateStep = 0.09
+}
+
+// GestureEvent with the direction name as a number (DIR_*): the C layout the C interface hands out (32 bytes).
+public struct Event {
+    public int kind
+    public float px
+    public float py
+    public float dx
+    public float dy
+    public int dirName
+    public float amount
+    public float delta
+}
+
+// TouchSample.
+public struct Sample {
+    public long id
+    public int phase
+    public float x
+    public float y
+    public double time
+}
+
+struct Finger {
+    internal long id
+    internal float x
+    internal float y
+    internal float sx
+    internal float sy
+    internal double t0
+    internal double last
+    internal bool moved
+    internal bool multi
+    internal bool longFired
+}
+
+// GestureRecognizer's state.
+public struct Recognizer {
+    public Settings settings
+    internal List<Finger> fingers
+    internal bool pending = false
+    internal float pendingX = 0.0
+    internal float pendingY = 0.0
+    internal double pendingT = 0.0
+    public bool pinching = false
+    public float pinchScale = 1.0
+    public float twist = 0.0
+    internal float lastPinchEmit = 1.0
+    internal float lastTwistEmit = 0.0
+    internal float pairAngle = 0.0
+    internal float pairDist = 0.0
+    internal long pairA = 0
+    internal long pairB = 0
+}
+
+public function New() -> Recognizer {
+    return Recognizer { settings = Settings(), fingers = List<Finger>() }
+}
+
+function Dist(float ax, float ay, float bx, float by) -> float {
+    float dx = ax - bx
+    float dy = ay - by
+    return math.Sqrt(dx * dx + dy * dy)
+}
+
+function WrapPi(float d0) -> float {
+    float d = d0
+    float two = PI * 2.0
+    while (d > PI) { d = d - two }
+    while (d < -PI) { d = d + two }
+    return d
+}
+
+// The angle of b seen from a, y up, counter-clockwise positive.
+function AngleUp(float ax, float ay, float bx, float by) -> float {
+    return math.Atan2(-(by - ay), bx - ax)
+}
+
+function Cardinal(float dx, float dyDown) -> int {
+    if (math.Abs(dx) >= math.Abs(dyDown)) {
+        if (dx < 0.0) { return DIR_LEFT }
+        return DIR_RIGHT
+    }
+    if (dyDown < 0.0) { return DIR_UP }
+    return DIR_DOWN
+}
+
+function ClampPositive(float v, float fallback) -> float {
+    if (v > 0.0) { return v }
+    return fallback
+}
+
+// The index of a finger, or -1.
+function Find(Recognizer r, long id) -> long {
+    for (unsigned long i = 0; i < r.fingers.Length(); i++) {
+        if (r.fingers[i].id == id) { return i as long }
+    }
+    return -1
+}
+
+public function Reset(ref Recognizer r) {
+    r.fingers.Clear()
+    r.pending = false
+    r.pinching = false
+    r.pinchScale = 1.0
+    r.twist = 0.0
+    r.lastPinchEmit = 1.0
+    r.lastTwistEmit = 0.0
+    r.pairAngle = 0.0
+    r.pairDist = 0.0
+    r.pairA = 0
+    r.pairB = 0
+}
+
+public function Tracking(Recognizer r, long id) -> bool { return Find(r, id) >= 0 }
+
+function RemoveId(ref Recognizer r, long id) {
+    unsigned long i = 0
+    while (i < r.fingers.Length()) {
+        if (r.fingers[i].id == id) {
+            r.fingers.RemoveAt(i)
+        } else {
+            i++
+        }
+    }
+}
+
+public function Cancel(ref Recognizer r, long id) {
+    RemoveId(ref r, id)
+    if (r.fingers.Length() < 2) { r.pinching = false }
+}
+
+// Drop every finger whose id is not in `live`.
+public function DropExcept(ref Recognizer r, long[] live) {
+    unsigned long i = 0
+    while (i < r.fingers.Length()) {
+        bool found = false
+        for (unsigned long k = 0; k < live.length; k++) {
+            if (live[k] == r.fingers[i].id) {
+                found = true
+                break
+            }
+        }
+        if (found) {
+            i++
+        } else {
+            r.fingers.RemoveAt(i)
+        }
+    }
+    if (r.fingers.Length() < 2) { r.pinching = false }
+}
+
+function Emit(ref List<Event> out, int kind, float px, float py, float dx, float dy, int dirName, float amount,
+              float delta) {
+    out.Push(Event { kind = kind, px = px, py = py, dx = dx, dy = dy, dirName = dirName, amount = amount, delta = delta })
+}
+
+function BeginPair(ref Recognizer r) {
+    if (r.fingers.Length() < 2) {
+        r.pinching = false
+        return
+    }
+    for (unsigned long i = 0; i < r.fingers.Length(); i++) { r.fingers.At(i).multi = true }
+    r.pairA = r.fingers[0].id
+    r.pairB = r.fingers[1].id
+    r.pairDist = Dist(r.fingers[0].x, r.fingers[0].y, r.fingers[1].x, r.fingers[1].y)
+    if (r.pairDist < 1.0) { r.pairDist = 1.0 }
+    r.pairAngle = AngleUp(r.fingers[0].x, r.fingers[0].y, r.fingers[1].x, r.fingers[1].y)
+    r.pinchScale = 1.0
+    r.twist = 0.0
+    r.lastPinchEmit = 1.0
+    r.lastTwistEmit = 0.0
+    r.pinching = true
+    r.pending = false   // a second finger is a pinch, not the second half of a double tap
+}
+
+function UpdatePair(ref Recognizer r, ref List<Event> out) {
+    if (!r.pinching) { return }
+    long ia = Find(r, r.pairA)
+    long ib = Find(r, r.pairB)
+    if (ia < 0 || ib < 0) { return }
+    float ax = r.fingers[ia as unsigned long].x
+    float ay = r.fingers[ia as unsigned long].y
+    float bx = r.fingers[ib as unsigned long].x
+    float by = r.fingers[ib as unsigned long].y
+    float dist = Dist(ax, ay, bx, by)
+    float scale = dist / r.pairDist
+    float ang = AngleUp(ax, ay, bx, by)
+    r.twist = r.twist + WrapPi(ang - r.pairAngle)
+    r.pairAngle = ang
+    r.pinchScale = scale
+    float mx = (ax + bx) * 0.5
+    float my = (ay + by) * 0.5
+    float pinchStep = ClampPositive(r.settings.pinchStep, 0.06)
+    float rotateStep = ClampPositive(r.settings.rotateStep, 0.09)
+    if (math.Abs(scale - r.lastPinchEmit) >= pinchStep) {
+        float delta = scale - r.lastPinchEmit
+        r.lastPinchEmit = scale
+        Emit(ref out, PINCH, mx, my, 0.0, 0.0, DIR_NONE, scale, delta)
+    }
+    if (math.Abs(r.twist - r.lastTwistEmit) >= rotateStep) {
+        float delta = r.twist - r.lastTwistEmit
+        r.lastTwistEmit = r.twist
+        Emit(ref out, ROTATE, mx, my, 0.0, 0.0, DIR_NONE, r.twist, delta)
+    }
+}
+
+function FlushTap(ref Recognizer r, double time, ref List<Event> out) {
+    if (!r.pending) { return }
+    float gap = ClampPositive(r.settings.doubleTapSeconds, 0.35)
+    if (time - r.pendingT < (gap as double)) { return }
+    Emit(ref out, TAP, r.pendingX, r.pendingY, 0.0, 0.0, DIR_NONE, 0.0, 0.0)
+    r.pending = false
+}
+
+function OnDown(ref Recognizer r, Sample s) {
+    if (Find(r, s.id) >= 0) { return }
+    if (r.fingers.Length() >= MAX_FINGERS) { return }
+    r.fingers.Push(Finger { id = s.id, x = s.x, y = s.y, sx = s.x, sy = s.y, t0 = s.time, last = s.time,
+                            moved = false, multi = false, longFired = false })
+    if (r.fingers.Length() >= 2) { BeginPair(ref r) }
+}
+
+function OnMove(ref Recognizer r, Sample s, ref List<Event> out) {
+    long i = Find(r, s.id)
+    if (i < 0) {
+        OnDown(ref r, s)
+        i = Find(r, s.id)
+        if (i < 0) { return }
+    }
+    unsigned long k = i as unsigned long
+    r.fingers.At(k).x = s.x
+    r.fingers.At(k).y = s.y
+    r.fingers.At(k).last = s.time
+    float slop = ClampPositive(r.settings.moveSlop, 24.0)
+    if (Dist(r.fingers[k].x, r.fingers[k].y, r.fingers[k].sx, r.fingers[k].sy) > slop) { r.fingers.At(k).moved = true }
+    UpdatePair(ref r, ref out)
+}
+
+function OnUp(ref Recognizer r, Sample s, ref List<Event> out) {
+    long i = Find(r, s.id)
+    if (i < 0) { return }
+    Finger f = r.fingers[i as unsigned long]
+    f.x = s.x
+    f.y = s.y
+    f.last = s.time
+    bool wasMulti = f.multi || r.fingers.Length() > 1
+    RemoveId(ref r, s.id)
+    if (r.fingers.Length() >= 2) {
+        BeginPair(ref r)
+    } else {
+        r.pinching = false
+    }
+
+    float dist = Dist(f.x, f.y, f.sx, f.sy)
+    double held = s.time - f.t0
+    double dur = 0.001
+    if (0.001 < held) { dur = held }   // std::max(0.001, held)
+    float slop = ClampPositive(r.settings.moveSlop, 24.0)
+    float tapMax = ClampPositive(r.settings.tapMaxSeconds, 0.30)
+    float longPress = ClampPositive(r.settings.longPressSeconds, 0.50)
+    float swipeDist = ClampPositive(r.settings.swipeMinDistance, 64.0)
+    float swipeSpeed = ClampPositive(r.settings.swipeMinSpeed, 350.0)
+    bool moved = f.moved || dist > slop
+
+    if (!wasMulti && !f.longFired && !moved && dur >= (longPress as double)) {
+        Emit(ref out, LONG_PRESS, f.x, f.y, 0.0, 0.0, DIR_NONE, dur as float, 0.0)
+        r.pending = false
+    } else if (!wasMulti && !f.longFired && !moved && dur <= (tapMax as double)) {
+        float gap = ClampPositive(r.settings.doubleTapSeconds, 0.35)
+        float reach = ClampPositive(r.settings.doubleTapSlop, 48.0)
+        if (r.pending && (s.time - r.pendingT) <= (gap as double) && Dist(f.x, f.y, r.pendingX, r.pendingY) <= reach) {
+            Emit(ref out, DOUBLE_TAP, f.x, f.y, 0.0, 0.0, DIR_NONE, 0.0, 0.0)
+            r.pending = false
+        } else {
+            r.pending = true
+            r.pendingX = f.x
+            r.pendingY = f.y
+            r.pendingT = s.time
+        }
+    } else if (!wasMulti && dist >= swipeDist && ((dist as double) / dur) as float >= swipeSpeed) {
+        float dx = f.x - f.sx
+        float dy = f.y - f.sy
+        float len = math.Sqrt(dx * dx + dy * dy)
+        float ux = 0.0
+        float uy = 0.0
+        if (len > 0.0) {
+            ux = dx / len
+            uy = -dy / len
+        }
+        Emit(ref out, SWIPE, f.x, f.y, ux, uy, Cardinal(dx, dy), dist, dist)
+        r.pending = false
+    }
+}
+
+// GestureRecognizer::Feed: every gesture this sample makes, added to `out`.
+public function Feed(ref Recognizer r, Sample sample, ref List<Event> out) {
+    FlushTap(ref r, sample.time, ref out)
+    if (sample.phase == 0) {
+        OnDown(ref r, sample)
+    } else if (sample.phase == 2) {
+        OnUp(ref r, sample, ref out)
+    } else {
+        OnMove(ref r, sample, ref out)
+    }
+    // A finger held still long enough, reported on the sample that crosses the time.
+    if (sample.phase != 2) {
+        long i = Find(r, sample.id)
+        if (i >= 0) {
+            unsigned long k = i as unsigned long
+            float longPress = ClampPositive(r.settings.longPressSeconds, 0.50)
+            if (!r.fingers[k].longFired && !r.fingers[k].moved && !r.fingers[k].multi && r.fingers.Length() == 1 &&
+                sample.time - r.fingers[k].t0 >= (longPress as double)) {
+                r.fingers.At(k).longFired = true
+                Emit(ref out, LONG_PRESS, r.fingers[k].x, r.fingers[k].y, 0.0, 0.0, DIR_NONE,
+                     (sample.time - r.fingers[k].t0) as float, 0.0)
+                r.pending = false
+            }
+        }
+    }
+}
+
+// GestureRecognizer::Advance: finish what waits on time (a held long press, a tap whose double-tap time is over).
+public function Advance(ref Recognizer r, double time, ref List<Event> out) {
+    FlushTap(ref r, time, ref out)
+    if (r.fingers.Length() != 1) { return }
+    float longPress = ClampPositive(r.settings.longPressSeconds, 0.50)
+    if (!r.fingers[0].longFired && !r.fingers[0].moved && !r.fingers[0].multi &&
+        time - r.fingers[0].t0 >= (longPress as double)) {
+        r.fingers.At(0).longFired = true
+        Emit(ref out, LONG_PRESS, r.fingers[0].x, r.fingers[0].y, 0.0, 0.0, DIR_NONE, (time - r.fingers[0].t0) as float,
+             0.0)
+        r.pending = false
+    }
+}
+
+// ---- Gesture names (Gestures.cpp) --------------------------------------------------------------------------------
+
+// The names in the order Gestures::NameIndex numbers them.
+public const int NAME_TAP = 0
+public const int NAME_DOUBLE_TAP = 1
+public const int NAME_LONG_PRESS = 2
+public const int NAME_SWIPE = 3
+public const int NAME_SWIPE_UP = 4
+public const int NAME_SWIPE_DOWN = 5
+public const int NAME_SWIPE_LEFT = 6
+public const int NAME_SWIPE_RIGHT = 7
+public const int NAME_PINCH = 8
+public const int NAME_ROTATE = 9
+public const int NAME_COUNT = 10
+
+// The saved spelling of a name; "" out of range.
+public function NameKey(int index) -> string_view {
+    if (index == 0) { return "tap" }
+    if (index == 1) { return "doubletap" }
+    if (index == 2) { return "longpress" }
+    if (index == 3) { return "swipe" }
+    if (index == 4) { return "swipeup" }
+    if (index == 5) { return "swipedown" }
+    if (index == 6) { return "swipeleft" }
+    if (index == 7) { return "swiperight" }
+    if (index == 8) { return "pinch" }
+    if (index == 9) { return "rotate" }
+    return ""
+}
+
+// The shown spelling; "None" out of range.
+public function NameLabel(int index) -> string_view {
+    if (index == 0) { return "Tap" }
+    if (index == 1) { return "Double Tap" }
+    if (index == 2) { return "Long Press" }
+    if (index == 3) { return "Swipe" }
+    if (index == 4) { return "Swipe Up" }
+    if (index == 5) { return "Swipe Down" }
+    if (index == 6) { return "Swipe Left" }
+    if (index == 7) { return "Swipe Right" }
+    if (index == 8) { return "Pinch" }
+    if (index == 9) { return "Rotate" }
+    return "None"
+}
+
+function SameText(string_view a, string_view b) -> bool {
+    if (a.length != b.length) { return false }
+    for (unsigned long i = 0; i < a.length; i++) {
+        if (a[i] != b[i]) { return false }
+    }
+    return true
+}
+
+// Fold: no spaces, '_' or '-', ASCII letters lowered; "twist" and "twofingerrotate" are "rotate".
+function Fold(string_view name) -> string {
+    string k = string()
+    for (unsigned long i = 0; i < name.length; i++) {
+        unsigned char c = name[i]
+        if (c == 32 || c == 95 || c == 45) { continue }
+        if (c >= 65 && c <= 90) { c = c + 32 }
+        k.PushByte(c)
+    }
+    if (SameText(k, "twist") || SameText(k, "twofingerrotate")) { return string("rotate") }
+    return k
+}
+
+// Gestures::NameIndex: any spelling the names allow, or -1.
+public function NameIndex(string_view name) -> int {
+    string key = Fold(name)
+    for (int i = 0; i < NAME_COUNT; i++) {
+        if (SameText(key, NameKey(i))) { return i }
+    }
+    return -1
+}
+
+// Does an event match a gesture name (Gestures.cpp Matches)?
+public function Matches(int kind, int dirName, int name) -> bool {
+    if (kind == TAP) { return name == NAME_TAP }
+    if (kind == DOUBLE_TAP) { return name == NAME_DOUBLE_TAP }
+    if (kind == LONG_PRESS) { return name == NAME_LONG_PRESS }
+    if (kind == PINCH) { return name == NAME_PINCH }
+    if (kind == ROTATE) { return name == NAME_ROTATE }
+    if (kind == SWIPE) {
+        if (name == NAME_SWIPE) { return true }
+        if (name == NAME_SWIPE_UP) { return dirName == DIR_UP }
+        if (name == NAME_SWIPE_DOWN) { return dirName == DIR_DOWN }
+        if (name == NAME_SWIPE_LEFT) { return dirName == DIR_LEFT }
+        if (name == NAME_SWIPE_RIGHT) { return dirName == DIR_RIGHT }
+        return false
+    }
+    return false
+}
+
+// ---- Finger maths (TouchMath.hpp) --------------------------------------------------------------------------------
+
+public struct V2 {
+    public float x
+    public float y
+}
+
+public const float FLING_STOP_SPEED = 5.0
+
+// FlingTrack: half the speed so far and half this frame's; dt <= 0 (or NaN) keeps the speed so far.
+public function FlingTrack(V2 velocity, V2 moved, float dt) -> V2 {
+    if (!(dt > 0.0)) { return velocity }
+    return V2 { x = velocity.x * 0.5 + (moved.x / dt) * 0.5, y = velocity.y * 0.5 + (moved.y / dt) * 0.5 }
+}
+
+// FlingStep: how far the content moves this frame; the speed slows by e^(-friction * dt), and stops under 5.
+public function FlingStep(ref V2 velocity, float friction, float dt) -> V2 {
+    if (velocity.x * velocity.x + velocity.y * velocity.y < FLING_STOP_SPEED * FLING_STOP_SPEED) {
+        velocity = V2 { x = 0.0, y = 0.0 }
+        return velocity
+    }
+    V2 d = V2 { x = velocity.x * dt, y = velocity.y * dt }
+    float k = math.Exp(-friction * dt)
+    velocity = V2 { x = velocity.x * k, y = velocity.y * k }
+    return d
+}
+
+// TouchTargetReach: the extra reach on each side so a control is at least minSize; zero when minSize <= 0.
+public function TouchTargetReach(V2 drawn, float minSize) -> V2 {
+    if (!(minSize > 0.0)) { return V2 { x = 0.0, y = 0.0 } }
+    float rx = 0.0
+    float ry = 0.0
+    if (drawn.x < minSize) { rx = (minSize - drawn.x) * 0.5 }
+    if (drawn.y < minSize) { ry = (minSize - drawn.y) * 0.5 }
+    return V2 { x = rx, y = ry }
+}

@@ -1,0 +1,11 @@
+module controls_textarea_without_ref
+import okay.window
+import okay.window.controls
+
+// okay.window.controls: a text area edits the program's TextEdit, so it is passed with `ref`
+function Draw(ref controls.Form f, ref controls.TextEdit t) {
+    f.TextArea("text", t)
+}
+
+function main() {
+}

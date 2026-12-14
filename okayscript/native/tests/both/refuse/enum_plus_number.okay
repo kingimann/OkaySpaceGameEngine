@@ -1,0 +1,4 @@
+// An enum's case in arithmetic (design note 193): natively "`+` needs integers, found Color"; the script VM added.
+enum Color { Red, Green }
+var c = Color.Green
+print(c + 1)

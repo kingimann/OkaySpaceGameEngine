@@ -101,28 +101,7 @@ void EnsureCompileCache() {
     if (g_compileCacheOpen) return;
     g_compileCacheOpen = true;
     if (g_cacheDir.empty()) { g_compileCache.Open(nullptr, nullptr, kHLSL); return; }
-    const std::filesystem::path dir = std::filesystem::u8path(g_cacheDir);
-    auto rd = [dir](const std::string& name, std::vector<unsigned char>& out) {
-        std::ifstream in(dir / name, std::ios::binary);
-        if (!in) return false;
-        out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-        return true;
-    };
-    auto wr = [dir](const std::string& name, const std::vector<unsigned char>& bytes) {
-        std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
-        const std::filesystem::path tmp = dir / (name + ".tmp");
-        {
-            std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
-            if (!o) return false;
-            o.write(reinterpret_cast<const char*>(bytes.data()), (std::streamsize)bytes.size());
-            if (!o) return false;
-        }
-        std::filesystem::rename(tmp, dir / name, ec);   // whole or not at all: another editor may read the folder at the same time
-        if (ec) { std::filesystem::remove(tmp, ec); return false; }
-        return true;
-    };
-    g_compileCache.Open(rd, wr, kHLSL);
+    g_compileCache.Open(shaderbundle::FolderReader(g_cacheDir), shaderbundle::FolderWriter(g_cacheDir), kHLSL);   // tmp + rename: another editor may read the folder at the same time
 }
 #endif
 bool CompileShader(const char* entry, const char* profile, ShaderCode& out) {
@@ -1377,7 +1356,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
         }
     }
 
-    visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore);
+    visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore, visibility::RenderViewId());
 
     // ---- Shadow-map depth pre-passes -------------------------------------------
     // Sun: one ortho cascade per tile of the sun atlas. Local lights: one
@@ -1790,7 +1769,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
           cb.sky[4] = sky.horizon.x; cb.sky[5] = sky.horizon.y; cb.sky[6] = sky.horizon.z;
           cb.sky[8] = sky.bottom.x;  cb.sky[9] = sky.bottom.y;  cb.sky[10] = sky.bottom.z; }
         cb.tiling[0] = srv ? mr->tiling.x : 1.0f; cb.tiling[1] = srv ? mr->tiling.y : 1.0f;
-        cb.shaderMode = (cust || custBad) ? 0.0f : (float)(int)mr->shader;
+        cb.shaderMode = (cust || custBad || mr->shader == MeshRenderer::Shader::Hair) ? 0.0f : (float)(int)mr->shader;   // (Hair: OkayRenderer only)
         if (cust) { cb.tiling[0] = mr->tiling.x; cb.tiling[1] = mr->tiling.y; }   // a custom surface's uv is tiled with or without a picture
         if (custBad) {
             cb.color[0] = oshader::kErrorColor[0]; cb.color[1] = oshader::kErrorColor[1]; cb.color[2] = oshader::kErrorColor[2];

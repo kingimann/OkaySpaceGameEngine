@@ -1,0 +1,1 @@
+bad/string_eq_number.okay:8:16: error OS2002: expected string, found int

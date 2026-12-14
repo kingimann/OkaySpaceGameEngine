@@ -1,0 +1,39 @@
+module errors_test
+import okay.test
+
+// A test may say `throws E` (design note 211): `try` passes an error on, and an error that leaves the test fails it.
+enum ParseError {
+    Empty,
+    NotANumber(long at),
+}
+
+function Digits(string_view s) -> long throws ParseError {
+    if (s.length == 0) {
+        throw ParseError.Empty
+    }
+    long v = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c < 48 || c > 57) {
+            throw ParseError.NotANumber(i as long)
+        }
+        v = v * 10 + (c as long) - 48
+    }
+    return v
+}
+
+@test
+function ReadsDigits() throws ParseError {
+    test.Equal(try Digits("42"), 42)
+}
+
+@test
+function StopsAtALetter() throws ParseError {
+    test.Equal(try Digits("4x"), 4)
+}
+
+@test
+function EmptyIsAnError() throws ParseError {
+    long v = Digits("") catch -1
+    test.Equal(v, -1)
+}

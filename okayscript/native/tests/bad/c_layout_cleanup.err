@@ -1,0 +1,1 @@
+bad/c_layout_cleanup.okay:6:5: error OS2130: a @c_layout struct has no destructor: C copies and drops its bytes without calling one (clean up in a function of your own)

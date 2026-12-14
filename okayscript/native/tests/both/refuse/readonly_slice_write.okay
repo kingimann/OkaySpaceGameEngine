@@ -1,0 +1,8 @@
+// The items of a read-only slice (`const T[]`, design note 210) cannot be changed.
+function Clear(const long[] xs) {
+    xs[0] = 0
+}
+
+long[2] a = [1, 2]
+Clear(a)
+print(a[0])

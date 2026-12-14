@@ -1,4 +1,5 @@
 #include "okay/Inventory/ItemDatabase.hpp"
+#include "okay/Inventory/InventoryLogic.hpp"
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -279,9 +280,7 @@ std::vector<std::string> ItemDatabase::CaseConflicts() const {
 
 int ItemDatabase::StackLimit(const std::string& item, int container) const {
     const ItemDefinition* d = Find(item);
-    const int own = d ? d->maxStack : 0;
-    if (own > 0 && container > 0) return std::min(own, container);
-    return own > 0 ? own : container;
+    return invlogic::StackLimit(d ? d->maxStack : 0, container);
 }
 
 } // namespace okay

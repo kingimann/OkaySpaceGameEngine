@@ -102,10 +102,15 @@ void GenerateFurniture(const Recipe& r, std::vector<GeneratedPart>& parts) {
         const float sx = T * 0.8f;
         o.Add("body/0", "top", FrameAA({-W * 0.5f, bodyBottom, -D * 0.5f}, {W * 0.5f, H, D * 0.5f}), [&](const std::string& d) {
             PolyMesh m;
-            shapes::Append(m, BoxAA({-W * 0.5f, bodyBottom, -D * 0.5f}, {-W * 0.5f + sx, H, D * 0.5f}));
-            shapes::Append(m, BoxAA({W * 0.5f - sx, bodyBottom, -D * 0.5f}, {W * 0.5f, H, D * 0.5f}));
-            shapes::Append(m, BoxAA({-W * 0.5f + sx * 0.5f, bodyBottom, -D * 0.5f - 0.0f}, {W * 0.5f - sx * 0.5f, bodyBottom + sx, D * 0.5f - T * 0.3f}));
-            shapes::Append(m, BoxAA({-W * 0.5f + sx * 0.5f, H - sx, -D * 0.5f}, {W * 0.5f - sx * 0.5f, H + (d == "lip" ? 0.03f : 0.0f), D * 0.5f}));
+            // The bottom and a plain top fit between the sides, touching them: boards pushed into the sides would lie on the
+            // sides' back, bottom and top faces. The sides stop 2 mm under a plain top (flush, their top edges would be the
+            // top's too, one edge for four faces). A top with a lip covers the sides and stands 1 cm out all round.
+            const float sideTop = d == "lip" ? H : H - 0.002f;
+            shapes::Append(m, BoxAA({-W * 0.5f, bodyBottom, -D * 0.5f}, {-W * 0.5f + sx, sideTop, D * 0.5f}));
+            shapes::Append(m, BoxAA({W * 0.5f - sx, bodyBottom, -D * 0.5f}, {W * 0.5f, sideTop, D * 0.5f}));
+            shapes::Append(m, BoxAA({-W * 0.5f + sx, bodyBottom, -D * 0.5f}, {W * 0.5f - sx, bodyBottom + sx, D * 0.5f - T * 0.3f}));
+            if (d == "lip") shapes::Append(m, BoxAA({-W * 0.5f - 0.01f, H - sx, -D * 0.5f - 0.01f}, {W * 0.5f + 0.01f, H + 0.03f, D * 0.5f + 0.01f}));
+            else shapes::Append(m, BoxAA({-W * 0.5f + sx, H - sx, -D * 0.5f}, {W * 0.5f - sx, H, D * 0.5f}));
             shapes::Append(m, BoxAA({-W * 0.5f + sx * 0.6f, bodyBottom + sx * 0.5f, -D * 0.5f + 0.003f}, {W * 0.5f - sx * 0.6f, H - sx * 0.5f, -D * 0.5f + T * 0.35f}));   // back panel
             return m;
         });
@@ -173,7 +178,10 @@ void GenerateFurniture(const Recipe& r, std::vector<GeneratedPart>& parts) {
             o.Add("arm/" + std::to_string(s), "arms", FrameAA({x0, ay, zb}, {x1, ay + ah, D * 0.5f}), [&](const std::string& d) {
                 if (d == "none") return PolyMesh();
                 if (d == "rolled") return Limb({sg * (W * 0.5f - ah * 0.5f), ay + ah * 0.5f, zb}, {sg * (W * 0.5f - ah * 0.5f), ay + ah * 0.5f, D * 0.5f}, ah * 0.5f, true, 12);
-                return BoxAA({x0, ay - 0.004f, zb}, {x1, ay + ah, D * 0.5f - 0.004f});
+                // Sits on the seat and against the back (touching): pushed into them, its outside face would lie on theirs.
+                // 3 mm in from the side so it shares no corner with them.
+                const float bz = kind == kChair || kind == kSofa ? -D * 0.5f - 0.004f + T * (kind == kSofa ? 2.2f : 1.0f) : zb;
+                return BoxAA({sg > 0 ? x0 : x0 + 0.003f, ay, std::max(zb, bz)}, {sg > 0 ? x1 - 0.003f : x1, ay + ah, D * 0.5f - 0.004f});
             });
         }
     }

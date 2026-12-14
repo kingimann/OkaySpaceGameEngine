@@ -1,0 +1,6 @@
+// A list given again later keeps its declared item type: text in a List<long> is refused (design note 135).
+List<long> xs = [1, 2]
+xs = [3, 4]
+print(xs[0])
+xs = ["a"]
+print(xs[0])

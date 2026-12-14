@@ -1,0 +1,17 @@
+crlf: 2 records [a|b|c] [1|2|3]
+no last break: 1 records [x|y]
+empty text: 0 records
+one empty line: 1 records []
+empty fields: 2 records [a||] [|]
+quoted: 1 records [Smith, J|say "hi"|two\r\nlines]
+empty quoted: 1 records [|x]
+bom: 1 records [k|v]
+semicolons: 2 records [a|b,c] [1|2]
+tabs: 1 records [a|b]
+utf-8: 1 records [größe|ü]
+quote inside: line 1, column 2: a quote inside a field that does not start with one
+not closed: line 2, column 1: a quoted field is not closed
+after closing quote: line 2, column 4: text after a closing quote
+lone cr: 2 records [a] [b]
+plain,"with,comma","with ""quote""","line\nbreak",\r\n\r\n
+round trips: 500 of 500 the same

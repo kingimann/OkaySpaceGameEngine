@@ -13,6 +13,7 @@
 // and checks them separately (the times within 10 seconds of what they should be, the code six letters from its alphabet).
 //
 // No request ever leaves the process: every call goes to the test transport. The address, key, names and tokens are made up.
+#include <cstdint>
 #include "test_framework.hpp"
 #include "okay_backend_golden.hpp"   // the fake server, made-up tokens, RequestsOf
 #include "okay/Backend/Backend.hpp"
@@ -42,7 +43,7 @@ using golden::kUrl; using golden::kKey; using golden::Tok; using golden::Fake; u
 using golden::SaveSession;
 
 // ---- Helpers -------------------------------------------------------------------------------------------------------------
-static long g_badSteady = 0;   // clock times or friend codes that were not what they should be (checked at the end)
+static std::int64_t g_badSteady = 0;   // clock times or friend codes that were not what they should be (checked at the end)
 
 /// The parts that change from run to run as fixed marks: a time within 10 s of now is <NOW>, of now + 3600 s <NOW+3600>
 /// (other times are the test's own and stay); a new friend code is <CODE>.
@@ -54,8 +55,8 @@ static std::string Steady(const std::string& log) {
     std::smatch m;
     while (std::regex_search(rest, m, iso)) {
         out += m.prefix().str();
-        const long t = okay::Friends::ParseIso(m[1].str());
-        const long now = (long)std::time(nullptr);
+        const std::int64_t t = okay::Friends::ParseIso(m[1].str());
+        const std::int64_t now = (std::int64_t)std::time(nullptr);
         if (t >= now - 10 && t <= now + 10) out += "\"<NOW>\"";
         else if (t >= now + 3600 - 10 && t <= now + 3600 + 10) out += "\"<NOW+3600>\"";
         else out += m[0].str();
@@ -84,7 +85,7 @@ static std::unique_ptr<acc::AccountService> SignedIn(const fs::path& dir, Fake& 
     return golden::SignedInAccount<acc::AccountService>(dir, f, user);
 }
 static std::string B(bool v) { return v ? "1" : "0"; }
-static std::string L(long v) { return std::to_string(v); }
+static std::string L(std::int64_t v) { return std::to_string(v); }
 template <class T> static std::string Join(const std::vector<T>& v) {
     std::string s = "[";
     for (std::size_t i = 0; i < v.size(); ++i) { s += i ? "|" : ""; if constexpr (std::is_same<T, std::string>::value) s += v[i]; else s += std::to_string(v[i]); }
@@ -462,7 +463,7 @@ static std::vector<Scenario> Scenarios() {
         g.created = 1000; g.expires = 4600;
         auto send = [&](const std::string& to) {
             std::string err;
-            const long id = in.Send(to, g, &err);
+            const std::int64_t id = in.Send(to, g, &err);
             out += "=> " + L(id) + " err=[" + err + "] support=" + std::to_string((int)in.SupportState()) + "\n";
         };
         send("u-2");

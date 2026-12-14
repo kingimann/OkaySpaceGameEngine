@@ -110,6 +110,221 @@ int main() {
         okayscript::ReadBytecode(Compile("print(1)"), q, &info);
         CHECK_EQ((int)info.valueKind, 0);
     }
+    TEST("a file compiled for the typed number model (okayscript --compile) keeps its literals' types; value kind 2");
+    {
+        const char* src = "long a = 5000000000\nprint(a * 3)\nprint(7 / 2)\nprint(0.1 + 0.2)\nprint('x')\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            typedBytes = okayscript::WriteBytecode(p, "typed.okay");
+        }
+        okayscript::Program p;
+        okayscript::BytecodeInfo info;
+        okayscript::ReadBytecode(typedBytes, p, &info);
+        CHECK_EQ((int)info.valueKind, 2);
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        CHECK_EQ(oktest::Run(typedBytes, &in), std::string("15000000000\n3\n0.30000000000000004\nx\n"));
+        // with the model off, a file keeps the engine's kinds (an `int` declaration is KInt, as before 2026-12-08)
+        // and no types on its literals
+        CHECK(Compile(src) != typedBytes);
+        okayscript::Program q;
+        okayscript::ReadBytecode(Compile("int n = 3\nprint(n)"), q, &info);
+        CHECK_EQ((int)info.valueKind, 0);
+        int kinds = 0;
+        for (const okayscript::Instr& i : q.topCode->code) {
+            if (i.op == okayscript::Op::DefineTyped) { CHECK_EQ(i.b, (int)okayscript::KInt); ++kinds; }
+            if (i.op == okayscript::Op::PushInt || i.op == okayscript::Op::PushReal) CHECK(false);
+        }
+        CHECK_EQ(kinds, 1);
+    }
+    TEST("a struct stays a value from a bytecode file (format 1.3: the class's struct byte and copy_value)");
+    {
+        const char* src = "struct P {\n    public long x\n}\nclass C {\n    public long x\n}\n"
+                          "var a = P { x = 1 }\nvar b = a\nb.x = 2\nprint(a.x)\n"
+                          "var c = C { x = 1 }\nvar d = c\nd.x = 2\nprint(c.x)\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            CHECK(p.classes.at("P").isStruct);
+            CHECK(!p.classes.at("C").isStruct);
+            typedBytes = okayscript::WriteBytecode(p, "structs.okay");
+        }
+        okayscript::Program p;
+        okayscript::BytecodeInfo info;
+        okayscript::ReadBytecode(typedBytes, p, &info);
+        CHECK_EQ((int)info.formatMinor, (int)okayscript::kBytecodeFormatMinor);
+        CHECK(p.classes.at("P").isStruct);
+        CHECK(!p.classes.at("C").isStruct);
+        int copies = 0;
+        for (const okayscript::Instr& i : p.topCode->code) if (i.op == okayscript::Op::CopyValue) ++copies;
+        // `var b = a`, `var d = c` and the two arguments `a.x`, `c.x` (only a struct object is copied when it runs)
+        CHECK_EQ(copies, 4);
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        CHECK_EQ(oktest::Run(typedBytes, &in), std::string("1\n2\n"));
+        // the engine's rules compile no copies
+        okayscript::Program q;
+        okayscript::ReadBytecode(Compile(src), q, &info);
+        for (const okayscript::Instr& i : q.topCode->code) CHECK(i.op != okayscript::Op::CopyValue);
+    }
+    TEST("a generic struct's method marks its `T x` and `-> T` with its struct's type parameter (design note 213)");
+    {
+        const char* src = "struct Box<T> {\n    public T v\n    public function Set(ref this, T x) {\n        v = x\n    }\n"
+                          "    public function Plus(this, T d) -> T {\n        return v + d\n    }\n}\n"
+                          "var c = Box<double> { v = 1.5 }\nc.Set(2)\nprint(c.v)\nprint(c.Plus(1) / 2)\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            typedBytes = okayscript::WriteBytecode(p, "boxes.okay");
+        }
+        okayscript::Program p;
+        okayscript::BytecodeInfo info;
+        okayscript::ReadBytecode(typedBytes, p, &info);   // a mark of the struct's type parameter is read (it was refused)
+        CHECK_EQ(p.classes.at("Box").methods.at("Plus").decl.resultTypeParam, (signed char)0);
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        CHECK_EQ(oktest::Run(typedBytes, &in), std::string("2.0\n1.5\n"));
+    }
+    TEST("a parameter's and a field's list item type survive a bytecode file (format 1.3, design note 131)");
+    {
+        const char* src = "class Bag {\n    public List<long> items\n}\n"
+                          "function Sum(List<long> xs) -> long {\n    return xs[0] + xs[1]\n}\n"
+                          "print(Sum([2147483647, 1]))\nvar b = Bag { items = [2147483647, 2] }\nprint(b.items[0] + b.items[1])\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            typedBytes = okayscript::WriteBytecode(p, "items.okay");
+        }
+        okayscript::Program p;
+        okayscript::ReadBytecode(typedBytes, p);
+        CHECK_EQ((int)p.functions.at("Sum").paramItems.size(), 1);
+        CHECK_EQ((int)p.functions.at("Sum").paramItems[0], (int)okayscript::CollectionItems(okayscript::KI64, false));
+        CHECK_EQ((int)p.classes.at("Bag").fields.at(0).items, (int)okayscript::CollectionItems(okayscript::KI64, false));
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        CHECK_EQ(oktest::Run(typedBytes, &in), std::string("2147483648\n2147483649\n"));
+    }
+    TEST("`ref this`, a lambda's parameter types and place_guard survive a bytecode file (format 1.4, design notes 134-135)");
+    {
+        const char* src = "struct P {\n    public long x\n    public function Bump(ref this) { x = x + 1 }\n}\n"
+                          "var f = (long n, List<long> ys) => n + ys[0]\nList<long> big = [2147483647]\n"
+                          "print(f(1, big))\nfunction Change(P p) {\n    p.Bump()\n}\nChange(P { x = 1 })\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            typedBytes = okayscript::WriteBytecode(p, "guard.okay");
+        }
+        okayscript::Program p;
+        okayscript::ReadBytecode(typedBytes, p);
+        CHECK(p.classes.at("P").methods.at("Bump").decl.refThis);
+        bool guard = false;
+        for (const okayscript::Instr& i : p.functions.at("Change").code->code) guard = guard || i.op == okayscript::Op::PlaceGuard;
+        CHECK(guard);
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        const std::string got = oktest::Run(typedBytes, &in);
+        CHECK(got.find("2147483648\nERROR runtime 9: error OS2006: `p` is a parameter") == 0);
+    }
+    TEST("a `T?` parameter's and field's byte survive a bytecode file (format 1.5, design note 138)");
+    {
+        const char* src = "struct S {\n    public long? best\n}\nfunction Show(long? v) {\n    print(v)\n}\n"
+                          "Show(4)\nShow(None)\nS s = S { best = 3 }\nprint(s.best)\nShow(\"a\")\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            typedBytes = okayscript::WriteBytecode(p, "opt.okay");
+        }
+        okayscript::Program p;
+        okayscript::ReadBytecode(typedBytes, p);
+        CHECK_EQ((int)p.functions.at("Show").paramItems.at(0), (int)(okayscript::kOptionalItems | okayscript::KI64));
+        CHECK_EQ((int)p.classes.at("S").fields.at(0).items, (int)(okayscript::kOptionalItems | okayscript::KI64));
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        const std::string got = oktest::Run(typedBytes, &in);
+        CHECK(got.find("Has(4)\nNone\nHas(3)\nERROR runtime 11: expected long?, found text") == 0);
+    }
+    TEST("a `List<T?>` parameter's item byte survives a bytecode file (format 1.6, design note 192)");
+    {
+        const char* src = "function Show(List<long?> xs) {\n    print(xs)\n}\nShow([4, None])\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            typedBytes = okayscript::WriteBytecode(p, "optlist.okay");
+        }
+        okayscript::Program p;
+        okayscript::ReadBytecode(typedBytes, p);
+        CHECK_EQ((int)p.functions.at("Show").paramItems.at(0), (int)(0x40 | okayscript::kOptionalListItems | okayscript::KI64));
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        CHECK_EQ(oktest::Run(typedBytes, &in), std::string("[Has(4), None]\n"));
+    }
+    TEST("`ref` parameters survive a bytecode file (format 1.5, design note 139)");
+    {
+        const std::string b = Compile("function Bump(int a, ref int n) {\n  n += a\n}\nvar x = 1\nBump(2, ref x)\nprint(x)\n");
+        okayscript::Program p;
+        okayscript::ReadBytecode(b, p);
+        CHECK_EQ(p.functions.at("Bump").paramRef.size(), (std::size_t)2);
+        CHECK(!p.functions.at("Bump").IsRefParam(0) && p.functions.at("Bump").IsRefParam(1));
+        CHECK_EQ(RunText(b), std::string("3\n"));
+    }
+    TEST("a Get method's `ref` result survives a bytecode file (format 1.8, design note 197)");
+    {
+        const std::string b = Compile("struct C {\n    public List<long> v\n    public function Get(this, unsigned long i) -> ref long { return v[i] }\n}\n"
+                                      "var xs = List<long>()\nxs.Add(4)\nvar c = C(xs)\nprint(c.Get(0))\n");
+        okayscript::Program p;
+        okayscript::ReadBytecode(b, p);
+        CHECK(p.classes.at("C").methods.at("Get").decl.refResult);
+        CHECK(!p.classes.at("C").methods.at("Get").decl.refThis);
+        CHECK_EQ(RunText(b), std::string("4\n"));
+    }
+    TEST("type parameters survive a bytecode file (format 1.7, design note 153)");
+    {
+        const char* src = "function Max<T: Ordered>(T a, T b) -> T {\n    if (a > b) return a\n    return b\n}\n"
+                          "struct Box<T> {\n    public T v\n}\nprint(Max(2, 5))\nvar b = Box<double> { v = 3 }\nprint(b.v)\nprint(Max(1, \"x\"))\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            typedBytes = okayscript::WriteBytecode(p, "gen.okay");
+        }
+        okayscript::Program p;
+        okayscript::ReadBytecode(typedBytes, p);
+        const okayscript::FunctionDecl& mx = p.functions.at("Max");
+        CHECK_EQ(mx.typeParams.size(), (std::size_t)1);
+        CHECK_EQ(mx.typeParams.at(0).constraint, std::string("Ordered"));
+        CHECK_EQ((int)mx.paramTypeParam.at(1), 0);
+        CHECK_EQ((int)mx.resultTypeParam, 0);
+        CHECK_EQ((int)p.classes.at("Box").fields.at(0).typeParam, 0);
+        CHECK_EQ(p.classes.at("Box").typeParams.size(), (std::size_t)1);
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        const std::string got = oktest::Run(typedBytes, &in);
+        CHECK(got.find("5\n3.0\nERROR runtime 11: error OS2002: expected string_view, found int") == 0);
+    }
     TEST("loaded chunks hold the same instructions as compiled ones");
     {
         okayscript::Program src;
@@ -143,11 +358,12 @@ int main() {
         PutU16(b, 8, 0);
         FixChecksum(b);
         const std::string why = RefusalOf(b);
-        CHECK(Has(why, "file format 0.0"));
+        const std::string minor = std::to_string(okayscript::kBytecodeFormatMinor);
+        CHECK(Has(why, "file format 0." + minor));
         CHECK(Has(why, "compile the script again from its source"));
         PutU16(b, 8, okayscript::kBytecodeFormatMajor + 1);
         FixChecksum(b);
-        CHECK(Has(RefusalOf(b), "file format 2.0"));
+        CHECK(Has(RefusalOf(b), "file format 2." + minor));
     }
     TEST("another language version is refused");
     {

@@ -1,0 +1,6 @@
+struct P {
+    public long x
+    public long y = 7
+}
+var p = P(1, 2, 3)
+print(p.x)

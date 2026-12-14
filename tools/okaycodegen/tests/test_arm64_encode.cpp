@@ -267,10 +267,10 @@ int main() {
         adrp(im, X0, "d");                        // at 0x20
         addLo12(im, X0, X0, "d");                 // at 0x24
         ldrLo12(im, X1, X0, "d", 8);              // at 0x28
-        im.labels["d"] = im.bytes.size() + 0x1000 + 4;  // 8-byte aligned at load
+        im.labels["d"] = (im.bytes.size() + 0x1000 + 7) / 8 * 8;  // 8-byte aligned at load (the payload address is)
         bool ok = resolveAll(im);
         check("resolveAll bl", ok && word(im, 0) == 0x94000008, words(im));
-        std::uint64_t base = 0x400000 + 120;  // the load address of the image's first byte
+        std::uint64_t base = executablePayloadAddress();  // the load address of the image's first byte
         std::uint64_t target = base + im.labels["d"];
         std::uint64_t placeAdrp = base + 0x20;
         std::uint64_t pages = (target >> 12) - (placeAdrp >> 12);  // ADRP counts 4 KiB pages from its own page

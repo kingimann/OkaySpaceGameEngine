@@ -1,0 +1,6 @@
+bad/multi_parse.okay:5:17: error OS1002: expected a type, found '->'
+    function First( -> int {
+                    ^
+bad/multi_parse.okay:15:1: error OS1002: expected an expression, found '}'
+    }
+    ^

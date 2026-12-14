@@ -1,0 +1,7 @@
+// A List<long> put in a field of List<int> is refused where it is set (design note 131).
+class Bag {
+    public List<int> items
+}
+List<long> a = [1]
+var b = Bag { items = a }
+print(b.items.Length())

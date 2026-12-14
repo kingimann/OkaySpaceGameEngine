@@ -1,0 +1,1 @@
+bad/bit_function_bool.okay:7:29: error OS2002: `math.LeadingZeros` takes a whole number, found bool

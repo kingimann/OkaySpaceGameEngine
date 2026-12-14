@@ -1,0 +1,28 @@
+// OkayRenderer: the blurred copies of the frame screen-space reflections read on rough surfaces (ScreenEffects.hpp): each
+// pass draws the source at half its size, every texel the average of nine bilinear reads spread over its 2 x 2 source
+// texels and their neighbours (a tent of about 3 x 3 source texels). Two passes: half and quarter size. Our own code.
+shader "Okay/SSRBlur";
+program;
+
+attribute vec2 a_position;
+varying vec2 v_uv;
+uniform vec4 u_uvFlip;     // x = 1 when texture row 0 is the top
+uniform vec4 u_blurTexel;  // xy one texel of the source
+texture src;
+
+vertex {
+    v_uv = a_position * 0.5 + 0.5;
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    vec2 fl = vec2(0.0, u_uvFlip.x);
+    vec2 one = vec2(1.0, 1.0 - 2.0 * u_uvFlip.x);
+    vec4 sum = vec4(0.0);
+    for i in 0..9 {
+        float fi = i;
+        vec2 o = vec2(mod(fi, 3.0) - 1.0, floor(fi / 3.0) - 1.0);
+        float w = (2.0 - abs(o.x)) * (2.0 - abs(o.y));   // tent weights 1 2 1
+        sum = sum + sampleLevel(src, fl + (v_uv + o * u_blurTexel.xy) * one, 0.0) * w;
+    }
+    color = sum / 16.0;
+}

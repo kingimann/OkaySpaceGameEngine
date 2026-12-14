@@ -53,6 +53,9 @@ constexpr int kInlineFuncArg = 120;
 constexpr int kMaxCalleeBlocks = 24;
 constexpr int kMaxRegsPassed = 4;       // the Windows x64 limit; System V has six
 constexpr int kMaxGrowthPerCaller = 1200;  // instructions added to one caller in one pass
+// The total for the module (InlineBudget, opt.hpp; design note 115): what every pass of one optimization may add.
+constexpr long long kModuleGrowthPercent = 300;
+constexpr long long kMinModuleGrowth = 40000;
 
 // The blocks inside a loop, by block order: a jump from block t back to block h <= t puts h..t in a loop.
 std::set<std::string> loopBlocks(const Function& f) {
@@ -246,6 +249,9 @@ void splice(Function& caller, std::size_t bi, std::size_t k, const Function& cal
 
     std::vector<Inst> tail(caller.blocks[bi].code.begin() + static_cast<std::ptrdiff_t>(k) + 1, caller.blocks[bi].code.end());
     caller.blocks[bi].code.resize(k);
+    // the tail moved out: give its room back, or a block cut at each of its many calls keeps every earlier tail's
+    // capacity (quadratic memory: 46 MB per caller of 300 inlined calls, design note 115)
+    caller.blocks[bi].code.shrink_to_fit();
     for (int i = 0; i < callee.params; ++i) {
         Inst mv;
         mv.op = Inst::Op::Mov;
@@ -306,7 +312,7 @@ void splice(Function& caller, std::size_t bi, std::size_t k, const Function& cal
     caller.blocks.insert(caller.blocks.begin() + static_cast<std::ptrdiff_t>(bi + 1 + callee.blocks.size()), std::move(after));
 }
 
-void inlineOnce(Module& m) {
+void inlineOnce(Module& m, InlineBudget& budget) {
     std::set<std::string> localData;  // writable data with a name only this file sees (the object-file writer's rule)
     for (const Global& g : m.globals)
         if (!g.rodata && (g.localSym || (!g.name.empty() && g.name[0] == '.'))) localData.insert(g.name);
@@ -371,8 +377,9 @@ void inlineOnce(Module& m) {
                     !(hot && leaf && size <= kInlineLoopLeaf) && !(hot && size <= kInlineLoopCall && callFreePath(it->second)) &&
                     !(gain.knownCalls > 0 && size <= kInlineFuncArg))
                     continue;
-                if (growth + size > kMaxGrowthPerCaller) continue;
+                if (growth + size > kMaxGrowthPerCaller || size > budget.left) continue;
                 growth += size;
+                budget.left -= size;
                 splice(caller, bi, k, it->second, nextReg, serial, names);
                 loops = loopBlocks(caller);
                 break;  // the rest of this block is now in a new block, which the loop reaches later
@@ -390,13 +397,30 @@ bool returnsFloat(const Function& f) {
     return false;
 }
 
+long long moduleSize(const Module& m) {
+    long long n = 0;
+    for (const Function& f : m.funcs)
+        for (const Block& b : f.blocks)
+            if (!coldBlock(b)) n += static_cast<long long>(b.code.size());
+    return n;
+}
+
 void inlineCalls(Module& m) {
+    InlineBudget budget;
+    inlineCalls(m, budget);
+}
+
+void inlineCalls(Module& m, InlineBudget& budget) {
+    if (budget.left < 0) {
+        budget.base = moduleSize(m);
+        budget.left = budget.total = std::max(kMinModuleGrowth, budget.base * kModuleGrowthPercent / 100);
+    }
     // Calls whose arguments are constants are worked out now when that is pure (opt/ctfe.cpp). Calls through a known or guessed function address become direct calls first (opt/devirt.cpp), so they can be
     // inlined; the copies inlining makes can expose more of them (a vtable call inside an inlined accessor).
     foldConstantCalls(m);
     devirtualize(m);
-    inlineOnce(m);
-    if (devirtualize(m)) inlineOnce(m);
+    inlineOnce(m, budget);
+    if (devirtualize(m)) inlineOnce(m, budget);
     // blocks that inlining brought together with their Free go on the stack (opt/escape.cpp)
     for (Function& f : m.funcs)
         for (int k = 0; k < 16 && blocksToStack(f); ++k) {

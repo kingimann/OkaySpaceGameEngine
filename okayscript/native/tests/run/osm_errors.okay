@@ -1,0 +1,351 @@
+module osm_errors
+import okay.osm
+import okay.protobuf
+import okay.random
+import okay.text
+
+// okay.osm: every mistake gives its error (osm.Describe's text), never a crash. Each file starts with a good OSMHeader
+// block of H bytes (printed first: 4 + its BlobHeader + its Blob); the block at fault is the one after it, so its offset
+// is H, or 0 for the header itself. Framing: 2 bytes where the 4-byte length goes; a length of 65536 (the PBF Format
+// page: a BlobHeader must be less than 64 KiB); 65535 with the file ending (allowed, then cut short); a datasize of
+// 100 with 10 bytes left; a datasize of 33554432 (32 MiB: a Blob must be less than that); a BlobHeader with no type.
+// Blobs: none of the data fields, two of them, lzma_data, zlib_data without raw_size, zlib_data with no Decompressor.
+// Order: no blocks at all, OSMData first, a second OSMHeader, a required feature "Foo" (and an unknown optional one,
+// which is fine). Blocks: a string index 9 in a table of 3 (dense tags, a plain node's key, a relation's role, a dense
+// user_sid), keys [1, 2] with vals [1], dense keys_vals with no 0 after a node's tags (1 2), a key with no value (1),
+// data after the last node (0 1 2 0 for one node), dense lat with 2 values for 3 ids, a way's lat/lon lists not as
+// long as its refs, relation members with 2 ids and 1 role, member type 3, a node without lat, a way without id, and a
+// block whose bytes are not protobuf (08: a tag whose varint value is missing, at byte 1 of the block). An Open of a missing file is an
+// io error. Then 3000 random changes (okay.random.Rng seed 77) to the bytes of a good file (a byte set to a random
+// value, or the file cut at a random place) are read to the end: each gives elements or an error, never a crash.
+
+function Header() -> string {
+    var w = osm.Writer()
+    w.WriteHeader("t")
+    return string(w.AsStr())
+}
+
+// A file: the header and one OSMData block with this string table and one group.
+function WithGroup(string_view[] table, protobuf.Writer group) -> string {
+    string file = Header()
+    protobuf.Writer b = protobuf.Writer()
+    b.BeginMessage(1)
+    foreach (s in table) {
+        b.Bytes(1, s)
+    }
+    b.EndMessage()
+    b.Message(2, group)
+    osm.AppendBlob(ref file, "OSMData", b.AsStr())
+    return file
+}
+
+// A group with one DenseNodes of `n` nodes at 0, 0, ids 1..n, with these keys_vals.
+function Dense(long n, unsigned int[] kv) -> protobuf.Writer {
+    protobuf.Writer g = protobuf.Writer()
+    g.BeginMessage(2)
+    List<long> ones = List<long>()
+    List<long> zeros = List<long>()
+    for i in 0..n {
+        ones.Push(1)
+        zeros.Push(0)
+    }
+    g.PackedSInt64(1, ones.Items())
+    g.PackedSInt64(8, zeros.Items())
+    g.PackedSInt64(9, zeros.Items())
+    g.PackedUInt32(10, kv)
+    g.EndMessage()
+    return g
+}
+
+function Run(string_view name, string_view bytes) {
+    long n = 0
+    try {
+        osm.Reader r = try osm.FromBytes(bytes)
+        while (try r.Next()) {
+            n++
+        }
+        print($"{name}: {n} elements, no error")
+    } catch (osm.Error e) {
+        print($"{name}: after {n}: {osm.Describe(e)}")
+    }
+}
+
+// The 4 bytes of a big-endian length.
+function Length(ref string out, unsigned long v) {
+    out.PushByte(((v >> 24) & 255) as unsigned char)
+    out.PushByte(((v >> 16) & 255) as unsigned char)
+    out.PushByte(((v >> 8) & 255) as unsigned char)
+    out.PushByte((v & 255) as unsigned char)
+}
+
+// A block with this BlobHeader and these Blob bytes.
+function Block(ref string out, protobuf.Writer header, string_view blob) {
+    Length(ref out, header.Length())
+    out.Append(header.AsStr())
+    out.Append(blob)
+}
+
+function Framing() {
+    string h = Header()
+    print($"H = {h.Length()}")
+    string f = string(h.AsStr())
+    f.PushByte(0)
+    f.PushByte(0)
+    Run("2 bytes of a length", f.AsStr())
+    f = string(h.AsStr())
+    Length(ref f, 65536)
+    Run("BlobHeader of 65536", f.AsStr())
+    f = string(h.AsStr())
+    Length(ref f, 65535)
+    f.Append("abc")
+    Run("BlobHeader of 65535, cut", f.AsStr())
+
+    protobuf.Writer bh = protobuf.Writer()
+    bh.String(1, "OSMData")
+    bh.Int32(3, 100)
+    f = string(h.AsStr())
+    Block(ref f, bh, "0123456789")
+    Run("Blob past the end", f.AsStr())
+    bh.Clear()
+    bh.String(1, "OSMData")
+    bh.Int32(3, 33554432)
+    f = string(h.AsStr())
+    Block(ref f, bh, "")
+    Run("datasize of 32 MiB", f.AsStr())
+    bh.Clear()
+    bh.Int32(3, 0)
+    f = string(h.AsStr())
+    Block(ref f, bh, "")
+    Run("BlobHeader with no type", f.AsStr())
+
+    // Blobs
+    protobuf.Writer blob = protobuf.Writer()
+    blob.Int32(2, 5)
+    bh.Clear()
+    bh.String(1, "OSMData")
+    bh.Int32(3, blob.Length() as int)
+    f = string(h.AsStr())
+    Block(ref f, bh, blob.AsStr())
+    Run("Blob with no data", f.AsStr())
+    blob.Clear()
+    blob.Bytes(1, "")
+    blob.Bytes(3, "")
+    bh.Clear()
+    bh.String(1, "OSMData")
+    bh.Int32(3, blob.Length() as int)
+    f = string(h.AsStr())
+    Block(ref f, bh, blob.AsStr())
+    Run("Blob with raw and zlib_data", f.AsStr())
+    blob.Clear()
+    blob.Int32(2, 10)
+    blob.Bytes(4, "xz")
+    bh.Clear()
+    bh.String(1, "OSMData")
+    bh.Int32(3, blob.Length() as int)
+    f = string(h.AsStr())
+    Block(ref f, bh, blob.AsStr())
+    Run("lzma_data", f.AsStr())
+    blob.Clear()
+    blob.Bytes(3, "x")
+    bh.Clear()
+    bh.String(1, "OSMData")
+    bh.Int32(3, blob.Length() as int)
+    f = string(h.AsStr())
+    Block(ref f, bh, blob.AsStr())
+    Run("zlib_data without raw_size", f.AsStr())
+    f = string(h.AsStr())
+    osm.AppendZlibBlob(ref f, "OSMData", "x", 10)
+    Run("zlib_data, no Decompressor", f.AsStr())
+}
+
+function Order() {
+    Run("an empty file", "")
+    string f = string()
+    osm.AppendBlob(ref f, "OSMData", "")
+    Run("OSMData first", f.AsStr())
+    f = Header()
+    f.Append(Header().AsStr())
+    Run("two OSMHeaders", f.AsStr())
+    protobuf.Writer h = protobuf.Writer()
+    h.String(4, "OsmSchema-V0.6")
+    h.String(4, "Foo")
+    f.Clear()
+    osm.AppendBlob(ref f, "OSMHeader", h.AsStr())
+    Run("required Foo", f.AsStr())
+    h.Clear()
+    h.String(4, "OsmSchema-V0.6")
+    h.String(5, "Foo")
+    f.Clear()
+    osm.AppendBlob(ref f, "OSMHeader", h.AsStr())
+    Run("optional Foo", f.AsStr())
+}
+
+function Blocks() {
+    string_view[3] table = ["", "k", "v"]
+    unsigned int[3] kv1 = [1, 9, 0]
+    Run("dense value 9", WithGroup(table, Dense(1, kv1)).AsStr())
+
+    protobuf.Writer g = protobuf.Writer()
+    g.BeginMessage(1)
+    g.SInt64(1, 1)
+    unsigned int[1] k9 = [9]
+    unsigned int[1] v1 = [1]
+    g.PackedUInt32(2, k9)
+    g.PackedUInt32(3, v1)
+    g.SInt64(8, 0)
+    g.SInt64(9, 0)
+    g.EndMessage()
+    Run("node key 9", WithGroup(table, g).AsStr())
+
+    g.Clear()
+    g.BeginMessage(1)
+    g.SInt64(1, 1)
+    unsigned int[2] k12 = [1, 2]
+    g.PackedUInt32(2, k12)
+    g.PackedUInt32(3, v1)
+    g.SInt64(8, 0)
+    g.SInt64(9, 0)
+    g.EndMessage()
+    Run("keys 2, vals 1", WithGroup(table, g).AsStr())
+
+    unsigned int[2] kv2 = [1, 2]
+    Run("dense tags with no 0", WithGroup(table, Dense(1, kv2)).AsStr())
+    unsigned int[1] kv3 = [1]
+    Run("dense key with no value", WithGroup(table, Dense(1, kv3)).AsStr())
+    unsigned int[4] kv4 = [0, 1, 2, 0]
+    Run("dense data after the last node", WithGroup(table, Dense(1, kv4)).AsStr())
+    unsigned int[3] kv5 = [1, 2, 0]
+    Run("dense, 2 nodes, tags for 1", WithGroup(table, Dense(2, kv5)).AsStr())
+
+    g.Clear()
+    g.BeginMessage(2)
+    long[3] ids = [1, 1, 1]
+    long[2] two = [0, 0]
+    g.PackedSInt64(1, ids)
+    g.PackedSInt64(8, two)
+    g.PackedSInt64(9, ids)
+    g.EndMessage()
+    Run("dense lat 2 for 3 ids", WithGroup(table, g).AsStr())
+
+    g.Clear()
+    g.BeginMessage(2)
+    long[1] one = [1]
+    g.PackedSInt64(1, one)
+    g.PackedSInt64(8, one)
+    g.PackedSInt64(9, one)
+    g.BeginMessage(5)
+    int[1] user9 = [9]
+    g.PackedSInt32(5, user9)
+    g.EndMessage()
+    g.EndMessage()
+    Run("dense user_sid 9", WithGroup(table, g).AsStr())
+
+    g.Clear()
+    g.BeginMessage(3)
+    g.Int64(1, 5)
+    g.PackedSInt64(8, ids)
+    g.PackedSInt64(9, two)
+    g.PackedSInt64(10, two)
+    g.EndMessage()
+    Run("way 3 refs, 2 places", WithGroup(table, g).AsStr())
+
+    g.Clear()
+    g.BeginMessage(3)
+    g.PackedSInt64(8, ids)
+    g.EndMessage()
+    Run("way without id", WithGroup(table, g).AsStr())
+
+    g.Clear()
+    g.BeginMessage(4)
+    g.Int64(1, 6)
+    int[1] role1 = [1]
+    g.PackedInt32(8, role1)
+    g.PackedSInt64(9, two)
+    int[2] types = [0, 1]
+    g.PackedInt32(10, types)
+    g.EndMessage()
+    Run("relation 2 ids, 1 role", WithGroup(table, g).AsStr())
+
+    g.Clear()
+    g.BeginMessage(4)
+    g.Int64(1, 6)
+    g.PackedInt32(8, role1)
+    g.PackedSInt64(9, one)
+    int[1] type3 = [3]
+    g.PackedInt32(10, type3)
+    g.EndMessage()
+    Run("member type 3", WithGroup(table, g).AsStr())
+
+    g.Clear()
+    g.BeginMessage(4)
+    g.Int64(1, 6)
+    g.PackedInt32(8, user9)
+    g.PackedSInt64(9, one)
+    int[1] type0 = [0]
+    g.PackedInt32(10, type0)
+    g.EndMessage()
+    Run("role 9", WithGroup(table, g).AsStr())
+
+    g.Clear()
+    g.BeginMessage(1)
+    g.SInt64(1, 1)
+    g.SInt64(9, 0)
+    g.EndMessage()
+    Run("node without lat", WithGroup(table, g).AsStr())
+
+    string f = Header()
+    osm.AppendBlob(ref f, "OSMData", "\x08")
+    Run("not protobuf", f.AsStr())
+
+    try {
+        osm.Reader r = try osm.Open("/no/such/folder/x.osm.pbf")
+        print("opened")
+    } catch (osm.Error e) {
+        print($"missing file: {osm.Describe(e)}")
+    }
+}
+
+function Random() {
+    var w = osm.Writer(100, 0, 0, 3)
+    w.WriteHeader("random")
+    osm.Tag[2] t = [osm.Tag { key = "a", value = "b" }, osm.Tag { key = "c", value = "d" }]
+    long[3] refs = [1, 2, 3]
+    osm.Member[2] m = [osm.Member { type = osm.MemberType.Node, id = 1, role = "x" },
+        osm.Member { type = osm.MemberType.Way, id = 2, role = "y" }]
+    for i in 0..(10 as long) {
+        w.AddNode(i, i * 100, -i * 100, t)
+        w.AddWay(i, refs, t)
+        w.AddRelation(i, m, t)
+    }
+    w.Flush()
+    string good = string(w.AsStr())
+    var rng = random.Rng(77)
+    long errors = 0
+    long whole = 0
+    for round in 0..(3000 as long) {
+        string f = string()
+        if (rng.Below(4) == 0) {
+            f.Append(text.ByteRange(good.AsStr(), 0, rng.Below(good.Length() as unsigned int) as unsigned long))
+        } else {
+            unsigned long at = rng.Below(good.Length() as unsigned int) as unsigned long
+            f.Append(text.ByteRange(good.AsStr(), 0, at))
+            f.PushByte(rng.Below(256) as unsigned char)
+            f.Append(text.ByteRange(good.AsStr(), at + 1, good.Length()))
+        }
+        try {
+            osm.Reader r = try osm.FromBytes(f.AsStr())
+            while (try r.Next()) {}
+            whole++
+        } catch (osm.Error e) {
+            errors++
+        }
+    }
+    print($"3000 changed files read, no crash: {errors} errors, {whole} read to the end")
+}
+
+function main() {
+    Framing()
+    Order()
+    Blocks()
+    Random()
+}

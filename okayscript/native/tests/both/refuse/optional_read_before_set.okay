@@ -1,0 +1,3 @@
+// A `T?` with no value is not None: it is set before it is read (OS2007, design note 145).
+long? x
+print(x ?? 3)

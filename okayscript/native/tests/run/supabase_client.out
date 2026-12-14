@@ -1,0 +1,39 @@
+server: GET /rest/v1/people?select=id,name&age=gte.18&order=name.asc&limit=2 | apikey anon-key | Bearer anon-key | prefer count=exact | range 0-1 | type - | body 
+select: 206 ok true count 3 body [{"id":1,"name":"Ada"},{"id":2,"name":"Bob"}] code "" message ""
+rows 2, first Ada, second id 2
+server: POST /rest/v1/people | apikey anon-key | Bearer anon-key | prefer return=representation | range - | type application/json | body {"name":"Cy"}
+insert: 201 ok true count -1 body [{"id":3,"name":"Cy"}] code "" message ""
+server: POST /rest/v1/people?on_conflict=name | apikey anon-key | Bearer anon-key | prefer resolution=merge-duplicates | range - | type application/json | body [{"name":"Cy"}]
+upsert: 201 ok true count -1 body  code "" message ""
+server: PATCH /rest/v1/people?id=eq.3 | apikey anon-key | Bearer anon-key | prefer return=representation | range - | type application/json | body {"name":"Cyrus"}
+update: 200 ok true count -1 body [{"id":3,"name":"Cyrus"}] code "" message ""
+server: DELETE /rest/v1/people?id=eq.3 | apikey anon-key | Bearer anon-key | prefer - | range - | type - | body 
+delete: 204 ok true count -1 body  code "" message ""
+server: POST /rest/v1/rpc/add_them | apikey anon-key | Bearer anon-key | prefer - | range - | type application/json | body {"a":1,"b":2}
+rpc: 200 ok true count -1 body 3 code "" message ""
+rpc value 3
+server: GET /rest/v1/missing | apikey anon-key | Bearer anon-key | prefer - | range - | type - | body 
+missing table: 404 ok false count -1 body {"code":"42P01","details":null,"hint":null,"message":"relation \"public.missing\" does not exist"} code "42P01" message "relation "public.missing" does not exist"
+check: 404 42P01: relation "public.missing" does not exist
+server: GET /rest/v1/people | apikey wrong-key | Bearer wrong-key | prefer - | range - | type - | body 
+wrong key: 401 ok false count -1 body {"message":"Invalid API key"} code "" message "Invalid API key"
+server: POST /auth/v1/signup | apikey anon-key | Bearer anon-key | prefer - | range - | type application/json | body {"email":"cy@example.com","password":"pw"}
+sign up: token "" user u-2 cy@example.com
+server: POST /auth/v1/token?grant_type=password | apikey anon-key | Bearer anon-key | prefer - | range - | type application/json | body {"email":"ada@example.com","password":"wrong"}
+wrong password: 400 invalid_grant: Invalid login credentials
+server: POST /auth/v1/token?grant_type=password | apikey anon-key | Bearer anon-key | prefer - | range - | type application/json | body {"email":"odd@example.com","password":"right"}
+odd reply: unexpected reply: the session is not JSON: line 1, column 1: expected a value (an object, an array, a string, a number, true, false or null)
+server: POST /auth/v1/token?grant_type=password | apikey anon-key | Bearer anon-key | prefer - | range - | type application/json | body {"email":"ada@example.com","password":"right"}
+sign in: bearer expires in 3600 at 1700003600 refresh r1 user u-1 ada@example.com authenticated
+access token (signature not checked): sub u-1 role authenticated exp 2000000000
+server: GET /auth/v1/user | apikey anon-key | Bearer not-a-token | prefer - | range - | type - | body 
+bad token: 401 bad_jwt: invalid JWT: unable to parse or verify signature
+server: GET /auth/v1/user | apikey anon-key | Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1LTEiLCJyb2xlIjoiYXV0aGVudGljYXRlZCIsImV4cCI6MjAwMDAwMDAwMH0.c2ln | prefer - | range - | type - | body 
+user: u-1 ada@example.com phone "" aud authenticated
+server: POST /auth/v1/token?grant_type=refresh_token | apikey anon-key | Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1LTEiLCJyb2xlIjoiYXV0aGVudGljYXRlZCIsImV4cCI6MjAwMDAwMDAwMH0.c2ln | prefer - | range - | type application/json | body {"refresh_token":"r1"}
+refresh: r2 same token true
+server: POST /auth/v1/logout | apikey anon-key | Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1LTEiLCJyb2xlIjoiYXV0aGVudGljYXRlZCIsImV4cCI6MjAwMDAwMDAwMH0.c2ln | prefer - | range - | type - | body 
+signed out
+server: POST /auth/v1/recover | apikey anon-key | Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1LTEiLCJyb2xlIjoiYXV0aGVudGljYXRlZCIsImV4cCI6MjAwMDAwMDAwMH0.c2ln | prefer - | range - | type application/json | body {"email":"ada@example.com"}
+recovery mail asked for
+server answered 17 requests

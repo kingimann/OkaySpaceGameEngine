@@ -188,8 +188,10 @@ int main() {
         // A 3-point profile revolved in 12 segments.
         std::vector<Vec2> profile = {{0.0f, -1.0f}, {1.0f, 0.0f}, {0.0f, 1.0f}};
         Mesh m = Mesh::Lathe(profile, 12);
-        CHECK(m.vertices.size() == 12u * 3u);
-        CHECK(m.TriangleCount() == 12 * (3 - 1) * 2);
+        // The two ends sit on the axis, so each is one vertex and closes as a fan:
+        // 12 ring vertices + 2 poles, and one triangle per segment per end.
+        CHECK(m.vertices.size() == 12u + 2u);
+        CHECK(m.TriangleCount() == 12 * 2);
         // Widest ring (radius 1) reaches x = +/-1; height spans -1..1.
         CHECK_NEAR(m.Size().y, 2.0f, 0.001f);
         CHECK_NEAR(m.Size().x, 2.0f, 0.01f);

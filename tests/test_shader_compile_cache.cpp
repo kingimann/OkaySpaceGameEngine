@@ -6,6 +6,7 @@
 #include "test_framework.hpp"
 #include "okay/Render/ShaderBundle.hpp"
 
+#include <filesystem>
 #include <map>
 #include <string>
 #include <vector>
@@ -87,6 +88,118 @@ int main() {
         d.Open(f.Reader(), f.Writer(), "hlsl");
         CHECK(d.Get("PSMain", "ps_4_0", [](const char*, const char*, std::vector<unsigned char>&) { return false; }) == nullptr);
         CHECK(f.files.empty());
+    }
+
+    // TextCache: OkayRenderer's programs and the RHI's stages, keyed by their whole HLSL text (the owner's okay_hang.txt, 2.904.0.925:
+    // the editor's first frame sat in D3DCompile for over 5 s at every start). A counter stands in for D3DCompile.
+    int textCompiles = 0;
+    auto fakeText = [&textCompiles](const std::string& tag) {
+        return TextCache::CompileFn([&textCompiles, tag](std::vector<unsigned char>& out, std::string&) {
+            ++textCompiles;
+            const std::string s = "DXBC" + tag;
+            out.assign(s.begin(), s.end());
+            return true;
+        });
+    };
+    // One start of OkayRenderer: lit, shadow and a pass, each vertex and pixel (6 compiles when nothing is kept).
+    auto startRenderer = [&](TextCache& c, const std::string& version) {
+        textCompiles = 0;
+        for (const char* prog : {"lit", "shadow", "fxaa"})
+            for (const char* prof : {"vs_5_0", "ps_5_0"}) {
+                std::vector<unsigned char> out; std::string err;
+                const std::string text = std::string("// ") + prog + " " + version;
+                CHECK(c.Get(text, "okayshader", "main", prof, 1u << 15, fakeText(text + prof), out, err));
+                CHECK(std::string(out.begin(), out.end()) == "DXBC" + text + prof);
+            }
+        return textCompiles;
+    };
+
+    RUN_SUITE("text cache: compiled on the first start only, read back on the next");
+    {
+        Folder f;
+        { TextCache c(f.Reader(), f.Writer()); CHECK(startRenderer(c, "v1") == 6); CHECK(c.Hits() == 0 && c.Compiled() == 6); }
+        CHECK(f.files.size() == 6);
+        { TextCache c(f.Reader(), f.Writer()); CHECK(startRenderer(c, "v1") == 0); CHECK(c.Hits() == 6); }
+        // A changed text (a newer engine, an edited .okayshader) is another entry: compiled, never the old bytecode.
+        { TextCache c(f.Reader(), f.Writer()); CHECK(startRenderer(c, "v2") == 6); }
+        { TextCache c(f.Reader(), f.Writer()); CHECK(startRenderer(c, "v2") == 0); }
+    }
+
+    RUN_SUITE("text cache: the key covers the text, source name, entry point, profile and flags");
+    {
+        const std::uint64_t k = TextCache::Key("float4 main() : SV_Target { return 1; }", "okayshader", "main", "ps_5_0", 0);
+        CHECK(k == TextCache::Key("float4 main() : SV_Target { return 1; }", "okayshader", "main", "ps_5_0", 0));
+        CHECK(k != TextCache::Key("float4 main() : SV_Target { return 0; }", "okayshader", "main", "ps_5_0", 0));
+        CHECK(k != TextCache::Key("float4 main() : SV_Target { return 1; }", "okaypost", "main", "ps_5_0", 0));
+        CHECK(k != TextCache::Key("float4 main() : SV_Target { return 1; }", "okayshader", "PSMain", "ps_5_0", 0));
+        CHECK(k != TextCache::Key("float4 main() : SV_Target { return 1; }", "okayshader", "main", "ps_4_0", 0));
+        CHECK(k != TextCache::Key("float4 main() : SV_Target { return 1; }", "okayshader", "main", "ps_5_0", 1u << 15));
+        // Fields are kept apart: "ab"+"c" is not "a"+"bc".
+        CHECK(TextCache::Key("t", "ab", "c", "p", 0) != TextCache::Key("t", "a", "bc", "p", 0));
+        CHECK(TextCache::FileName(k).find('/') == std::string::npos && TextCache::FileName(k).find("..") == std::string::npos);
+    }
+
+    RUN_SUITE("text cache: a damaged, cut, foreign or non-DXBC file is compiled again, never used");
+    {
+        const std::vector<unsigned char> code = {'D', 'X', 'B', 'C', 1, 2, 3, 4, 5};
+        const std::uint64_t key = TextCache::Key("text", "n", "main", "vs_5_0", 0);
+        std::vector<unsigned char> out;
+        const std::vector<unsigned char> good = TextCache::Encode(key, code);
+        CHECK(TextCache::Decode(good, key, out) && out == code);
+        CHECK(!TextCache::Decode(good, key + 1, out) && out.empty());              // another text's entry
+        std::vector<unsigned char> bad = good; bad.back() ^= 0x40;
+        CHECK(!TextCache::Decode(bad, key, out));                                   // a flipped byte: the hash differs
+        bad = good; bad.pop_back();
+        CHECK(!TextCache::Decode(bad, key, out));                                   // cut short
+        bad = good; bad.push_back(0);
+        CHECK(!TextCache::Decode(bad, key, out));                                   // extra bytes
+        CHECK(!TextCache::Decode(std::vector<unsigned char>(good.begin(), good.begin() + 10), key, out));   // header only in part
+        bad = good; bad[4] = 9;
+        CHECK(!TextCache::Decode(bad, key, out));                                   // a newer file version
+        const std::vector<unsigned char> notDxbc = {'M', 'Z', 0, 0};
+        CHECK(!TextCache::Decode(TextCache::Encode(key, notDxbc), key, out));      // not bytecode at all
+
+        Folder f;
+        { TextCache c(f.Reader(), f.Writer()); startRenderer(c, "v1"); }
+        f.files.begin()->second[TextCache::kHeader] ^= 0x5a;   // one entry damaged
+        { TextCache c(f.Reader(), f.Writer()); CHECK(startRenderer(c, "v1") == 1); CHECK(c.Rejected() == 1); }
+        { TextCache c(f.Reader(), f.Writer()); CHECK(startRenderer(c, "v1") == 0); }   // written right again
+    }
+
+    RUN_SUITE("text cache: no folder compiles every time; a failed compile is not kept; non-DXBC output is not kept");
+    {
+        TextCache none;
+        CHECK(startRenderer(none, "v1") == 6);
+        CHECK(startRenderer(none, "v1") == 6);
+        Folder f;
+        TextCache c(f.Reader(), f.Writer());
+        std::vector<unsigned char> out; std::string err;
+        CHECK(!c.Get("bad", "okayshader", "main", "ps_5_0", 0,
+                     [](std::vector<unsigned char>&, std::string& e) { e = "error X3000: syntax error"; return false; }, out, err));
+        CHECK(err == "error X3000: syntax error" && out.empty() && f.files.empty());
+        CHECK(c.Get("odd", "okayshader", "main", "ps_5_0", 0,
+                    [](std::vector<unsigned char>& o, std::string&) { o = {'x', 'y', 'z', 'w'}; return true; }, out, err));
+        CHECK(f.files.empty());
+    }
+
+    RUN_SUITE("text cache: a real folder on disk (FolderReader / FolderWriter), as the editor sets it");
+    {
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / ("okay_text_cache_test_" + std::to_string((unsigned long long)TextCache::Key(__FILE__, __DATE__, __TIME__, "", 0)));
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        SetTextCacheDir(dir.u8string());
+        CHECK(SharedTextCache().HasFolder());
+        CHECK(startRenderer(SharedTextCache(), "disk") == 6);
+        SetTextCacheDir(dir.u8string());   // the next start of the editor
+        CHECK(startRenderer(SharedTextCache(), "disk") == 0);
+        CHECK(SharedTextCache().Hits() == 6);
+        int tmpLeft = 0;
+        for (const auto& e : fs::directory_iterator(dir, ec)) if (e.path().extension() == ".tmp") ++tmpLeft;
+        CHECK(tmpLeft == 0);
+        SetTextCacheDir(std::string());
+        CHECK(!SharedTextCache().HasFolder());
+        fs::remove_all(dir, ec);
     }
     TEST_MAIN_RESULT();
 }

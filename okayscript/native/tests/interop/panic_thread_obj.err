@@ -1,0 +1,2 @@
+panic in thread 2: index out of bounds (index 7, length 4)
+  at interop/panic_thread_obj.okay:8:18

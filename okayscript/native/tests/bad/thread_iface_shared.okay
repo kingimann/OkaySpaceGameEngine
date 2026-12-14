@@ -1,0 +1,19 @@
+module thread_iface_shared
+
+// CRASH-1: Shared<T> lets several threads read T at once; a List of an interface D implements cannot be shared.
+import okay.sync
+
+interface I { function V(this) -> long }
+
+class D : I {
+    public long v
+    public constructor() { v = 1 }
+    public function V(this) -> long { return v }
+}
+
+function main() {
+    List<I> l = List<I>()
+    l.Push(D())
+    var s = sync.Shared<List<I>>(l)
+    print(1)
+}

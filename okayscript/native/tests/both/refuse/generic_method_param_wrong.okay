@@ -1,0 +1,11 @@
+// A generic struct's method parameter `T x` takes T's type: a double for a Box<long> is refused (T-47).
+struct Box<T> {
+    public T v
+    public function Set(ref this, T x) {
+        v = x
+    }
+}
+
+var b = Box<long> { v = 5 }
+b.Set(2.5)
+print(b.v)

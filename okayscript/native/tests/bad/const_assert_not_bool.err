@@ -1,0 +1,1 @@
+bad/const_assert_not_bool.okay:5:14: error OS2012: `const assert` needs a bool condition, found int

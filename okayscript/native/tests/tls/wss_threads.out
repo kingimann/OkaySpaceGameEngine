@@ -1,0 +1,5 @@
+server certificate loaded: true
+https page: 200 [hello over https]
+wss clients: 16 of 16 checks right
+untrusted CA: refused: certificate not trusted
+sockets opened: 4, requests served: 5

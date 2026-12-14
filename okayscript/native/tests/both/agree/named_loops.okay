@@ -1,0 +1,43 @@
+// Named loops on both sides (design note 137): `break name` and `continue name` leave or go on with the named
+// loop, through inner loops and a `switch`.
+rows: for r in 0..3 {
+    for c in 0..3 {
+        if (c > r) {
+            continue rows
+        }
+        if (r == 2 && c == 1) {
+            break rows
+        }
+        print(r * 10 + c)
+    }
+}
+long n = 0
+outer: while (true) {
+    n = n + 1
+    switch (n) {
+        case 3: break outer
+        default: print(n)
+    }
+}
+print(n)
+List<long> xs = [1, 2, 3]
+found: foreach (x in xs) {
+    for k in 0..2 {
+        if (x * k == 2) {
+            print(x)
+            break found
+        }
+    }
+}
+count: repeat 3 {
+    print("r")
+    continue count
+}
+long d = 0
+again: do {
+    d = d + 1
+    if (d == 2) {
+        break again
+    }
+} while (true)
+print(d)

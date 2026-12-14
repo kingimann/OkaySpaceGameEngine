@@ -1,0 +1,1 @@
+print(0xFF); print(0xffff); print(0b1010)

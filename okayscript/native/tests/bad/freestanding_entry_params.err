@@ -1,0 +1,1 @@
+bad/freestanding_entry_params.okay:3:10: error OS2242: `Start` is the entry point of a --freestanding program: nothing calls it but the start code, so it takes no parameters and returns nothing (`function Start()`)

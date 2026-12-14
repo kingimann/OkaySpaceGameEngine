@@ -1,0 +1,99 @@
+module engine.okayguard.enforcement_c
+import okay.mem
+import okay.math
+import engine.okayguard.enforcement as en
+import engine.okayguard.rule_pack as rp
+import engine.okayinput.text_bytes as tb
+
+// The C interface of enforcement.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The
+// policy is a handle; text in is a pointer and a count, text out a buffer and its room (the whole length returned). A
+// decision comes back as one line of numbers and the reasons ("level wanted category severity devtool <ban hours'
+// bits in hex> review permanent|rule|why"), written as okayguard_enforcement_compare.cpp writes the C++'s.
+//   okay_guard_enforce_new() -> uint64_t, free(h), line(h, key, value, out) -> bool (out: the error),
+//   text(h, out), covers_everyone(h, bool), rules(h, packText) -> bool (the pack merged over the built-in rules),
+//   decide(h, subject, rule, source, t, evidence, serverConfirmed, out), forget(h, subject), subjects(h) -> uint64_t
+// Our own code.
+
+function New() -> unsigned long {
+    unsafe {
+        ptr<en.Policy> h = mem.Alloc(SizeOf<en.Policy>()) as ptr<en.Policy>
+        *h = en.NewPolicy()
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<en.Policy> p = h as ptr<en.Policy>
+        en.Policy t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<en.Policy>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<en.Policy> { return h as ptr<en.Policy> }
+
+function Line(unsigned long h, unsigned char[] key, unsigned char[] value, unsigned char[] out) -> bool {
+    string err = string()
+    bool ok = false
+    unsafe { ok = en.ParseLine(ref (*P(h)).config, tb.FromC(key), tb.FromC(value), ref err) }
+    tb.ToC(err, out)
+    return ok
+}
+function Text(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(en.ToText((*P(h)).config), out) }
+}
+function CoversEveryone(unsigned long h, bool on) {
+    unsafe { (*P(h)).config.devModeCoversEveryone = on }
+}
+function Rules(unsigned long h, unsigned char[] text) -> bool {
+    rp.Pack p = rp.Pack()
+    rp.ParseResult r = rp.ParseResult()
+    if (!rp.Parse(tb.FromC(text), ref p, ref r)) { return false }
+    unsafe { en.SetRules(ref *P(h), rp.WithBuiltIns(p)) }
+    return true
+}
+function Decide(unsigned long h, unsigned char[] subject, unsigned char[] rule, int source, double t, unsigned char[] evidence,
+                bool serverConfirmed, unsigned char[] out) -> unsigned long {
+    en.Finding f = en.Finding()
+    f.subject = tb.FromC(subject)
+    f.rule = tb.FromC(rule)
+    f.source = source
+    f.t = t
+    f.evidence = tb.FromC(evidence)
+    f.serverConfirmed = serverConfirmed
+    en.Decision d = en.Decision()
+    unsafe { d = en.Decide(ref *P(h), f) }
+    string s = string()
+    s.AppendI64(d.level as long)
+    s.Append(" ")
+    s.AppendI64(d.wanted as long)
+    s.Append(" ")
+    s.AppendI64(d.category as long)
+    s.Append(" ")
+    s.AppendI64(d.severity as long)
+    s.Append(if (d.devtool) " 1 " else " 0 ")
+    s.AppendHex(math.Bits(d.banHours), 16)
+    s.Append(if (d.reviewQueued) " 1" else " 0")
+    s.Append(if (d.permanent) " 1|" else " 0|")
+    s.Append(d.rule)
+    s.Append("|")
+    s.Append(en.WhyText(d))
+    return tb.ToC(s, out)
+}
+function Forget(unsigned long h, unsigned char[] subject) {
+    unsafe { en.Forget(ref *P(h), tb.FromC(subject)) }
+}
+function Subjects(unsigned long h) -> unsigned long {
+    unsafe { return en.Subjects(*P(h)) }
+}
+
+export "C" "okay_guard_enforce_" {
+    new = New
+    free = Free
+    line = Line
+    text = Text
+    covers_everyone = CoversEveryone
+    rules = Rules
+    decide = Decide
+    forget = Forget
+    subjects = Subjects
+}

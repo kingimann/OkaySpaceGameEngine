@@ -1,0 +1,37 @@
+// A static website: `okayscript run` writes the pages into public/ (open public/index.html in a browser, or copy the
+// folder to any web host). `okayscript run -- <folder>` writes them somewhere else.
+import okay.os
+import okay.fs
+import html
+
+const string_view kSite = "template_project"
+
+function Write(string_view folder, string_view name, string_view page) throws os.IoError {
+    string path = fs.Join(folder, name)
+    try fs.WriteAll(path.AsStr(), page)
+    print($"wrote {path}")
+}
+
+function Build(string_view folder) throws os.IoError {
+    try fs.MakeDirs(folder)
+    string home = html.Paragraph("Welcome. This page was written by an OkayScript program.")
+    home.Append(html.Paragraph("Change src/main.okay and run `okayscript run` again to rebuild the site."))
+    try Write(folder, "index.html", html.Page(kSite, "Home", home.AsStr()).AsStr())
+    string about = html.Paragraph("About this site: <it is made with OkayScript & plain HTML>.")
+    try Write(folder, "about.html", html.Page(kSite, "About", about.AsStr()).AsStr())
+    try Write(folder, "style.css", "body { font-family: sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }\nheader a { margin-right: 1rem; }\n")
+}
+
+function main() {
+    List<string> args = os.Args()
+    string folder = string("public")
+    if (args.Length() >= 2) {
+        folder = string(args[1].AsStr())
+    }
+    try {
+        try Build(folder.AsStr())
+    } catch (os.IoError e) {
+        print($"could not write the site: {os.ErrorText(e)}")
+        os.Exit(1)
+    }
+}

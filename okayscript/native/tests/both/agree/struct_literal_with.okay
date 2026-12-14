@@ -1,0 +1,27 @@
+// `P { x = 1 }` and `with`, the same on both sides (design note 127)
+struct Vec2 {
+    public double x
+    public double y = 7.0
+}
+struct Counter {
+    public long n
+    public constructor(long start) {
+        n = start * 10
+    }
+}
+var a = Vec2 { x = 1.0, y = 2.0 }
+var b = Vec2 { x = 3.0 }
+print(a.x + a.y)
+print(b.y)
+var c = a with { y = 5.0 }
+print(c.y)
+print(a.y)
+var d = b with { x = 0.5, y = 0.25 }
+print(d.x + d.y)
+print(b.x)
+var k = Counter { n = 4 }
+print(k.n)
+var k2 = Counter(2)
+print(k2.n)
+var k3 = k2 with { n = k2.n + 1 }
+print(k3.n)

@@ -1,0 +1,144 @@
+module io_buffered
+import okay.os
+import okay.fs
+import okay.io
+
+// okay.io on every target (2026-12-05): a Writer that gathers many small writes into a file, a Reader that reads it
+// back line by line (Windows "\r\n" ends, a last line without "\n", an empty line, a line longer than the 64 KiB
+// buffer), ReadBytes in small and large pieces, ReadAll, a Writer of standard output, and the errors. In a folder
+// under $OKAY_TEST_DIR, removed at the end. The expected output is the same on linux-x64, linux-arm64 and windows-x64.
+
+function Failed(string_view what, os.IoError e) {
+    print($"{what}: {os.ErrorText(e)}")
+}
+
+function main() {
+    string base = string("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        base.Append(".")
+    }
+    string root = fs.Join(base.AsStr(), "okay_io_buffered")
+    try { try fs.RemoveAll(root.AsStr()) } catch (os.IoError e) { }
+    try { try fs.MakeDirs(root.AsStr()) } catch (os.IoError e) { Failed("MakeDirs", e) }
+    string path = fs.Join(root.AsStr(), "lines.txt")
+
+    // 20,000 numbered lines in 40,000 small writes, then lines with other ends
+    try {
+        io.Writer w = try io.CreateWriter(path.AsStr())
+        for (long i = 0; i < 20000; i++) {
+            string piece = string("")
+            piece.Append($"line {i}")
+            try w.Write(piece.AsStr())
+            try w.Write("\n")
+        }
+        try w.Write("windows\r\n")
+        try w.WriteLine("")
+        string long_line = string("")
+        for (long i = 0; i < 70000; i++) {
+            long_line.PushByte((97 + i % 26) as unsigned char)
+        }
+        try w.WriteLine(long_line.AsStr())
+        try w.Write("cr only\r")
+        try w.Write("last")
+        try w.Close()
+    } catch (os.IoError e) {
+        Failed("write", e)
+    }
+    try {
+        fs.Info info = try fs.Stat(path.AsStr())
+        print(info.size)
+    } catch (os.IoError e) {
+        Failed("Stat", e)
+    }
+
+    // read back line by line
+    try {
+        io.Reader r = try io.OpenReader(path.AsStr())
+        string line = string("")
+        long count = 0
+        long sum = 0
+        bool inOrder = true
+        while (try r.ReadLine(ref line)) {
+            if (count < 20000) {
+                string want = string("")
+                want.Append($"line {count}")
+                if (line.AsStr() != want.AsStr()) {
+                    inOrder = false
+                }
+                sum = sum + line.Length() as long
+            } else {
+                if (line.Length() > 100) {
+                    print($"long line of {line.Length()} bytes, ends with {line.AsStr()[line.Length() - 3..line.Length()]}")
+                } else {
+                    print($"[{line.AsStr().Replace("\r", "<CR>")}] {line.Length()}")
+                }
+            }
+            count++
+        }
+        print(count)
+        print(sum)
+        print(inOrder)
+        print(try r.ReadLine(ref line))  // still the end
+    } catch (os.IoError e) {
+        Failed("ReadLine", e)
+    }
+
+    // ReadBytes: 5 bytes, then 100,000 (past the buffer), then the rest with ReadAll
+    try {
+        io.Reader r = try io.OpenReader(path.AsStr())
+        string got = string("")
+        print(try r.ReadBytes(ref got, 5))
+        print(got.AsStr())
+        string big = string("")
+        print(try r.ReadBytes(ref big, 100000))
+        string rest = string("")
+        print(try r.ReadAll(ref rest))
+        print(try r.ReadBytes(ref rest, 10))
+        print(5 + big.Length() + rest.Length())
+        try r.Close()
+        try r.ReadLine(ref got)
+    } catch (os.IoError e) {
+        Failed("ReadLine after Close", e)
+    }
+
+    // a Writer of an open File in append mode, and one of standard output
+    try {
+        fs.File f = try fs.OpenAppend(path.AsStr())
+        io.Writer w = io.WriterOf(f)
+        try w.WriteLine("")
+        try w.WriteLine("appended")
+    } catch (os.IoError e) {
+        Failed("append", e)
+    }
+    try {
+        io.Reader r = try io.OpenReader(path.AsStr())
+        string line = string("")
+        string last = string("")
+        while (try r.ReadLine(ref line)) {
+            last = string(line.AsStr())
+        }
+        print(last.AsStr())
+    } catch (os.IoError e) {
+        Failed("read appended", e)
+    }
+    try {
+        io.Writer out = io.Stdout()
+        for (long i = 0; i < 3; i++) {
+            try out.Write($"out {i} ")
+        }
+        try out.WriteLine("(one write)")
+        try out.Flush()
+    } catch (os.IoError e) {
+        Failed("Stdout", e)
+    }
+
+    // errors
+    try {
+        io.Reader r = try io.OpenReader(fs.Join(root.AsStr(), "missing.txt").AsStr())
+        print("not reached")
+    } catch (os.IoError e) {
+        Failed("OpenReader missing", e)
+    }
+    try { try fs.RemoveAll(root.AsStr()) } catch (os.IoError e) { Failed("RemoveAll", e) }
+    print(fs.Exists(root.AsStr()))
+}

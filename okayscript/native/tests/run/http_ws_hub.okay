@@ -1,0 +1,144 @@
+module http_ws_hub
+import okay.crypto
+import okay.http
+import okay.http.router
+import okay.http.websocket as ws
+import okay.http.websocket.client as wsclient
+import okay.net
+import okay.os
+import okay.sync
+import okay.thread
+
+// websocket.Hub (W2b): 300 WebSocket clients kept open with no thread each. 2 worker threads answer the upgrades and
+// hand each socket to the Hub; ONE thread waits on the Hub (okay.net's readiness poller) and answers every message on
+// the socket it came from; a published message reaches every socket of its topic. The clients (one thread holding all
+// 300 sockets) each say hello and must get their own answer, then each gets the news of its topic, then all close and
+// the Hub must report every one closed. Hosted on linux-x64 (the client uses okay.crypto).
+
+const long kClients = 300
+
+shareable class Game : router.Site {
+    public ws.Hub hub
+    public sync.Atomic<long> answered
+    public sync.Atomic<long> closed
+    public constructor() {
+        hub = ws.Hub(5000)
+        answered = sync.Atomic<long>(0)
+        closed = sync.Atomic<long>(0)
+    }
+    public function Routes(this, ref router.Router out) {
+        out = router.Router()
+    }
+    public function Direct(this, http.Request q, ref http.Connection c) -> bool {
+        if (q.Path() != "/play") {
+            return false
+        }
+        string key = ws.CheckUpgrade(q) catch string("")
+        string digest = crypto.Sha1(ws.AcceptInput(key.AsStr()).AsStr()) catch string("")
+        string accept = ws.AcceptValue(digest.AsStr())
+        http.Response r = if (key.Length() == 0) http.NewResponse(400, "not a WebSocket upgrade")
+                          else ws.UpgradeResponse(accept.AsStr(), "")
+        bool upgraded = r.status == 101
+        if (!http.Answer(ref c, q, r) || !upgraded) {
+            return true
+        }
+        string room = string(if ((q.Query().Find("room=red") >= 0)) "red" else "blue")
+        unsigned long _id = hub.Add(ws.Over(c.Release()), room.AsStr())
+        return true
+    }
+}
+
+// The one thread that reads every socket: each Text message answered on its own socket; closes counted.
+function Loop(Game g) -> long {
+    List<ws.Incoming> got = List<ws.Incoming>()
+    long seen = 0
+    while (g.hub.Wait(ref got, 1000)) {
+        foreach (inc in got) {
+            if (inc.message.kind == ws.Kind.Close) {
+                g.closed.Add(1, sync.Order.SeqCst)
+                continue
+            }
+            seen++
+            string back = string("hello to you, ")
+            back.Append(inc.message.data.AsStr())
+            if (g.hub.Send(inc.id, back.AsStr())) {
+                g.answered.Add(1, sync.Order.SeqCst)
+            }
+        }
+    }
+    return seen
+}
+
+// All the clients, on one thread: how many got their own answer and how many the news of their room.
+function Players(unsigned short port, Game g) -> string {
+    List<wsclient.Client> all = List<wsclient.Client>()
+    for (long i = 0; i < kClients; i++) {
+        string url = $"ws://127.0.0.1:{port}/play?room={if (i % 3 == 0) "red" else "blue"}"
+        try {
+            all.Push(try wsclient.Dial(url.AsStr()))
+        } catch (ws.WsError e) {
+            print($"player {i}: {ws.ErrorText(e).AsStr()}")
+        }
+    }
+    // every socket is with the Hub before the news goes out
+    while (g.hub.Count() < kClients as unsigned long) {
+        os.SleepMs(5)
+    }
+    long own = 0
+    for (unsigned long i = 0; i < all.Length(); i++) {
+        string name = $"player {i}"
+        try {
+            try all.At(i).SendText(name.AsStr())
+        } catch (ws.WsError e) {
+        }
+    }
+    for (unsigned long i = 0; i < all.Length(); i++) {
+        ws.Message m = all.At(i).Read() catch ws.Message()
+        string want = $"hello to you, player {i}"
+        if (m.data.AsStr() == want.AsStr()) {
+            own++
+        }
+    }
+    unsigned long red = g.hub.Publish("red", "the red flag moved")
+    unsigned long everyone = g.hub.Publish("", "round two")
+    long news = 0
+    for (unsigned long i = 0; i < all.Length(); i++) {
+        if (i % 3 == 0) {
+            ws.Message m = all.At(i).Read() catch ws.Message()
+            if (m.data.AsStr() == "the red flag moved") {
+                news++
+            }
+        }
+        ws.Message m2 = all.At(i).Read() catch ws.Message()
+        if (m2.data.AsStr() == "round two") {
+            news++
+        }
+    }
+    for (unsigned long i = 0; i < all.Length(); i++) {
+        try {
+            try all.At(i).Close(1000, "")
+        } catch (ws.WsError e) {
+        }
+    }
+    long waited = 0
+    while (g.closed.Load(sync.Order.SeqCst) < kClients && waited < 10000) {
+        os.SleepMs(5)
+        waited += 5
+    }
+    return $"own answers: {own} of {kClients}; published to red {red}, to all {everyone}; news read {news} of {kClients + kClients / 3}"
+}
+
+function main() {
+    Game g = Game()
+    print($"hub open: {g.hub.IsOpen()}")
+    net.TcpListener l = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+    unsigned short port = (l.LocalAddress() catch net.Any4(0)).port
+    var loop = spawn () => Loop(g)
+    var players = spawn () => Players(port, g)
+    unsigned long served = router.ServeThreads(l, g, 2, kClients as unsigned long, 10000) catch 0
+    print(players.Join().AsStr())
+    print($"upgrades served by 2 workers: {served}")
+    print($"answered on their own sockets: {g.answered.Load(sync.Order.SeqCst)}; closes reported: {g.closed.Load(sync.Order.SeqCst)}; kept now: {g.hub.Count()}")
+    g.hub.Stop()
+    print($"messages the hub thread read: {loop.Join()}")
+}

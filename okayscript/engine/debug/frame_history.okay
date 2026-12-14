@@ -1,0 +1,896 @@
+module engine.debug.frame_history
+import okay.math
+import engine.debug.debug_util as du
+
+// The CPU frame timeline model in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and automation";
+// design note 106 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/src/Debug/FrameHistory.cpp (okay::FrameHistory, FrameRecord, Distribution, FlameGraph): the ring of frame
+// records with their scope trees, AddScope (the parent found by depth), a name's self and inclusive time (recursion
+// counted once), the conversion of a Profiler frame (buckets sorted by start and depth, stably) and Capture over the
+// Profiler's frames, min / avg / max and interpolated percentiles, per-scope statistics, spikes with their culprit,
+// the aggregated call tree with its text, folded stacks, JSON and layout rectangles, and the text, JSON and Chrome trace
+// exports. The Profiler itself (timing on the clock) and the file writers stay C++; Capture takes the Profiler's frames
+// as a list (`ProfFrame`), oldest first, as FrameAt gives them.
+// tests/okayscript_compare/interop/debug_frames_compare.cpp checks both give the same answers. Written from our own C++
+// and the C standard's descriptions of printf ("%.3f", "%8.3f", "%.1f") and llround; our own code.
+
+public const int SELF = 0
+public const int INCLUSIVE = 1
+public const int TOTAL = 0
+public const int CPU = 1
+public const int GPU = 2
+public const unsigned long END = 18446744073709551615
+
+public struct Scope : Copying {
+    public string name
+    public double inclusiveMs
+    public double selfMs
+    public double startMs
+    public int calls
+    public int depth
+    public int parent
+}
+
+public struct Record : Copying {
+    public unsigned long sequence
+    public double startMs
+    public double totalMs
+    public double cpuMs
+    public double gpuMs
+    public int objects
+    public int triangles
+    public int particles
+    public List<Scope> scopes
+}
+
+// One bucket of a Profiler frame (Profiler::Bucket) and the frame (Profiler::Frame).
+public struct Bucket : Copying {
+    public string name
+    public double self
+    public double inclusive
+    public int calls
+    public int depth
+    public double startMs
+}
+public struct ProfFrame : Copying {
+    public List<Bucket> buckets
+    public double total
+    public double cpu
+    public double gpu
+    public double startMs
+    public int objects
+    public int triangles
+    public int particles
+}
+
+// Append a scope in pre-order (its parent: the nearest earlier scope with a smaller depth); its index.
+public function AddScope(ref Record r, string_view name, int depth, double inclusiveMs, double selfMs, int calls, double startMs) -> int {
+    Scope s = Scope()
+    s.name = string(name)
+    s.depth = if (depth < 0) 0 else depth
+    s.inclusiveMs = inclusiveMs
+    s.selfMs = selfMs
+    s.calls = calls
+    s.startMs = startMs
+    s.parent = -1
+    if (s.depth > 0) {
+        long i = (r.scopes.Length() as long) - 1
+        while (i >= 0) {
+            if (r.scopes[i as unsigned long].depth < s.depth) {
+                s.parent = i as int
+                break
+            }
+            i--
+        }
+    }
+    r.scopes.Push(s)
+    return (r.scopes.Length() as int) - 1
+}
+
+public function RecordSelfMs(Record r, string_view name) -> double {
+    double sum = 0.0
+    for (unsigned long i = 0; i < r.scopes.Length(); i++) {
+        if (r.scopes[i].name.AsStr() == name) { sum = sum + r.scopes[i].selfMs }
+    }
+    return sum
+}
+public function RecordHas(Record r, string_view name) -> bool {
+    for (unsigned long i = 0; i < r.scopes.Length(); i++) {
+        if (r.scopes[i].name.AsStr() == name) { return true }
+    }
+    return false
+}
+// Some ancestor of scope `i` has the same name (recursion).
+function AncestorHasName(List<Scope> scopes, int i) -> bool {
+    string_view nm = scopes[i as unsigned long].name
+    int p = scopes[i as unsigned long].parent
+    while (p >= 0) {
+        if (scopes[p as unsigned long].name.AsStr() == nm) { return true }
+        p = scopes[p as unsigned long].parent
+    }
+    return false
+}
+public function RecordInclusiveMs(Record r, string_view name) -> double {
+    double sum = 0.0
+    for (unsigned long i = 0; i < r.scopes.Length(); i++) {
+        if (r.scopes[i].name.AsStr() == name && !AncestorHasName(r.scopes, i as int)) { sum = sum + r.scopes[i].inclusiveMs }
+    }
+    return sum
+}
+
+// A Profiler frame as a record: the buckets sorted by start, then depth (stably), the tree rebuilt by AddScope.
+public function FromProfiler(ProfFrame f) -> Record {
+    Record r = Record()
+    r.startMs = f.startMs
+    r.totalMs = f.total
+    r.cpuMs = f.cpu
+    r.gpuMs = f.gpu
+    r.objects = f.objects
+    r.triangles = f.triangles
+    r.particles = f.particles
+    List<unsigned long> order = List<unsigned long>()
+    for (unsigned long i = 0; i < f.buckets.Length(); i++) { order.Push(i) }
+    order.SortBy((unsigned long a, unsigned long b) => BucketBefore(f.buckets, a, b))
+    for (unsigned long k = 0; k < order.Length(); k++) {
+        ref var b = f.buckets.Get(order[k])
+        AddScope(ref r, b.name, b.depth, b.inclusive, b.self, b.calls, b.startMs)
+    }
+    return r
+}
+function BucketBefore(List<Bucket> bs, unsigned long a, unsigned long b) -> bool {
+    ref var x = bs.Get(a)
+    ref var y = bs.Get(b)
+    if (x.startMs != y.startMs) { return x.startMs < y.startMs }
+    if (x.depth != y.depth) { return x.depth < y.depth }
+    return a < b   // stable
+}
+
+// ---- Distribution
+
+public struct Distribution {
+    public unsigned long count
+    public double sum
+    public double min
+    public double avg
+    public double max
+    public double p50
+    public double p90
+    public double p95
+    public double p99
+}
+
+public function DistributionOf(List<double> values) -> Distribution {
+    Distribution d = Distribution()
+    d.count = values.Length()
+    if (d.count == 0) { return d }
+    List<double> v = values.Copy()
+    v.Sort()
+    for (unsigned long i = 0; i < v.Length(); i++) { d.sum = d.sum + v[i] }
+    d.min = v[0]
+    d.max = v[v.Length() - 1]
+    d.avg = d.sum / (v.Length() as double)
+    d.p50 = du.PercentileSorted(v, 50.0)
+    d.p90 = du.PercentileSorted(v, 90.0)
+    d.p95 = du.PercentileSorted(v, 95.0)
+    d.p99 = du.PercentileSorted(v, 99.0)
+    return d
+}
+
+// ---- the ring
+
+public struct History : Copying {
+    public List<Record> ring
+    public unsigned long capacity
+    public unsigned long head
+    public unsigned long size
+    public unsigned long next
+    public bool haveLast
+    public double lastStartMs
+}
+
+public function NewHistory(unsigned long capacity) -> History {
+    History h = History()
+    h.capacity = capacity
+    return h
+}
+
+public function Clear(ref History h) {
+    h.ring = List<Record>()
+    h.head = 0
+    h.size = 0
+}
+
+// Frame `i`, 0 the oldest; out of range an empty record.
+public function At(History h, unsigned long i) -> Record {
+    if (i >= h.size) { return Record() }
+    return h.ring[(h.head + i) % h.ring.Length()].Copy()
+}
+
+public function Push(ref History h, own Record rec) -> unsigned long {
+    rec.sequence = h.next
+    h.next++
+    unsigned long seq = rec.sequence
+    if (h.capacity == 0) { return seq }
+    if (h.ring.Length() < h.capacity) {
+        h.ring.Push(rec)
+        h.size++
+    } else {
+        h.ring.At(h.head) = rec
+        h.head = (h.head + 1) % h.ring.Length()
+    }
+    return seq
+}
+
+public function SetCapacity(ref History h, unsigned long capacity) {
+    if (capacity == h.capacity) { return }
+    unsigned long keep = if (h.size < capacity) h.size else capacity
+    List<Record> fresh = List<Record>()
+    for (unsigned long i = h.size - keep; i < h.size; i++) { fresh.Push(h.ring[(h.head + i) % h.ring.Length()].Copy()) }
+    h.ring = fresh
+    h.head = 0
+    h.size = keep
+    h.capacity = capacity
+}
+
+public function IndexOfSequence(History h, unsigned long seq) -> long {
+    if (h.size == 0) { return -1 }
+    unsigned long oldest = h.ring[h.head % h.ring.Length()].sequence
+    if (seq < oldest || seq >= oldest + h.size) { return -1 }
+    return (seq - oldest) as long
+}
+
+// Copy the Profiler frames (oldest first) not seen yet; a Profiler whose time runs behind the last frame seen starts over.
+public function Capture(ref History h, List<ProfFrame> frames) -> unsigned long {
+    unsigned long n = frames.Length()
+    if (n == 0) { return 0 }
+    double newestStart = frames[n - 1].startMs
+    if (h.haveLast && newestStart < h.lastStartMs) { h.haveLast = false }
+    unsigned long i = n
+    while (i > 0) {
+        if (h.haveLast && frames[i - 1].startMs <= h.lastStartMs) { break }
+        i--
+    }
+    unsigned long added = 0
+    while (i < n) {
+        Push(ref h, FromProfiler(frames[i]))
+        added++
+        i++
+    }
+    h.lastStartMs = newestStart
+    h.haveLast = true
+    return added
+}
+
+// first..last clamped (END or past the end: the newest); false when empty.
+public function Range(History h, ref unsigned long first, ref unsigned long last) -> bool {
+    if (h.size == 0) { return false }
+    if (last == END || last >= h.size) { last = h.size - 1 }
+    if (first > last) { return false }
+    return true
+}
+
+// ---- statistics
+
+function SeriesOf(Record f, int s) -> double {
+    return if (s == TOTAL) f.totalMs else if (s == CPU) f.cpuMs else f.gpuMs
+}
+public function SeriesValues(History h, int s, unsigned long first0, unsigned long last0) -> List<double> {
+    List<double> v = List<double>()
+    unsigned long first = first0
+    unsigned long last = last0
+    if (!Range(h, ref first, ref last)) { return v }
+    for (unsigned long i = first; i <= last; i++) { v.Push(SeriesOf(h.ring[(h.head + i) % h.ring.Length()], s)) }
+    return v
+}
+public function SeriesStats(History h, int s, unsigned long first, unsigned long last) -> Distribution {
+    return DistributionOf(SeriesValues(h, s, first, last))
+}
+public function Fps(History h, unsigned long first, unsigned long last) -> double {
+    Distribution d = SeriesStats(h, TOTAL, first, last)
+    return if (d.avg > 0.0) 1000.0 / d.avg else 0.0
+}
+
+public struct ScopeStats : Copying {
+    public string name
+    public Distribution dist
+    public unsigned long framesPresent
+    public unsigned long framesTotal
+}
+
+public function ScopeStat(History h, string_view name, int m, unsigned long first0, unsigned long last0, bool absentAsZero) -> ScopeStats {
+    ScopeStats r = ScopeStats()
+    r.name = string(name)
+    unsigned long first = first0
+    unsigned long last = last0
+    if (!Range(h, ref first, ref last)) { return r }
+    r.framesTotal = last - first + 1
+    List<double> v = List<double>()
+    for (unsigned long i = first; i <= last; i++) {
+        ref var f = h.ring.Get((h.head + i) % h.ring.Length())
+        if (RecordHas(f, name)) {
+            v.Push(if (m == SELF) RecordSelfMs(f, name) else RecordInclusiveMs(f, name))
+            r.framesPresent++
+        } else if (absentAsZero) {
+            v.Push(0.0)
+        }
+    }
+    r.dist = DistributionOf(v)
+    return r
+}
+
+struct NameSum {
+    internal unsigned long acc
+    internal double value
+}
+
+// Every scope seen in the range, the highest average first (then by name).
+public function AllScopeStats(History h, int m, unsigned long first0, unsigned long last0, bool absentAsZero) -> List<ScopeStats> {
+    List<ScopeStats> out = List<ScopeStats>()
+    unsigned long first = first0
+    unsigned long last = last0
+    if (!Range(h, ref first, ref last)) { return out }
+    unsigned long frames = last - first + 1
+    Map<string, unsigned long> index = Map<string, unsigned long>()
+    List<string> names = List<string>()
+    List<List<double>> accs = List<List<double>>()
+    for (unsigned long fi = first; fi <= last; fi++) {
+        ref var f = h.ring.Get((h.head + fi) % h.ring.Length())
+        List<NameSum> perName = List<NameSum>()
+        for (unsigned long si = 0; si < f.scopes.Length(); si++) {
+            ref var s = f.scopes.Get(si)
+            double val = 0.0
+            if (m == SELF) {
+                val = s.selfMs
+            } else {
+                val = if (AncestorHasName(f.scopes, si as int)) 0.0 else s.inclusiveMs
+            }
+            unsigned long ai = 0
+            if (index.Has(s.name)) {
+                ai = index.Get(s.name)
+            } else {
+                ai = accs.Length()
+                index.Set(s.name.Copy(), ai)
+                names.Push(s.name.Copy())
+                accs.Push(List<double>())
+            }
+            bool merged = false
+            for (unsigned long k = 0; k < perName.Length(); k++) {
+                if (perName[k].acc == ai) {
+                    perName.At(k).value = perName[k].value + val
+                    merged = true
+                    break
+                }
+            }
+            if (!merged) {
+                NameSum ns = NameSum()
+                ns.acc = ai
+                ns.value = val
+                perName.Push(ns)
+            }
+        }
+        for (unsigned long k = 0; k < perName.Length(); k++) { accs.At(perName[k].acc).Push(perName[k].value) }
+    }
+    for (unsigned long i = 0; i < names.Length(); i++) {
+        ScopeStats s = ScopeStats()
+        s.name = names[i].Copy()
+        s.framesTotal = frames
+        s.framesPresent = accs[i].Length()
+        while (absentAsZero && accs[i].Length() < frames) { accs.At(i).Push(0.0) }
+        s.dist = DistributionOf(accs[i])
+        out.Push(s)
+    }
+    out.SortBy((ScopeStats a, ScopeStats b) => StatBefore(a, b))
+    return out
+}
+function StatBefore(ScopeStats a, ScopeStats b) -> bool {
+    if (a.dist.avg != b.dist.avg) { return a.dist.avg > b.dist.avg }
+    return StrCompare(a.name, b.name) < 0
+}
+
+// ---- spikes
+
+public struct Spike : Copying {
+    public unsigned long frame
+    public unsigned long sequence
+    public double totalMs
+    public double medianMs
+    public double ratio
+    public string culprit
+    public double culpritExtraMs
+}
+
+// Frames of the range above k times the range's median frame time (and above minMs), oldest first.
+public function FindSpikes(History h, double k, unsigned long first0, unsigned long last0, double minMs) -> List<Spike> {
+    List<Spike> spikes = List<Spike>()
+    unsigned long first = first0
+    unsigned long last = last0
+    if (!Range(h, ref first, ref last)) { return spikes }
+    List<double> totals = SeriesValues(h, TOTAL, first, last)
+    List<double> sorted = totals.Copy()
+    sorted.Sort()
+    double median = du.PercentileSorted(sorted, 50.0)
+    if (!(median > 0.0)) { return spikes }
+    double threshold = k * median
+    bool haveMedians = false
+    Map<string, double> scopeMedian = Map<string, double>()
+    for (unsigned long i = first; i <= last; i++) {
+        double total = totals[i - first]
+        if (!(total > threshold) || !(total > minMs)) { continue }
+        if (!haveMedians) {
+            List<ScopeStats> all = AllScopeStats(h, SELF, first, last, true)
+            for (unsigned long a = 0; a < all.Length(); a++) { scopeMedian.Set(all[a].name.Copy(), all[a].dist.p50) }
+            haveMedians = true
+        }
+        ref var f = h.ring.Get((h.head + i) % h.ring.Length())
+        Spike sp = Spike()
+        sp.frame = i
+        sp.sequence = f.sequence
+        sp.totalMs = total
+        sp.medianMs = median
+        sp.ratio = total / median
+        // each name's self time in this frame (summed in scope order), then the names in byte order (a std::map)
+        List<string> names = List<string>()
+        List<double> sums = List<double>()
+        Map<string, unsigned long> at = Map<string, unsigned long>()
+        for (unsigned long si = 0; si < f.scopes.Length(); si++) {
+            ref var s = f.scopes.Get(si)
+            if (at.Has(s.name)) {
+                unsigned long w = at.Get(s.name)
+                sums.At(w) = sums[w] + s.selfMs
+            } else {
+                at.Set(s.name.Copy(), names.Length())
+                names.Push(s.name.Copy())
+                sums.Push(0.0 + s.selfMs)
+            }
+        }
+        List<unsigned long> order = List<unsigned long>()
+        for (unsigned long q = 0; q < names.Length(); q++) { order.Push(q) }
+        order.SortBy((unsigned long a, unsigned long b) => StrCompare(names[a], names[b]) < 0)
+        double best = 0.0
+        for (unsigned long q = 0; q < order.Length(); q++) {
+            unsigned long w = order[q]
+            double med = if (scopeMedian.Has(names[w])) scopeMedian.Get(names[w]) else 0.0
+            double extra = sums[w] - med
+            if (extra > best) {
+                best = extra
+                sp.culprit = names[w].Copy()
+                sp.culpritExtraMs = extra
+            }
+        }
+        spikes.Push(sp)
+    }
+    return spikes
+}
+
+// ---- the call tree
+
+public struct FlameNode : Copying {
+    public string name
+    public int parent
+    public int depth
+    public double inclusiveMs
+    public double selfMs
+    public long calls
+    public List<int> children
+}
+
+public struct FlameGraph : Copying {
+    public List<FlameNode> nodes
+    public unsigned long frames
+}
+
+public struct Rect {
+    public int node
+    public int depth
+    public double x0
+    public double x1
+}
+
+public function TotalMs(FlameGraph g) -> double { return if (g.nodes.Length() == 0) 0.0 else g.nodes[0].inclusiveMs }
+
+public function BuildFlameGraph(History h, unsigned long first0, unsigned long last0) -> FlameGraph {
+    FlameGraph g = FlameGraph()
+    FlameNode root = FlameNode()
+    root.name = string("(frames)")
+    root.parent = -1
+    root.depth = -1
+    g.nodes.Push(root)
+    unsigned long first = first0
+    unsigned long last = last0
+    if (!Range(h, ref first, ref last)) { return g }
+    g.frames = last - first + 1
+    g.nodes.At(0).calls = g.frames as long
+    List<int> map = List<int>()
+    for (unsigned long fi = first; fi <= last; fi++) {
+        ref var f = h.ring.Get((h.head + fi) % h.ring.Length())
+        map = List<int>()
+        for (unsigned long si = 0; si < f.scopes.Length(); si++) { map.Push(0) }
+        for (unsigned long si = 0; si < f.scopes.Length(); si++) {
+            ref var s = f.scopes.Get(si)
+            int parentNode = if (s.parent >= 0 && (s.parent as unsigned long) < si) map[s.parent as unsigned long] else 0
+            int node = -1
+            unsigned long pn = parentNode as unsigned long
+            for (unsigned long c = 0; c < g.nodes[pn].children.Length(); c++) {
+                int ci = g.nodes[pn].children[c]
+                if (g.nodes[ci as unsigned long].name.AsStr() == s.name.AsStr()) {
+                    node = ci
+                    break
+                }
+            }
+            if (node < 0) {
+                FlameNode n = FlameNode()
+                n.name = s.name.Copy()
+                n.parent = parentNode
+                n.depth = g.nodes[pn].depth + 1
+                g.nodes.Push(n)
+                node = (g.nodes.Length() as int) - 1
+                g.nodes.At(pn).children.Push(node)
+            }
+            ref var n = g.nodes.At(node as unsigned long)
+            n.inclusiveMs = n.inclusiveMs + s.inclusiveMs
+            n.selfMs = n.selfMs + s.selfMs
+            n.calls = n.calls + (s.calls as long)
+            map.At(si) = node
+            if (parentNode == 0) { g.nodes.At(0).inclusiveMs = g.nodes[0].inclusiveMs + s.inclusiveMs }
+        }
+    }
+    // children by inclusive time, largest first (stably: a child made earlier has the lower index)
+    List<double> incl = List<double>()
+    for (unsigned long i = 0; i < g.nodes.Length(); i++) { incl.Push(g.nodes[i].inclusiveMs) }
+    for (unsigned long i = 0; i < g.nodes.Length(); i++) {
+        g.nodes.At(i).children.SortBy((int a, int b) => ChildBefore(incl, a, b))
+    }
+    return g
+}
+function ChildBefore(List<double> incl, int a, int b) -> bool {
+    double x = incl[a as unsigned long]
+    double y = incl[b as unsigned long]
+    if (x > y) { return true }
+    if (y > x) { return false }
+    return a < b
+}
+
+public function FlameSelfMs(FlameGraph g, string_view name) -> double {
+    double sum = 0.0
+    for (unsigned long i = 1; i < g.nodes.Length(); i++) {
+        if (g.nodes[i].name.AsStr() == name) { sum = sum + g.nodes[i].selfMs }
+    }
+    return sum
+}
+
+function FlameText(FlameGraph g, int node, int maxDepth, double minMs, ref string out) {
+    ref var n = g.nodes.Get(node as unsigned long)
+    if (node != 0) {
+        double total = TotalMs(g)
+        double pct = if (total > 0.0) n.inclusiveMs / total * 100.0 else 0.0
+        for (int k = 0; k < n.depth * 2; k++) { out.PushByte(32) }
+        out.Append(n.name)
+        out.Append("  ")
+        out.AppendFixed(n.inclusiveMs, 3)
+        out.Append(" ms (")
+        out.AppendFixed(pct, 1)
+        out.Append("%)  self ")
+        out.AppendFixed(n.selfMs, 3)
+        out.Append(" ms  x")
+        out.AppendI64(n.calls)
+        out.PushByte(10)
+    }
+    if (n.depth >= maxDepth) { return }
+    for (unsigned long c = 0; c < n.children.Length(); c++) {
+        int ci = n.children[c]
+        if (g.nodes[ci as unsigned long].inclusiveMs >= minMs) { FlameText(g, ci, maxDepth, minMs, ref out) }
+    }
+}
+
+// The indented tree; nodes below minPercent of the total or deeper than maxDepth (-1: no limit) are left out.
+public function FlameToText(FlameGraph g, int maxDepth, double minPercent) -> string {
+    string out = string("Call tree over ")
+    out.AppendU64(g.frames)
+    out.Append(" frame(s), total ")
+    out.AppendFixed(TotalMs(g), 3)
+    out.Append(" ms\n")
+    int depthLimit = if (maxDepth < 0) 2147483647 else maxDepth - 1
+    if (g.nodes.Length() > 1) { FlameText(g, 0, depthLimit, TotalMs(g) * minPercent / 100.0, ref out) }
+    return out
+}
+
+function FoldedWalk(FlameGraph g, int node, string_view path, ref string out) {
+    ref var n = g.nodes.Get(node as unsigned long)
+    string here = string(path)
+    if (node != 0) {
+        if (here.Length() > 0) { here.PushByte(59) }
+        for (unsigned long i = 0; i < n.name.Length(); i++) {
+            unsigned char c = n.name.AsStr()[i]
+            here.PushByte(if (c == 59 || c == 10 || c == 13) 58 else c)
+        }
+        long us = math.Round(n.selfMs * 1000.0) as long
+        if (us > 0) {
+            out.Append(here)
+            out.PushByte(32)
+            out.AppendI64(us)
+            out.PushByte(10)
+        }
+    }
+    for (unsigned long c = 0; c < n.children.Length(); c++) { FoldedWalk(g, n.children[c], here, ref out) }
+}
+
+// Folded stacks: `a;b;c <self microseconds>`.
+public function FlameToFolded(FlameGraph g) -> string {
+    string out = string()
+    if (g.nodes.Length() > 0) { FoldedWalk(g, 0, "", ref out) }
+    return out
+}
+
+public function FlameToJson(FlameGraph g) -> string {
+    string out = string("{\"frames\":")
+    out.AppendU64(g.frames)
+    out.Append(",\"totalMs\":")
+    du.AppendNum(ref out, TotalMs(g), 3)
+    out.Append(",\"nodes\":[")
+    for (unsigned long i = 0; i < g.nodes.Length(); i++) {
+        ref var n = g.nodes.Get(i)
+        if (i > 0) { out.PushByte(44) }
+        out.Append("{\"id\":")
+        out.AppendU64(i)
+        out.Append(",\"name\":")
+        du.AppendJsonString(ref out, n.name)
+        out.Append(",\"parent\":")
+        out.AppendI64(n.parent as long)
+        out.Append(",\"depth\":")
+        out.AppendI64(n.depth as long)
+        out.Append(",\"inclusiveMs\":")
+        du.AppendNum(ref out, n.inclusiveMs, 3)
+        out.Append(",\"selfMs\":")
+        du.AppendNum(ref out, n.selfMs, 3)
+        out.Append(",\"calls\":")
+        out.AppendI64(n.calls)
+        out.Append(",\"children\":[")
+        for (unsigned long c = 0; c < n.children.Length(); c++) {
+            if (c > 0) { out.PushByte(44) }
+            out.AppendI64(n.children[c] as long)
+        }
+        out.Append("]}")
+    }
+    out.Append("]}")
+    return out
+}
+
+function LayoutWalk(FlameGraph g, int node, double x0, double x1, double minFraction, ref List<Rect> out) {
+    double total = TotalMs(g)
+    double x = x0
+    ref var n = g.nodes.Get(node as unsigned long)
+    for (unsigned long c = 0; c < n.children.Length(); c++) {
+        int ci = n.children[c]
+        ref var cn = g.nodes.Get(ci as unsigned long)
+        double w = if (total > 0.0) cn.inclusiveMs / total else 0.0
+        if (w < minFraction || w <= 0.0) { continue }
+        double cx1 = x + w
+        if (cx1 > x1) { cx1 = x1 }
+        Rect r = Rect()
+        r.node = ci
+        r.depth = cn.depth
+        r.x0 = x
+        r.x1 = cx1
+        out.Push(r)
+        LayoutWalk(g, ci, x, cx1, minFraction, ref out)
+        x = cx1
+    }
+}
+
+// Rectangles for drawing: x0..x1 the node's share of the total, under its parent, left to right.
+public function FlameLayout(FlameGraph g, double minFraction) -> List<Rect> {
+    List<Rect> out = List<Rect>()
+    if (g.nodes.Length() > 1 && TotalMs(g) > 0.0) { LayoutWalk(g, 0, 0.0, 1.0, minFraction, ref out) }
+    return out
+}
+
+// ---- exports
+
+function DistJson(ref string out, Distribution d) {
+    out.Append("{\"count\":")
+    out.AppendU64(d.count)
+    out.Append(",\"min\":")
+    du.AppendNum(ref out, d.min, 3)
+    out.Append(",\"avg\":")
+    du.AppendNum(ref out, d.avg, 3)
+    out.Append(",\"max\":")
+    du.AppendNum(ref out, d.max, 3)
+    out.Append(",\"p50\":")
+    du.AppendNum(ref out, d.p50, 3)
+    out.Append(",\"p90\":")
+    du.AppendNum(ref out, d.p90, 3)
+    out.Append(",\"p95\":")
+    du.AppendNum(ref out, d.p95, 3)
+    out.Append(",\"p99\":")
+    du.AppendNum(ref out, d.p99, 3)
+    out.PushByte(125)
+}
+
+// The readable report: per-frame trees, then a summary of the range.
+public function ExportText(History h, unsigned long first0, unsigned long last0) -> string {
+    unsigned long first = first0
+    unsigned long last = last0
+    if (!Range(h, ref first, ref last)) { return string("(no frames)\n") }
+    string out = string()
+    for (unsigned long i = first; i <= last; i++) {
+        ref var f = h.ring.Get((h.head + i) % h.ring.Length())
+        out.Append("Frame #")
+        out.AppendU64(f.sequence)
+        out.Append(" (index ")
+        out.AppendU64(i)
+        out.Append("): total ")
+        out.AppendFixed(f.totalMs, 3)
+        out.Append(" ms, cpu ")
+        out.AppendFixed(f.cpuMs, 3)
+        out.Append(" ms, gpu ")
+        out.AppendFixed(f.gpuMs, 3)
+        out.Append(" ms\n")
+        for (unsigned long si = 0; si < f.scopes.Length(); si++) {
+            ref var s = f.scopes.Get(si)
+            for (int k = 0; k < s.depth * 2 + 2; k++) { out.PushByte(32) }
+            out.Append(s.name)
+            out.Append("  ")
+            out.AppendFixed(s.inclusiveMs, 3)
+            out.Append(" ms (self ")
+            out.AppendFixed(s.selfMs, 3)
+            out.Append(") x")
+            out.AppendI64(s.calls as long)
+            out.PushByte(10)
+        }
+    }
+    Distribution d = SeriesStats(h, TOTAL, first, last)
+    out.Append("Summary over ")
+    out.AppendU64(last - first + 1)
+    out.Append(" frame(s): frame min ")
+    out.AppendFixed(d.min, 3)
+    out.Append(" avg ")
+    out.AppendFixed(d.avg, 3)
+    out.Append(" p95 ")
+    out.AppendFixed(d.p95, 3)
+    out.Append(" p99 ")
+    out.AppendFixed(d.p99, 3)
+    out.Append(" max ")
+    out.AppendFixed(d.max, 3)
+    out.Append(" ms (")
+    out.AppendFixed(if (d.avg > 0.0) 1000.0 / d.avg else 0.0, 1)
+    out.Append(" fps)\n")
+    List<ScopeStats> all = AllScopeStats(h, SELF, first, last, false)
+    for (unsigned long k = 0; k < all.Length() && k < 20; k++) {
+        ref var s = all.Get(k)
+        out.Append("  self avg ")
+        du.AppendFixedRight(ref out, s.dist.avg, 3, 8)
+        out.Append("  p95 ")
+        du.AppendFixedRight(ref out, s.dist.p95, 3, 8)
+        out.Append("  max ")
+        du.AppendFixedRight(ref out, s.dist.max, 3, 8)
+        out.Append(" ms  (")
+        out.AppendU64(s.framesPresent)
+        out.PushByte(47)
+        out.AppendU64(s.framesTotal)
+        out.Append(" frames)  ")
+        out.Append(s.name)
+        out.PushByte(10)
+    }
+    return out
+}
+
+public function ExportJson(History h, unsigned long first0, unsigned long last0) -> string {
+    unsigned long first = first0
+    unsigned long last = last0
+    if (!Range(h, ref first, ref last)) { return string("{\"frameCount\":0,\"frames\":[],\"summary\":{}}") }
+    string out = string("{\"frameCount\":")
+    out.AppendU64(last - first + 1)
+    out.Append(",\"frames\":[")
+    for (unsigned long i = first; i <= last; i++) {
+        ref var f = h.ring.Get((h.head + i) % h.ring.Length())
+        if (i > first) { out.PushByte(44) }
+        out.Append("{\"index\":")
+        out.AppendU64(i)
+        out.Append(",\"sequence\":")
+        out.AppendU64(f.sequence)
+        out.Append(",\"startMs\":")
+        du.AppendNum(ref out, f.startMs, 3)
+        out.Append(",\"totalMs\":")
+        du.AppendNum(ref out, f.totalMs, 3)
+        out.Append(",\"cpuMs\":")
+        du.AppendNum(ref out, f.cpuMs, 3)
+        out.Append(",\"gpuMs\":")
+        du.AppendNum(ref out, f.gpuMs, 3)
+        out.Append(",\"objects\":")
+        out.AppendI64(f.objects as long)
+        out.Append(",\"triangles\":")
+        out.AppendI64(f.triangles as long)
+        out.Append(",\"particles\":")
+        out.AppendI64(f.particles as long)
+        out.Append(",\"scopes\":[")
+        for (unsigned long si = 0; si < f.scopes.Length(); si++) {
+            ref var s = f.scopes.Get(si)
+            if (si > 0) { out.PushByte(44) }
+            out.Append("{\"name\":")
+            du.AppendJsonString(ref out, s.name)
+            out.Append(",\"depth\":")
+            out.AppendI64(s.depth as long)
+            out.Append(",\"parent\":")
+            out.AppendI64(s.parent as long)
+            out.Append(",\"calls\":")
+            out.AppendI64(s.calls as long)
+            out.Append(",\"inclusiveMs\":")
+            du.AppendNum(ref out, s.inclusiveMs, 3)
+            out.Append(",\"selfMs\":")
+            du.AppendNum(ref out, s.selfMs, 3)
+            out.Append(",\"startMs\":")
+            du.AppendNum(ref out, s.startMs, 3)
+            out.PushByte(125)
+        }
+        out.Append("]}")
+    }
+    out.Append("],\"summary\":{\"frame\":")
+    DistJson(ref out, SeriesStats(h, TOTAL, first, last))
+    out.Append(",\"scopes\":[")
+    List<ScopeStats> all = AllScopeStats(h, SELF, first, last, false)
+    for (unsigned long k = 0; k < all.Length(); k++) {
+        ref var s = all.Get(k)
+        if (k > 0) { out.PushByte(44) }
+        out.Append("{\"name\":")
+        du.AppendJsonString(ref out, s.name)
+        out.Append(",\"framesPresent\":")
+        out.AppendU64(s.framesPresent)
+        out.Append(",\"self\":")
+        DistJson(ref out, s.dist)
+        out.PushByte(125)
+    }
+    out.Append("]}}")
+    return out
+}
+
+// The Chrome trace: a "Frame" event per frame on thread 0 and one per scope on thread 1 (microseconds); `events` gets
+// the number of events.
+public function ExportChromeTrace(History h, unsigned long first0, unsigned long last0, ref int events) -> string {
+    string out = string("{\"displayTimeUnit\":\"ms\",\"traceEvents\":[")
+    events = 0
+    unsigned long first = first0
+    unsigned long last = last0
+    if (!Range(h, ref first, ref last)) {
+        out.Append("]}")
+        return out
+    }
+    for (unsigned long i = first; i <= last; i++) {
+        ref var f = h.ring.Get((h.head + i) % h.ring.Length())
+        if (events > 0) { out.PushByte(44) }
+        events++
+        out.Append("{\"name\":\"Frame ")
+        out.AppendU64(f.sequence)
+        out.Append("\",\"cat\":\"okay.frame\",\"ph\":\"X\",\"ts\":")
+        du.AppendNum(ref out, f.startMs * 1000.0, 3)
+        out.Append(",\"dur\":")
+        du.AppendNum(ref out, f.totalMs * 1000.0, 3)
+        out.Append(",\"pid\":1,\"tid\":0,\"args\":{\"frame\":")
+        out.AppendU64(f.sequence)
+        out.Append(",\"cpu_ms\":")
+        du.AppendNum(ref out, f.cpuMs, 3)
+        out.Append(",\"gpu_ms\":")
+        du.AppendNum(ref out, f.gpuMs, 3)
+        out.Append("}}")
+        for (unsigned long si = 0; si < f.scopes.Length(); si++) {
+            ref var s = f.scopes.Get(si)
+            out.Append(",{\"name\":")
+            du.AppendJsonString(ref out, s.name)
+            out.Append(",\"cat\":\"okay\",\"ph\":\"X\",\"ts\":")
+            du.AppendNum(ref out, (f.startMs + s.startMs) * 1000.0, 3)
+            out.Append(",\"dur\":")
+            du.AppendNum(ref out, s.inclusiveMs * 1000.0, 3)
+            out.Append(",\"pid\":1,\"tid\":1,\"args\":{\"frame\":")
+            out.AppendU64(f.sequence)
+            out.Append(",\"calls\":")
+            out.AppendI64(s.calls as long)
+            out.Append(",\"depth\":")
+            out.AppendI64(s.depth as long)
+            out.Append(",\"self_ms\":")
+            du.AppendNum(ref out, s.selfMs, 3)
+            out.Append("}}")
+            events++
+        }
+    }
+    out.Append("]}")
+    return out
+}

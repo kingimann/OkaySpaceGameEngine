@@ -1,0 +1,10 @@
+module b
+
+function F<const int N>() -> int {
+    N = 3
+    return N
+}
+
+function main() {
+    print(F<1>())
+}

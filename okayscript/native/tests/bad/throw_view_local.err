@@ -1,0 +1,1 @@
+bad/throw_view_local.okay:8:15: error OS2157: this throws an error holding a view of `why`, which ends with this function: give the error a string (string(..)) instead, or take the text as a parameter

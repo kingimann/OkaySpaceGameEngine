@@ -1,0 +1,1 @@
+bad/ref_place_in_place_ended.okay:19:5: error OS2059: `k` points into `s`, which was changed, moved or lent on line 18: it cannot be used after that (what it pointed at may be gone)

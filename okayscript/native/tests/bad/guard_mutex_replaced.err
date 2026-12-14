@@ -1,0 +1,1 @@
+bad/guard_mutex_replaced.okay:10:5: error OS2088: `m` is replaced, moved or lent with `ref` while the Guard `g` (line 9) holds the lock of a Mutex inside it: the Guard would unlock and reach a Mutex that is gone; end the Guard first (lock in a block of its own)

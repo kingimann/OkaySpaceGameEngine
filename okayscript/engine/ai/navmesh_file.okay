@@ -1,0 +1,233 @@
+module navmesh_file
+import okay.math
+import engine.core.cxx_stream as cs
+import navmesh as nm
+
+// The engine's .okaynav files (engine/src/AI/NavMesh.cpp: NavMesh::Serialize and NavMesh::Deserialize) in OkayScript, a
+// comparative port (docs/scripting/okayscript_systems_design.md section 102; docs/status/okayscript_migration.md, "AI
+// and navigation"). The C++ stays the engine's code; nothing in the engine calls this yet.
+//
+// The file is text: "okaynav 1", then records, one per line: "settings" (the bake's six numbers, "%g"), "bounds" (six
+// numbers, "%.4f"), "verts N", "v x y z" ("%.4f"), "polys N", "p v0 v1 v2 v3 area", "links N", "l from to ax ay az bx by
+// bz" ("%.4f"). The C++ writes the numbers with numparse's GText and FixedText (printf's "%g" and "%.4f" with a NaN's sign
+// kept) and reads them with numparse::StreamReader, which is std::istringstream's >> as libstdc++ does it; here
+// okay.text's AppendGeneral and AppendFixed write them and engine.core.cxx_stream reads them, with the values libstdc++
+// stores when a read fails (a file that ends in the middle of a record still loads, as it does in the C++). Every
+// refusal has the C++'s message. Written from our own C++ and the C++ standard's description of num_get and getline;
+// our own code. Its C interface is navmesh_file_c.okay; tests/okayscript_compare/interop/navmesh_file_compare.cpp checks
+// it against the C++ on written, damaged and random texts.
+
+// numparse::GText: printf("%g").
+function G(ref string out, float v) { out.AppendGeneral(v as double, 6) }
+// numparse::FixedText(v, 4): printf("%.4f"), a NaN written as GText writes it (with its sign).
+function F4(ref string out, float v) {
+    if (v != v) {
+        out.AppendGeneral(v as double, 6)
+    } else {
+        out.AppendFixed(v as double, 4)
+    }
+}
+function Sep(ref string out) { out.Append(" ") }
+function Nl(ref string out) { out.Append("\n") }
+
+// NavMesh::Serialize: the mesh as an .okaynav text.
+public function Serialize(ref nm.Mesh m) -> string {
+    string out = string()
+    out.Append("okaynav 1\n")
+    out.Append("settings ")
+    G(ref out, m.settings.agentRadius)
+    Sep(ref out)
+    G(ref out, m.settings.agentHeight)
+    Sep(ref out)
+    G(ref out, m.settings.maxSlope)
+    Sep(ref out)
+    G(ref out, m.settings.maxStep)
+    Sep(ref out)
+    G(ref out, m.settings.cellSize)
+    Sep(ref out)
+    G(ref out, m.settings.cellHeight)
+    Nl(ref out)
+    out.Append("bounds ")
+    F4(ref out, m.boundsMin.x)
+    Sep(ref out)
+    F4(ref out, m.boundsMin.y)
+    Sep(ref out)
+    F4(ref out, m.boundsMin.z)
+    Sep(ref out)
+    F4(ref out, m.boundsMax.x)
+    Sep(ref out)
+    F4(ref out, m.boundsMax.y)
+    Sep(ref out)
+    F4(ref out, m.boundsMax.z)
+    Nl(ref out)
+    out.Append("verts ")
+    out.AppendU64(m.vertices.Length())
+    Nl(ref out)
+    for (unsigned long i = 0; i < m.vertices.Length(); i++) {
+        nm.Vec3 v = m.vertices[i]
+        out.Append("v ")
+        F4(ref out, v.x)
+        Sep(ref out)
+        F4(ref out, v.y)
+        Sep(ref out)
+        F4(ref out, v.z)
+        Nl(ref out)
+    }
+    out.Append("polys ")
+    out.AppendU64(m.polys.Length())
+    Nl(ref out)
+    for (unsigned long i = 0; i < m.polys.Length(); i++) {
+        nm.Poly p = m.polys[i]
+        out.Append("p")
+        for k in 0..4 {
+            Sep(ref out)
+            out.AppendI64(p.v[k] as long)
+        }
+        Sep(ref out)
+        out.AppendI64(p.area as long)
+        Nl(ref out)
+    }
+    out.Append("links ")
+    out.AppendU64(m.links.Length())
+    Nl(ref out)
+    for (unsigned long i = 0; i < m.links.Length(); i++) {
+        nm.Link l = m.links[i]
+        out.Append("l ")
+        out.AppendI64(l.from as long)
+        Sep(ref out)
+        out.AppendI64(l.to as long)
+        Sep(ref out)
+        F4(ref out, l.a.x)
+        Sep(ref out)
+        F4(ref out, l.a.y)
+        Sep(ref out)
+        F4(ref out, l.a.z)
+        Sep(ref out)
+        F4(ref out, l.b.x)
+        Sep(ref out)
+        F4(ref out, l.b.y)
+        Sep(ref out)
+        F4(ref out, l.b.z)
+        Nl(ref out)
+    }
+    return out
+}
+
+const unsigned long MAX_COUNT = 50000000   // the C++'s limit on a "verts", "polys" or "links" count
+const unsigned long RESERVE_CAP = 65536    // a count reserves at most this much here (the C++ reserves all of it)
+
+function ZeroVec() -> nm.Vec3 { return nm.Vec3 { x = 0.0, y = 0.0, z = 0.0 } }
+
+// NavMesh::Deserialize: the mesh an .okaynav text holds, finalized, into `out` (true), or false with the C++'s message
+// in `error` (`out` unchanged). Records are read in any order and as often as they come; an unknown record's line is
+// skipped; a polygon's area (a fifth number older files do not have) is clamped to 0..31; a polygon corner or a link
+// polygon out of range, a non-finite vertex, a count above 50,000,000 or a read that fails before the end of the text
+// refuses the file. A read that fails at the end of the text ends it (what was read so far is kept).
+public function Deserialize(string_view text, ref nm.Mesh out, ref string error) -> bool {
+    var m = nm.EmptyMesh()
+    var rd = cs.Over(text)
+    string_view tag = ""
+    int version = 0
+    rd.Word(ref tag)
+    rd.IntStored(ref version)
+    if (rd.failed || tag != "okaynav") {
+        error = string("not an okaynav file")
+        return false
+    }
+    if (version != 1) {
+        error = string("unsupported okaynav version")
+        return false
+    }
+    unsigned long count = 0
+    while (true) {
+        rd.Word(ref tag)
+        if (rd.failed) { break }
+        if (tag == "settings") {
+            rd.FloatStored(ref m.settings.agentRadius)
+            rd.FloatStored(ref m.settings.agentHeight)
+            rd.FloatStored(ref m.settings.maxSlope)
+            rd.FloatStored(ref m.settings.maxStep)
+            rd.FloatStored(ref m.settings.cellSize)
+            rd.FloatStored(ref m.settings.cellHeight)
+        } else if (tag == "bounds") {
+            rd.FloatStored(ref m.boundsMin.x)
+            rd.FloatStored(ref m.boundsMin.y)
+            rd.FloatStored(ref m.boundsMin.z)
+            rd.FloatStored(ref m.boundsMax.x)
+            rd.FloatStored(ref m.boundsMax.y)
+            rd.FloatStored(ref m.boundsMax.z)
+        } else if (tag == "verts" || tag == "polys" || tag == "links") {
+            rd.Size(ref count)
+            if (count > MAX_COUNT) {
+                if (tag == "verts") {
+                    error = string("too many vertices")
+                } else if (tag == "polys") {
+                    error = string("too many polygons")
+                } else {
+                    error = string("too many links")
+                }
+                return false
+            }
+            unsigned long room = if (count > RESERVE_CAP) RESERVE_CAP else count
+            if (tag == "verts") {
+                m.vertices.Reserve(room)
+            } else if (tag == "polys") {
+                m.polys.Reserve(room)
+            } else {
+                m.links.Reserve(room)
+            }
+        } else if (tag == "v") {
+            nm.Vec3 v = ZeroVec()
+            rd.FloatStored(ref v.x)
+            rd.FloatStored(ref v.y)
+            rd.FloatStored(ref v.z)
+            if (!rd.failed && !(math.IsFinite(v.x) && math.IsFinite(v.y) && math.IsFinite(v.z))) {
+                error = string("non-finite vertex")
+                return false
+            }
+            m.vertices.Push(v)
+        } else if (tag == "p") {
+            nm.Poly p = nm.Poly { v = [0, 0, 0, 0], firstLink = 0, linkCount = 0, minX = 0.0, maxX = 0.0, minZ = 0.0,
+                                  maxZ = 0.0, minY = 0.0, maxY = 0.0, center = ZeroVec(), area = 0 }
+            for k in 0..4 { rd.IntStored(ref p.v[k]) }
+            string_view rest = ""
+            rd.Line(ref rest)   // the area is a fifth number older files do not have
+            var rs = cs.Over(rest)
+            int area = 0
+            rs.IntStored(ref area)
+            if (!rs.failed) { p.area = nm.ClampI(area, 0, 31) }
+            for k in 0..4 {
+                if (p.v[k] < 0 || nm.U(p.v[k]) >= m.vertices.Length()) {
+                    error = string("polygon vertex out of range")
+                    return false
+                }
+            }
+            m.polys.Push(p)
+        } else if (tag == "l") {
+            nm.Link l = nm.Link { from = 0, to = 0, a = ZeroVec(), b = ZeroVec() }
+            rd.IntStored(ref l.from)
+            rd.IntStored(ref l.to)
+            rd.FloatStored(ref l.a.x)
+            rd.FloatStored(ref l.a.y)
+            rd.FloatStored(ref l.a.z)
+            rd.FloatStored(ref l.b.x)
+            rd.FloatStored(ref l.b.y)
+            rd.FloatStored(ref l.b.z)
+            if (l.from < 0 || l.to < 0 || nm.U(l.from) >= m.polys.Length() || nm.U(l.to) >= m.polys.Length()) {
+                error = string("link polygon out of range")
+                return false
+            }
+            m.links.Push(l)
+        } else {
+            string_view rest = ""
+            rd.Line(ref rest)   // a record a newer build wrote
+        }
+        if (rd.failed && !rd.AtEnd()) {
+            error = string("malformed okaynav data")
+            return false
+        }
+    }
+    nm.Finalize(ref m)
+    out = m
+    return true
+}

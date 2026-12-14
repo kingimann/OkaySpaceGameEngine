@@ -132,7 +132,7 @@ int main() {
 
     // Playtime and the list.
     Write(root / "playtime.txt", "game:Starfall|Starfall|5400|1700000000\nbroken\n");
-    const std::map<std::string, long> secs = G::ReadPlaytimeSeconds(root / "playtime.txt");
+    const std::map<std::string, std::int64_t> secs = G::ReadPlaytimeSeconds(root / "playtime.txt");
     CHECK(secs.size() == 1 && secs.at("game:Starfall") == 5400);
     G::ExportCache exports;
     const fs::path community = base / "community";

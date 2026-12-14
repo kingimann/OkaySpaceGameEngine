@@ -1,0 +1,484 @@
+module engine.okayinput.gamepad_info
+import engine.okayinput.keys as k
+import okay.text as tx
+import engine.okayinput.text_bytes as tb
+
+// OkayInput's controller classifier in OkayScript (docs/status/okayscript_migration.md, row "OkayInput"; design note
+// 97.3 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++ okayinput/src/GamepadInfo.cpp:
+// ClassifyGamepad (the USB id table, the host's controller type, the name, the maker, the shape), FamilyName,
+// GlyphStyleOf, CoarseFamily, FormatUsbId, PadButtonName and PadExtraName. Pure: what the host reports about a device
+// comes in as an Identity. tests/okayscript_compare/interop/okayinput_controller_compare.cpp checks both give the same
+// results. Written from our own C++ (itself from public USB vendor and product id facts); our own code.
+
+// ControllerFamily, in the C++ order.
+public const int UNKNOWN = 0
+public const int XBOX360 = 1
+public const int XBOX_ONE = 2
+public const int XBOX_SERIES = 3
+public const int DUALSHOCK3 = 4
+public const int DUALSHOCK4 = 5
+public const int DUALSENSE = 6
+public const int DUALSENSE_EDGE = 7
+public const int SWITCH_PRO = 8
+public const int JOYCON_LEFT = 9
+public const int JOYCON_RIGHT = 10
+public const int JOYCON_PAIR = 11
+public const int STEAM_CONTROLLER = 12
+public const int STEAM_DECK = 13
+public const int STADIA = 14
+public const int LUNA = 15
+public const int SHIELD = 16
+public const int GENERIC_XINPUT = 17
+public const int GENERIC_DINPUT = 18
+public const int FLIGHT_STICK = 19
+public const int WHEEL = 20
+public const int ARCADE_STICK = 21
+public const int FAMILY_COUNT = 22
+
+// GlyphStyle.
+public const int GLYPH_XBOX = 0
+public const int GLYPH_PLAYSTATION = 1
+public const int GLYPH_NINTENDO = 2
+public const int GLYPH_GENERIC = 3
+
+// PadExtra.
+public const int EXTRA_GUIDE = 0
+public const int EXTRA_SHARE = 1
+public const int EXTRA_TOUCHPAD = 2
+public const int EXTRA_MUTE = 3
+
+const unsigned int MICROSOFT = 0x045E
+const unsigned int SONY = 0x054C
+const unsigned int NINTENDO = 0x057E
+const unsigned int VALVE = 0x28DE
+const unsigned int GOOGLE = 0x18D1
+const unsigned int AMAZON = 0x1949
+const unsigned int NVIDIA = 0x0955
+const unsigned int LOGITECH = 0x046D
+
+// GamepadIdentity: what the host told us about a device (unset: 0, empty, -1).
+public struct Identity : Copying {
+    public unsigned int vendor
+    public unsigned int product
+    public string name
+    public int sdlType = -1
+    public int axes = -1
+    public int buttons = -1
+    public int hats = -1
+}
+
+// GamepadInfo.
+public struct Info : Copying {
+    public int family
+    public int style = GLYPH_GENERIC
+    public string familyName
+    public string matchedBy
+    public bool recognised
+    public bool touchpad
+    public bool gyro
+    public bool lightbar
+    public bool playerLeds
+    public bool adaptiveTriggers
+    public bool triggerRumble
+    public bool hdHaptics
+    public bool shareButton
+    public bool muteButton
+    public bool paddles
+}
+
+// The table of exact USB ids: vendor << 16 | product, and the family (kIds, in the C++ order).
+function IdRow(int i) -> unsigned int {
+    switch (i) {
+        case 0: return 0x045E028E
+        case 1: return 0x045E028F
+        case 2: return 0x045E0291
+        case 3: return 0x045E02A1
+        case 4: return 0x045E0719
+        case 5: return 0x045E02D1
+        case 6: return 0x045E02DD
+        case 7: return 0x045E02E3
+        case 8: return 0x045E02EA
+        case 9: return 0x045E02FD
+        case 10: return 0x045E02FF
+        case 11: return 0x045E0B00
+        case 12: return 0x045E0B05
+        case 13: return 0x045E0B0A
+        case 14: return 0x045E0B12
+        case 15: return 0x045E0B13
+        case 16: return 0x045E0B20
+        case 17: return 0x045E0B21
+        case 18: return 0x054C0268
+        case 19: return 0x054C05C4
+        case 20: return 0x054C09CC
+        case 21: return 0x054C0BA0
+        case 22: return 0x054C0CE6
+        case 23: return 0x054C0DF2
+        case 24: return 0x057E2006
+        case 25: return 0x057E2007
+        case 26: return 0x057E2008
+        case 27: return 0x057E2009
+        case 28: return 0x057E2069
+        case 29: return 0x28DE1102
+        case 30: return 0x28DE1142
+        case 31: return 0x28DE1205
+        case 32: return 0x18D19400
+        case 33: return 0x19490419
+        case 34: return 0x09557210
+        case 35: return 0x09557214
+        case 36: return 0x046DC24F
+        case 37: return 0x046DC262
+        case 38: return 0x046DC29B
+        case 39: return 0x046DC29A
+        case 40: return 0x046DC215
+        default: return 0
+    }
+}
+const int ID_ROWS = 41
+function IdFamily(int i) -> int {
+    if (i <= 4) { return XBOX360 }
+    if (i <= 13) { return XBOX_ONE }
+    if (i <= 17) { return XBOX_SERIES }
+    if (i == 18) { return DUALSHOCK3 }
+    if (i <= 21) { return DUALSHOCK4 }
+    if (i == 22) { return DUALSENSE }
+    if (i == 23) { return DUALSENSE_EDGE }
+    if (i == 24) { return JOYCON_LEFT }
+    if (i == 25) { return JOYCON_RIGHT }
+    if (i == 26) { return JOYCON_PAIR }
+    if (i <= 28) { return SWITCH_PRO }
+    if (i <= 30) { return STEAM_CONTROLLER }
+    if (i == 31) { return STEAM_DECK }
+    if (i == 32) { return STADIA }
+    if (i == 33) { return LUNA }
+    if (i <= 35) { return SHIELD }
+    if (i <= 39) { return WHEEL }
+    return FLIGHT_STICK
+}
+
+function Has(string_view n, string_view w) -> bool { return tb.FindText(n, w, 0) >= 0 }
+
+function FromSdlType(int t, unsigned int vendor) -> int {
+    switch (t) {
+        case 1: return if (vendor == MICROSOFT || vendor == 0) XBOX360 else GENERIC_XINPUT
+        case 2: return if (vendor == MICROSOFT || vendor == 0) XBOX_ONE else GENERIC_XINPUT
+        case 3: return DUALSHOCK3
+        case 4: return DUALSHOCK4
+        case 5: return SWITCH_PRO
+        case 7: return DUALSENSE
+        case 8: return LUNA
+        case 9: return STADIA
+        case 10: return SHIELD
+        case 11: return JOYCON_LEFT
+        case 12: return JOYCON_RIGHT
+        case 13: return JOYCON_PAIR
+        default: return UNKNOWN
+    }
+}
+
+function FromName(string_view n, unsigned int vendor) -> int {
+    if (Has(n, "dualsense") && Has(n, "edge")) { return DUALSENSE_EDGE }
+    if (Has(n, "dualsense") || Has(n, "ps5") || Has(n, "playstation 5")) { return DUALSENSE }
+    if (Has(n, "dualshock 4") || Has(n, "dualshock4") || Has(n, "ps4") || Has(n, "playstation 4")) { return DUALSHOCK4 }
+    if (Has(n, "dualshock 3") || Has(n, "ps3") || Has(n, "playstation(r)3") || Has(n, "playstation 3")) {
+        return DUALSHOCK3
+    }
+    if (vendor == SONY && Has(n, "wireless controller")) { return DUALSHOCK4 }
+    if (Has(n, "steam deck")) { return STEAM_DECK }
+    if (Has(n, "steam controller")) { return STEAM_CONTROLLER }
+    if (Has(n, "joy-con") || Has(n, "joycon")) {
+        if (Has(n, "(l)") || Has(n, " left")) { return JOYCON_LEFT }
+        if (Has(n, "(r)") || Has(n, " right")) { return JOYCON_RIGHT }
+        return JOYCON_PAIR
+    }
+    if (Has(n, "pro controller") || Has(n, "switch pro")) { return SWITCH_PRO }
+    if (Has(n, "stadia")) { return STADIA }
+    if (Has(n, "luna")) { return LUNA }
+    if (Has(n, "shield")) { return SHIELD }
+    if (Has(n, "xbox series") || Has(n, "series x") || Has(n, "series s")) { return XBOX_SERIES }
+    if (Has(n, "xbox one") || Has(n, "xbox elite") || Has(n, "xbox wireless") || Has(n, "xbox adaptive")) {
+        return XBOX_ONE
+    }
+    if (Has(n, "xbox 360") || Has(n, "x360") || Has(n, "xbox360")) { return XBOX360 }
+    if (Has(n, "xbox") || Has(n, "x-box")) { return if (vendor == MICROSOFT) XBOX_ONE else GENERIC_XINPUT }
+    if (Has(n, "xinput")) { return GENERIC_XINPUT }
+    if (Has(n, "wheel") || Has(n, "racing") || Has(n, "driving force") || Has(n, "g29") || Has(n, "g920") ||
+        Has(n, "g923") || Has(n, "g27") || Has(n, "t300") || Has(n, "t150") || Has(n, "pedals")) {
+        return WHEEL
+    }
+    if (Has(n, "hotas") || Has(n, "flight") || Has(n, "throttle") || Has(n, "x52") || Has(n, "x56") ||
+        Has(n, "joystick") || Has(n, "extreme 3d") || Has(n, "t.16000")) {
+        return FLIGHT_STICK
+    }
+    if (Has(n, "arcade") || Has(n, "fight stick") || Has(n, "fightstick")) { return ARCADE_STICK }
+    if (Has(n, "gamepad") || Has(n, "controller") || Has(n, "game pad")) { return GENERIC_DINPUT }
+    return UNKNOWN
+}
+
+function FillCaps(ref Info g) {
+    int f = g.family
+    if (f == DUALSHOCK4) {
+        g.touchpad = true
+        g.gyro = true
+        g.lightbar = true
+        g.shareButton = true
+    } else if (f == DUALSENSE || f == DUALSENSE_EDGE) {
+        g.touchpad = true
+        g.gyro = true
+        g.lightbar = true
+        g.playerLeds = true
+        g.adaptiveTriggers = true
+        g.hdHaptics = true
+        g.shareButton = true
+        g.muteButton = true
+        g.paddles = f == DUALSENSE_EDGE
+    } else if (f == DUALSHOCK3) {
+        g.gyro = true
+        g.playerLeds = true
+    } else if (f == XBOX_ONE) {
+        g.triggerRumble = true
+    } else if (f == XBOX_SERIES) {
+        g.triggerRumble = true
+        g.shareButton = true
+    } else if (f == SWITCH_PRO || f == JOYCON_LEFT || f == JOYCON_RIGHT || f == JOYCON_PAIR) {
+        g.gyro = true
+        g.playerLeds = true
+        g.hdHaptics = true
+        g.shareButton = true
+    } else if (f == STEAM_DECK) {
+        g.gyro = true
+        g.touchpad = true
+        g.paddles = true
+    } else if (f == STEAM_CONTROLLER) {
+        g.touchpad = true
+        g.paddles = true
+    } else if (f == STADIA) {
+        g.gyro = true
+        g.shareButton = true
+    }
+}
+
+public function FamilyName(int f) -> string_view {
+    switch (f) {
+        case XBOX360: return "Xbox 360"
+        case XBOX_ONE: return "Xbox One"
+        case XBOX_SERIES: return "Xbox Series"
+        case DUALSHOCK3: return "DualShock 3"
+        case DUALSHOCK4: return "DualShock 4"
+        case DUALSENSE: return "DualSense"
+        case DUALSENSE_EDGE: return "DualSense Edge"
+        case SWITCH_PRO: return "Switch Pro"
+        case JOYCON_LEFT: return "Joy-Con (L)"
+        case JOYCON_RIGHT: return "Joy-Con (R)"
+        case JOYCON_PAIR: return "Joy-Con pair"
+        case STEAM_CONTROLLER: return "Steam Controller"
+        case STEAM_DECK: return "Steam Deck"
+        case STADIA: return "Stadia"
+        case LUNA: return "Luna"
+        case SHIELD: return "Shield"
+        case GENERIC_XINPUT: return "Generic XInput controller"
+        case GENERIC_DINPUT: return "Generic controller"
+        case FLIGHT_STICK: return "Flight stick"
+        case WHEEL: return "Racing wheel"
+        case ARCADE_STICK: return "Arcade stick"
+        default: return "Unknown controller"
+    }
+}
+
+public function GlyphStyleOf(int f) -> int {
+    if (f == XBOX360 || f == XBOX_ONE || f == XBOX_SERIES || f == GENERIC_XINPUT || f == STADIA || f == LUNA ||
+        f == SHIELD || f == STEAM_CONTROLLER || f == STEAM_DECK) {
+        return GLYPH_XBOX
+    }
+    if (f == DUALSHOCK3 || f == DUALSHOCK4 || f == DUALSENSE || f == DUALSENSE_EDGE) { return GLYPH_PLAYSTATION }
+    if (f == SWITCH_PRO || f == JOYCON_LEFT || f == JOYCON_RIGHT || f == JOYCON_PAIR) { return GLYPH_NINTENDO }
+    return GLYPH_GENERIC
+}
+
+// Input::PadFamily (keys.okay's FAMILY_*) of a family.
+public function CoarseFamily(int f) -> int {
+    int s = GlyphStyleOf(f)
+    if (s == GLYPH_PLAYSTATION) { return k.FAMILY_PLAYSTATION }
+    if (s == GLYPH_NINTENDO) { return k.FAMILY_SWITCH }
+    if (s == GLYPH_XBOX) { return k.FAMILY_XBOX }
+    return k.FAMILY_GENERIC
+}
+
+public function Classify(Identity id) -> Info {
+    Info g = Info()
+    string n = tx.ToLower(id.name)
+    int f = UNKNOWN
+    string_view by = "default"
+    if (id.vendor != 0 || id.product != 0) {
+        unsigned int want = (id.vendor << 16) | id.product
+        for (int i = 0; i < ID_ROWS; i++) {
+            if (IdRow(i) == want) {
+                f = IdFamily(i)
+                by = "usb id"
+                break
+            }
+        }
+    }
+    if (f == UNKNOWN && id.sdlType > 0) {
+        f = FromSdlType(id.sdlType, id.vendor)
+        if (f != UNKNOWN) { by = "sdl type" }
+    }
+    if (f == UNKNOWN) {
+        f = FromName(n, id.vendor)
+        if (f != UNKNOWN) { by = "name" }
+    }
+    if (f == UNKNOWN) {
+        if (id.vendor == SONY) {
+            f = DUALSHOCK4
+            by = "usb id"
+        } else if (id.vendor == MICROSOFT) {
+            f = XBOX_ONE
+            by = "usb id"
+        } else if (id.vendor == NINTENDO) {
+            f = SWITCH_PRO
+            by = "usb id"
+        } else if (id.vendor == VALVE) {
+            f = STEAM_CONTROLLER
+            by = "usb id"
+        }
+    }
+    if (f == UNKNOWN && id.axes >= 4 && id.buttons >= 8) {
+        f = GENERIC_DINPUT
+        by = "shape"
+    }
+    if (f == UNKNOWN && id.axes >= 2 && id.buttons >= 1) {
+        f = GENERIC_DINPUT
+        by = "shape"
+    }
+    g.family = f
+    g.style = GlyphStyleOf(f)
+    g.familyName = string(FamilyName(f))
+    g.matchedBy = string(by)
+    g.recognised = f != UNKNOWN && by != "shape"
+    FillCaps(ref g)
+    return g
+}
+
+// "0x054c:0x0ce6": lowercase hex, "none" when both are 0.
+public function FormatUsbId(unsigned int v, unsigned int p, ref string out) {
+    if (v == 0 && p == 0) {
+        out.Append("none")
+        return
+    }
+    out.Append("0x")
+    out.AppendHex(v as unsigned long, 4)
+    out.Append(":0x")
+    out.AppendHex(p as unsigned long, 4)
+}
+
+function PsName(int b) -> string_view {
+    switch (b) {
+        case 0: return "Cross"
+        case 1: return "Circle"
+        case 2: return "Square"
+        case 3: return "Triangle"
+        case 4: return "Share"
+        case 5: return "Options"
+        case 6: return "L1"
+        case 7: return "R1"
+        case 12: return "L3"
+        case 13: return "R3"
+        case 14: return "L2"
+        default: return "R2"
+    }
+}
+function NintendoName(int b) -> string_view {
+    switch (b) {
+        case 0: return "B"
+        case 1: return "A"
+        case 2: return "Y"
+        case 3: return "X"
+        case 4: return "-"
+        case 5: return "+"
+        case 6: return "L"
+        case 7: return "R"
+        case 12: return "Left Stick"
+        case 13: return "Right Stick"
+        case 14: return "ZL"
+        default: return "ZR"
+    }
+}
+function XboxName(int b) -> string_view {
+    switch (b) {
+        case 0: return "A"
+        case 1: return "B"
+        case 2: return "X"
+        case 3: return "Y"
+        case 4: return "Back"
+        case 5: return "Start"
+        case 6: return "LB"
+        case 7: return "RB"
+        case 12: return "LS"
+        case 13: return "RS"
+        case 14: return "LT"
+        default: return "RT"
+    }
+}
+function DeckName(int b) -> string_view {
+    switch (b) {
+        case 4: return "View"
+        case 5: return "Menu"
+        case 6: return "L1"
+        case 7: return "R1"
+        case 12: return "L3"
+        case 13: return "R3"
+        case 14: return "L2"
+        case 15: return "R2"
+        default: return XboxName(b)
+    }
+}
+function DpadName(int b) -> string_view {
+    switch (b) {
+        case 8: return "D-pad Up"
+        case 9: return "D-pad Down"
+        case 10: return "D-pad Left"
+        default: return "D-pad Right"
+    }
+}
+
+// The name of an Input::PadButton on this family ("Cross", "View", "L2", "ZR" ...); "?" out of range.
+public function PadButtonName(int b, int f) -> string_view {
+    if (b < 0 || b >= k.PAD_BUTTONS) { return "?" }
+    if (b == k.PAD_GUIDE) { return PadExtraName(EXTRA_GUIDE, f) }
+    if (b >= 8 && b <= 11) { return DpadName(b) }   // the same on every family
+    int s = GlyphStyleOf(f)
+    if (s == GLYPH_PLAYSTATION) {
+        if (b == 4) {
+            if (f == DUALSENSE || f == DUALSENSE_EDGE) { return "Create" }
+            return if (f == DUALSHOCK3) "Select" else "Share"
+        }
+        if (b == 5 && f == DUALSHOCK3) { return "Start" }
+        return PsName(b)
+    }
+    if (s == GLYPH_NINTENDO) { return NintendoName(b) }
+    if (b == 4 || b == 5) {
+        if (f == XBOX_ONE || f == XBOX_SERIES || f == STEAM_DECK) { return if (b == 4) "View" else "Menu" }
+    }
+    if (s == GLYPH_XBOX && f == STEAM_DECK) { return DeckName(b) }
+    return XboxName(b)
+}
+
+// "PS", "Home", "Create" / "Share", "Touchpad", "Mute" on this family; "" when it has none.
+public function PadExtraName(int e, int f) -> string_view {
+    int s = GlyphStyleOf(f)
+    switch (e) {
+        case EXTRA_GUIDE:
+            if (s == GLYPH_PLAYSTATION) { return "PS" }
+            if (s == GLYPH_NINTENDO) { return "Home" }
+            return if (f == STEAM_DECK || f == STEAM_CONTROLLER) "Steam" else "Guide"
+        case EXTRA_SHARE:
+            if (f == DUALSHOCK4 || f == DUALSENSE || f == DUALSENSE_EDGE) { return "" }
+            if (f == XBOX_SERIES) { return "Share" }
+            if (s == GLYPH_NINTENDO) { return "Capture" }
+            return if (f == STADIA) "Capture" else ""
+        case EXTRA_TOUCHPAD:
+            return if (f == DUALSHOCK4 || f == DUALSENSE || f == DUALSENSE_EDGE) "Touchpad" else ""
+        case EXTRA_MUTE:
+            return if (f == DUALSENSE || f == DUALSENSE_EDGE) "Mute" else ""
+        default: return ""
+    }
+}

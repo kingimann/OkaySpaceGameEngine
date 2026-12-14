@@ -1,0 +1,1025 @@
+module okay.regex
+
+// okay.regex (design note 121): regular expressions, matched in time linear in the text, whatever the pattern.
+//
+//   regex.Regex r = try regex.Compile("(\\w+)@(\\w+)")   once; a bad pattern throws PatternError (byte and reason)
+//   r.Match(text)                       the whole text matches
+//   r.Find(text, ref c)                 the first match anywhere, its groups in a Captures
+//   r.FindAll(text)                     every match, left to right, none overlapping
+//   r.Replace(text, "$2 at $1")         every match replaced ($0 to $9, ${n}, $$ for one $); ReplaceFirst the first
+//
+// Syntax (ASCII; no Unicode tables, CLAUDE.md rule 19a): a character stands for itself; `.` any character but a
+// newline; `[abc]`, `[a-z]`, `[^...]` (a `]` first, or a `-` first or last, is itself; \d \w \s and the escapes below
+// work inside); `\d` digits, `\w` letters, digits and `_`, `\s` space, tab, newline, \r, \f, \v, and `\D \W \S` all but
+// those; `^` the start and `$` the end of the text (not of each line); `\b` and `\B` a word boundary and not one;
+// `( )` a numbered group (counted by their `(` from 1; group 0 is the whole match), `(?: )` a group with no number;
+// `|` either side; `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` repeat what is before them as often as possible, and with a `?`
+// after them (`*?`, `{2,5}?`) as seldom as possible. Escapes: `\n \t \r \f \v`, `\xHH` (00 to 7F), and a backslash
+// before any ASCII character that is not a letter or digit gives that character (`\.`, `\\`, `\{`). Not there, and
+// refused: back-references (`\1`) and look-arounds (`(?=`), which no linear-time matcher can do, named groups and
+// flags.
+//
+// Which match: the leftmost; among matches that start there, the one a backtracking matcher would give first (the
+// earlier alternative of `|`, the longer choice of a greedy repeat, the shorter of a lazy one). A group inside a repeat
+// keeps what its last turn matched; a group that took no part has no text (Found is false). Text is UTF-8: `.`, a
+// negated class and \D \W \S take a whole character, a character outside ASCII in the pattern is matched whole, and a
+// class holds ASCII only (\w is ASCII's word characters, so `é` is not one). Positions are bytes from 0.
+//
+// How (our own code, written from the general theory: Thompson's construction of an automaton from a regular
+// expression, CACM 11(6), 1968, and running all its threads in step, one character at a time, keeping each thread's
+// group positions): the pattern is parsed into a tree, written out as a small program (characters, classes, jumps,
+// two-way splits whose first way is preferred, group marks, anchors, the end), and run with every live thread on the
+// same character. A thread that reaches a program step another thread already reached at this character is dropped
+// (the earlier one is preferred), so there are at most as many threads as steps: time is the text's length times the
+// program's size, memory the program's size; `(a*)*b` on a million a's is one pass. Limits keep that size small:
+// patterns up to kMaxPattern bytes, counts up to kMaxCount, groups nested up to kMaxDepth deep, and at most kMaxSteps
+// program steps once the counts are written out (`(a{1000}){1000}` is refused).
+
+public const unsigned long kMaxPattern = 16384
+public const unsigned long kMaxSteps = 20000
+public const long kMaxCount = 1000
+public const unsigned long kMaxDepth = 256
+public const unsigned long kMaxGroups = 1000
+
+// What Compile throws: the byte of the pattern (from 0) where the mistake is, and what it is.
+public enum PatternError {
+    Invalid(unsigned long at, string_view reason)
+}
+
+// "at byte N: reason".
+public function Describe(PatternError e) -> string {
+    string out = string("")
+    match (e) {
+        Invalid(at, reason) => out.Append($"at byte {at}: {reason}")
+    }
+    return out
+}
+
+// ---- the program
+
+const int OP_CHAR = 0     // x: the character (its UTF-8 bytes as one number)
+const int OP_ANY = 1      // any character but a newline
+const int OP_CLASS = 2    // x: the class (classes[3x .. 3x+2])
+const int OP_SPLIT = 3    // go on at x, and at y (x preferred)
+const int OP_JMP = 4      // go on at x
+const int OP_SAVE = 5     // x: the group mark (2g the start of group g, 2g+1 its end)
+const int OP_BOL = 6      // the start of the text
+const int OP_EOL = 7      // the end of the text
+const int OP_WORDB = 8    // a word boundary
+const int OP_NWORDB = 9   // not a word boundary
+const int OP_MATCH = 10
+
+struct Inst {
+    internal int op
+    internal long x
+    internal long y
+}
+
+// ---- characters
+
+// The character at byte i (i < s.length) as one number (an ASCII character its byte; a longer UTF-8 character its bytes,
+// first byte highest, so never below 128), and its length in `len`. A byte that does not start a whole UTF-8 character
+// is a character of its own.
+function CharAt(string_view s, unsigned long i, ref unsigned long len) -> long {
+    unsigned long b = s[i] as unsigned long
+    len = 1
+    if (b < 128) {
+        return b as long
+    }
+    unsigned long n = 1
+    if (b >= 240 && b < 248) {
+        n = 4
+    } else if (b >= 224) {
+        n = 3
+    } else if (b >= 192) {
+        n = 2
+    }
+    if (n == 1 || i + n > s.length) {
+        return b as long
+    }
+    unsigned long v = b
+    for (unsigned long k = 1; k < n; k++) {
+        unsigned long c = s[i + k] as unsigned long
+        if (c < 128 || c >= 192) {
+            return b as long
+        }
+        v = (v << 8) | c
+    }
+    len = n
+    return v as long
+}
+
+function IsWordByte(unsigned char c) -> bool {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+function HexValue(unsigned char c) -> long {
+    if (c >= '0' && c <= '9') { return (c - '0') as long }
+    if (c >= 'a' && c <= 'f') { return (c - 'a') as long + 10 }
+    if (c >= 'A' && c <= 'F') { return (c - 'A') as long + 10 }
+    return -1
+}
+
+// A class: a bit per ASCII character, and whether every character outside ASCII is in it.
+struct ClassBits {
+    internal unsigned long lo     // characters 0 to 63
+    internal unsigned long hi     // 64 to 127
+    internal bool other
+
+    internal function Add(ref this, long c) {
+        if (c < 64) {
+            lo = lo | ((1 as unsigned long) << (c as unsigned long))
+        } else {
+            hi = hi | ((1 as unsigned long) << ((c - 64) as unsigned long))
+        }
+    }
+    internal function AddRange(ref this, long from, long to) {
+        for (long c = from; c <= to; c++) {
+            Add(c)
+        }
+    }
+    // \d \w \s (`kind` 'd', 'w', 's'), or all but them (negated).
+    internal function AddSet(ref this, unsigned char kind, bool negated) {
+        ClassBits s = ClassBits { lo = 0, hi = 0, other = false }
+        if (kind == 'd') {
+            s.AddRange(48, 57)    // 0-9
+        } else if (kind == 'w') {
+            s.AddRange(48, 57)    // 0-9
+            s.AddRange(65, 90)    // A-Z
+            s.AddRange(97, 122)   // a-z
+            s.Add(95)             // _
+        } else {
+            s.AddRange(9, 13)
+            s.Add(32)
+        }
+        if (negated) {
+            s.Invert()
+        }
+        lo = lo | s.lo
+        hi = hi | s.hi
+        other = other || s.other
+    }
+    internal function Invert(ref this) {
+        lo = ~lo
+        hi = ~hi
+        other = !other
+    }
+}
+
+function IsSetLetter(unsigned char c) -> bool {
+    return c == 'd' || c == 'w' || c == 's' || c == 'D' || c == 'W' || c == 'S'
+}
+
+function Lower(unsigned char c) -> unsigned char {
+    if (c >= 'A' && c <= 'Z') {
+        return c + 32
+    }
+    return c
+}
+
+// ---- parsing: the pattern into a tree
+
+const int N_EMPTY = 0
+const int N_CHAR = 1      // a: the character
+const int N_ANY = 2
+const int N_CLASS = 3     // a: the class
+const int N_ASSERT = 4    // a: OP_BOL, OP_EOL, OP_WORDB or OP_NWORDB
+const int N_GROUP = 5     // a: the group number, or -1 for (?: ); one child
+const int N_CAT = 6       // the children one after another
+const int N_ALT = 7       // one of the children
+const int N_REPEAT = 8    // the child min to max times (max -1: no limit); one child
+
+struct Node {
+    internal int kind
+    internal long a
+    internal long min
+    internal long max
+    internal bool greedy
+    internal unsigned long first   // the children: kids[first .. first + count]
+    internal unsigned long count
+    internal unsigned long at      // where in the pattern (a repeat: its quantifier)
+}
+
+struct Parser {
+    internal string_view p
+    internal unsigned long at
+    internal unsigned long depth
+    internal unsigned long groups
+    internal List<Node> nodes
+    internal List<unsigned long> kids
+    internal List<unsigned long> classes   // three per class: lo, hi, other (1 or 0)
+
+    internal function Fail(this, unsigned long where, string_view reason) -> PatternError {
+        return PatternError.Invalid(where, reason)
+    }
+    internal function Add(ref this, int kind, long a, unsigned long where) -> unsigned long {
+        nodes.Push(Node { kind = kind, a = a, min = 0, max = 0, greedy = true, first = 0, count = 0, at = where })
+        return nodes.Length() - 1
+    }
+    internal function AddWithKids(ref this, int kind, long a, ref List<unsigned long> items, unsigned long where) -> unsigned long {
+        unsigned long n = Add(kind, a, where)
+        nodes[n].first = kids.Length()
+        nodes[n].count = items.Length()
+        for (unsigned long i = 0; i < items.Length(); i++) {
+            kids.Push(items[i])
+        }
+        return n
+    }
+    internal function AddClass(ref this, ClassBits c, unsigned long where) -> unsigned long {
+        classes.Push(c.lo)
+        classes.Push(c.hi)
+        classes.Push(if (c.other) 1 else 0)
+        return Add(N_CLASS, (classes.Length() / 3 - 1) as long, where)
+    }
+
+    // alternatives: concatenations between `|`
+    internal function Alternatives(ref this) -> unsigned long throws PatternError {
+        unsigned long start = at
+        List<unsigned long> items = List<unsigned long>()
+        items.Push(try Sequence())
+        while (at < p.length && p[at] == '|') {
+            at++
+            items.Push(try Sequence())
+        }
+        if (items.Length() == 1) {
+            return items[0]
+        }
+        return AddWithKids(N_ALT, 0, ref items, start)
+    }
+
+    // a concatenation: repeated atoms up to `|`, `)` or the end
+    internal function Sequence(ref this) -> unsigned long throws PatternError {
+        unsigned long start = at
+        List<unsigned long> items = List<unsigned long>()
+        while (at < p.length && p[at] != '|' && p[at] != ')') {
+            items.Push(try Repeated())
+        }
+        if (items.Length() == 0) {
+            return Add(N_EMPTY, 0, start)
+        }
+        if (items.Length() == 1) {
+            return items[0]
+        }
+        return AddWithKids(N_CAT, 0, ref items, start)
+    }
+
+    internal function IsQuantifier(this, unsigned long i) -> bool {
+        if (i >= p.length) {
+            return false
+        }
+        unsigned char c = p[i]
+        return c == '*' || c == '+' || c == '?' || c == '{'
+    }
+
+    // A number of up to 4 digits at `at` (moved past them), or -1 when there is no digit.
+    internal function Number(ref this) -> long {
+        long n = -1
+        unsigned long digits = 0
+        while (at < p.length && p[at] >= '0' && p[at] <= '9' && digits < 5) {
+            n = (if (n < 0) 0 else n) * 10 + (p[at] - '0') as long
+            at++
+            digits++
+        }
+        return n
+    }
+
+    // an atom and the quantifiers after it
+    internal function Repeated(ref this) -> unsigned long throws PatternError {
+        unsigned long atom = try Atom()
+        if (!IsQuantifier(at)) {
+            return atom
+        }
+        unsigned long q = at
+        if (nodes[atom].kind == N_ASSERT) {
+            throw Fail(q, "^, $, \\b and \\B cannot be repeated")
+        }
+        long min = 0
+        long max = -1
+        unsigned char c = p[at]
+        at++
+        if (c == '+') {
+            min = 1
+        } else if (c == '?') {
+            max = 1
+        } else if (c == '{') {
+            string_view bad = "a { must start a count: {n}, {n,} or {n,m} (write \\{ for the character)"
+            min = Number()
+            if (min < 0) {
+                throw Fail(q, bad)
+            }
+            max = min
+            if (at < p.length && p[at] == ',') {
+                at++
+                max = Number()  // -1: none, {n,}
+            }
+            if (at >= p.length || p[at] != '}') {
+                throw Fail(q, bad)
+            }
+            at++
+            if (min > kMaxCount || max > kMaxCount) {
+                throw Fail(q, "a count can be at most 1000")
+            }
+            if (max >= 0 && max < min) {
+                throw Fail(q, "in {n,m}, m is below n")
+            }
+        }
+        bool greedy = true
+        if (at < p.length && p[at] == '?') {
+            greedy = false
+            at++
+        }
+        if (IsQuantifier(at)) {
+            throw Fail(at, "a quantifier cannot follow another quantifier (put the first in a group)")
+        }
+        List<unsigned long> items = List<unsigned long>()
+        items.Push(atom)
+        unsigned long n = AddWithKids(N_REPEAT, 0, ref items, q)
+        nodes[n].min = min
+        nodes[n].max = max
+        nodes[n].greedy = greedy
+        return n
+    }
+
+    internal function Atom(ref this) -> unsigned long throws PatternError {
+        unsigned long start = at
+        unsigned char c = p[at]
+        if (c == '(') {
+            depth++
+            if (depth > kMaxDepth) {
+                throw Fail(start, "groups are nested more than 256 deep")
+            }
+            at++
+            long number = -1
+            if (at < p.length && p[at] == '?') {
+                if (at + 1 < p.length && p[at + 1] == ':') {
+                    at += 2
+                } else {
+                    throw Fail(start, "only (?: ) groups can start with (? (no look-around or named groups)")
+                }
+            } else {
+                groups++
+                if (groups > kMaxGroups) {
+                    throw Fail(start, "more than 1000 groups")
+                }
+                number = groups as long
+            }
+            unsigned long inner = try Alternatives()
+            if (at >= p.length || p[at] != ')') {
+                throw Fail(start, "this ( has no )")
+            }
+            at++
+            depth--
+            List<unsigned long> items = List<unsigned long>()
+            items.Push(inner)
+            return AddWithKids(N_GROUP, number, ref items, start)
+        }
+        if (c == '*' || c == '+' || c == '?' || c == '{') {
+            throw Fail(start, "nothing to repeat before this quantifier")
+        }
+        if (c == '.') {
+            at++
+            return Add(N_ANY, 0, start)
+        }
+        if (c == '^') {
+            at++
+            return Add(N_ASSERT, OP_BOL as long, start)
+        }
+        if (c == '$') {
+            at++
+            return Add(N_ASSERT, OP_EOL as long, start)
+        }
+        if (c == '[') {
+            return try Class()
+        }
+        if (c == '\\') {
+            if (at + 1 >= p.length) {
+                throw Fail(start, "the pattern ends with a \\ that escapes nothing")
+            }
+            unsigned char e = p[at + 1]
+            if (IsSetLetter(e)) {
+                at += 2
+                ClassBits s = ClassBits { lo = 0, hi = 0, other = false }
+                s.AddSet(Lower(e), e != Lower(e))
+                return AddClass(s, start)
+            }
+            if (e == 'b' || e == 'B') {
+                at += 2
+                return Add(N_ASSERT, (if (e == 'b') OP_WORDB else OP_NWORDB) as long, start)
+            }
+            if (e >= '1' && e <= '9') {
+                throw Fail(start, "back-references are not supported (they cannot be matched in linear time)")
+            }
+            return Add(N_CHAR, try EscapedChar(), start)
+        }
+        unsigned long len = 0
+        long v = CharAt(p, at, ref len)
+        at += len
+        return Add(N_CHAR, v, start)
+    }
+
+    // The character of an escape at `at` (a backslash) that stands for one character, moved past it.
+    internal function EscapedChar(ref this) -> long throws PatternError {
+        unsigned long start = at
+        if (at + 1 >= p.length) {
+            throw Fail(start, "the pattern ends with a \\ that escapes nothing")
+        }
+        unsigned char e = p[at + 1]
+        at += 2
+        if (e == 'n') { return 10 }
+        if (e == 't') { return 9 }
+        if (e == 'r') { return 13 }
+        if (e == 'f') { return 12 }
+        if (e == 'v') { return 11 }
+        if (e == 'x') {
+            if (at + 1 >= p.length || HexValue(p[at]) < 0 || HexValue(p[at + 1]) < 0) {
+                throw Fail(start, "\\x needs two hexadecimal digits")
+            }
+            long v = HexValue(p[at]) * 16 + HexValue(p[at + 1])
+            if (v > 127) {
+                throw Fail(start, "\\x gives ASCII characters only (00 to 7F)")
+            }
+            at += 2
+            return v
+        }
+        bool letterOrDigit = (e >= '0' && e <= '9') || (e >= 'a' && e <= 'z') || (e >= 'A' && e <= 'Z')
+        if (e >= 128 || letterOrDigit) {
+            throw Fail(start, "unknown escape")
+        }
+        return e as long
+    }
+
+    // One character of a class (an escape or an ASCII character), moved past it.
+    internal function ClassChar(ref this) -> long throws PatternError {
+        if (p[at] == '\\') {
+            return try EscapedChar()
+        }
+        if (p[at] >= 128) {
+            throw Fail(at, "a class can hold ASCII characters only")
+        }
+        at++
+        return p[at - 1] as long
+    }
+
+    internal function Class(ref this) -> unsigned long throws PatternError {
+        unsigned long open = at
+        at++
+        bool negated = false
+        if (at < p.length && p[at] == '^') {
+            negated = true
+            at++
+        }
+        ClassBits bits = ClassBits { lo = 0, hi = 0, other = false }
+        bool first = true
+        while (true) {
+            if (at >= p.length) {
+                throw Fail(open, "this [ has no ]")
+            }
+            if (p[at] == ']' && !first) {
+                at++
+                break
+            }
+            first = false
+            unsigned long itemAt = at
+            if (p[at] == '\\' && at + 1 < p.length && IsSetLetter(p[at + 1])) {
+                unsigned char e = p[at + 1]
+                bits.AddSet(Lower(e), e != Lower(e))
+                at += 2
+                continue
+            }
+            long from = try ClassChar()
+            if (at + 1 < p.length && p[at] == '-' && p[at + 1] != ']') {
+                at++
+                if (p[at] == '\\' && at + 1 < p.length && IsSetLetter(p[at + 1])) {
+                    throw Fail(itemAt, "a range needs a character at each end")
+                }
+                long to = try ClassChar()
+                if (to < from) {
+                    throw Fail(itemAt, "the range ends before it starts")
+                }
+                bits.AddRange(from, to)
+            } else {
+                bits.Add(from)
+            }
+        }
+        if (negated) {
+            bits.Invert()
+        }
+        return AddClass(bits, open)
+    }
+
+    // How many program steps the node writes, up to kMaxSteps + 1; a repeat that makes it more is refused there.
+    internal function Size(this, unsigned long n) -> unsigned long throws PatternError {
+        Node d = nodes[n]
+        unsigned long limit = kMaxSteps + 1
+        unsigned long s = 0
+        if (d.kind == N_EMPTY) {
+            return 0
+        }
+        if (d.kind == N_CHAR || d.kind == N_ANY || d.kind == N_CLASS || d.kind == N_ASSERT) {
+            return 1
+        }
+        if (d.kind == N_GROUP) {
+            s = try Size(kids[d.first])
+            if (d.a >= 0) {
+                s += 2
+            }
+        } else if (d.kind == N_CAT || d.kind == N_ALT) {
+            for (unsigned long i = 0; i < d.count; i++) {
+                s += try Size(kids[d.first + i])
+                if (d.kind == N_ALT && i + 1 < d.count) {
+                    s += 2
+                }
+                if (s > limit) {
+                    s = limit
+                }
+            }
+        } else {
+            unsigned long one = try Size(kids[d.first])
+            s = one * (d.min as unsigned long)
+            if (d.max < 0) {
+                s += one + 2
+            } else {
+                s += (one + 1) * ((d.max - d.min) as unsigned long)
+            }
+            if (s > kMaxSteps) {
+                throw Fail(d.at, "the pattern is too big (more than 20000 steps once its counts are written out)")
+            }
+        }
+        return if (s > limit) limit else s
+    }
+
+    internal function Emit(this, unsigned long n, ref List<Inst> prog) {
+        Node d = nodes[n]
+        if (d.kind == N_CHAR) {
+            prog.Push(Inst { op = OP_CHAR, x = d.a, y = 0 })
+        } else if (d.kind == N_ANY) {
+            prog.Push(Inst { op = OP_ANY, x = 0, y = 0 })
+        } else if (d.kind == N_CLASS) {
+            prog.Push(Inst { op = OP_CLASS, x = d.a, y = 0 })
+        } else if (d.kind == N_ASSERT) {
+            prog.Push(Inst { op = d.a as int, x = 0, y = 0 })
+        } else if (d.kind == N_GROUP) {
+            if (d.a >= 0) {
+                prog.Push(Inst { op = OP_SAVE, x = d.a * 2, y = 0 })
+            }
+            Emit(kids[d.first], ref prog)
+            if (d.a >= 0) {
+                prog.Push(Inst { op = OP_SAVE, x = d.a * 2 + 1, y = 0 })
+            }
+        } else if (d.kind == N_CAT) {
+            for (unsigned long i = 0; i < d.count; i++) {
+                Emit(kids[d.first + i], ref prog)
+            }
+        } else if (d.kind == N_ALT) {
+            // split to this one or the rest; each but the last jumps to the end after it
+            List<unsigned long> jumps = List<unsigned long>()
+            for (unsigned long i = 0; i < d.count; i++) {
+                if (i + 1 < d.count) {
+                    unsigned long split = prog.Length()
+                    prog.Push(Inst { op = OP_SPLIT, x = (split + 1) as long, y = 0 })
+                    Emit(kids[d.first + i], ref prog)
+                    jumps.Push(prog.Length())
+                    prog.Push(Inst { op = OP_JMP, x = 0, y = 0 })
+                    prog[split].y = prog.Length() as long
+                } else {
+                    Emit(kids[d.first + i], ref prog)
+                }
+            }
+            for (unsigned long j = 0; j < jumps.Length(); j++) {
+                prog[jumps[j]].x = prog.Length() as long
+            }
+        } else if (d.kind == N_REPEAT) {
+            unsigned long child = kids[d.first]
+            for (long i = 0; i < d.min; i++) {
+                Emit(child, ref prog)
+            }
+            if (d.max < 0) {
+                // loop: split to one more turn or out; a turn jumps back to the split
+                unsigned long loop = prog.Length()
+                prog.Push(Inst { op = OP_SPLIT, x = 0, y = 0 })
+                Emit(child, ref prog)
+                prog.Push(Inst { op = OP_JMP, x = loop as long, y = 0 })
+                SetSplit(ref prog, loop, d.greedy)
+            } else {
+                // max - min optional turns, each split to the turn or out to the end
+                List<unsigned long> splits = List<unsigned long>()
+                for (long i = d.min; i < d.max; i++) {
+                    splits.Push(prog.Length())
+                    prog.Push(Inst { op = OP_SPLIT, x = 0, y = 0 })
+                    Emit(child, ref prog)
+                }
+                for (unsigned long j = 0; j < splits.Length(); j++) {
+                    SetSplit(ref prog, splits[j], d.greedy)
+                }
+            }
+        }
+    }
+}
+
+// The split at `at`: on to the step after it (one more turn) or to the end of the program so far (out), the turn
+// preferred when greedy.
+function SetSplit(ref List<Inst> prog, unsigned long at, bool greedy) {
+    long turn = (at + 1) as long
+    long out = prog.Length() as long
+    prog[at].x = if (greedy) turn else out
+    prog[at].y = if (greedy) out else turn
+}
+
+// ---- a compiled pattern
+
+// The groups of one match: where each starts and ends in the text (bytes from 0), -1 for a group that took no part.
+public struct Captures {
+    internal List<long> at   // two per group, group 0 first
+
+    public constructor() {
+        at = List<long>()
+    }
+    // How many groups, with group 0 (the whole match): the pattern's groups + 1, or 0 before a match.
+    public function Count(this) -> unsigned long {
+        return at.Length() / 2
+    }
+    // Whether group g took part in the match.
+    public function Found(this, unsigned long g) -> bool {
+        return g < Count() && at[2 * g] >= 0 && at[2 * g + 1] >= 0
+    }
+    // Where group g starts, or -1.
+    public function Start(this, unsigned long g) -> long {
+        return if (Found(g)) at[2 * g] else -1
+    }
+    // Where group g ends (the byte after it), or -1.
+    public function End(this, unsigned long g) -> long {
+        return if (Found(g)) at[2 * g + 1] else -1
+    }
+    // Group g's text in `text` (the text that was searched), or "" for a group that took no part.
+    public function Text(this, string_view text, unsigned long g) -> string_view {
+        if (!Found(g)) {
+            return text[0..0]
+        }
+        return text[(at[2 * g] as unsigned long)..(at[2 * g + 1] as unsigned long)]
+    }
+}
+
+// The threads of a run (reused from one run to the next by FindAll and Replace). Two banks, swapped each character:
+// pcs[side] and caps[side] are this character's threads, the other bank the next character's.
+struct Vm {
+    internal List<List<long>> pcs    // the program step of each thread, in order of preference
+    internal List<List<long>> caps   // and its group marks, `slots` each
+    internal unsigned long side
+    internal List<unsigned long> mark   // the generation in which each step was last reached
+    internal unsigned long gen
+    internal List<long> cur      // the marks of the thread being followed
+    internal List<long> stack    // steps to follow (>= 0), and marks to put back (-1 - mark, then the value)
+    internal List<long> best     // the marks of the match found
+    internal unsigned long slots
+
+    internal function Swap(ref this) {
+        side = 1 - side
+        pcs[1 - side].Clear()
+        caps[1 - side].Clear()
+    }
+}
+
+public struct Regex {
+    internal List<Inst> prog
+    internal List<unsigned long> classes
+    internal unsigned long groups
+
+    // How many numbered groups the pattern has (not counting group 0).
+    public function Groups(this) -> unsigned long {
+        return groups
+    }
+
+    function InClass(this, long cls, long c) -> bool {
+        unsigned long k = (cls as unsigned long) * 3
+        if (c >= 128) {
+            return classes[k + 2] != 0
+        }
+        if (c < 64) {
+            return ((classes[k] >> (c as unsigned long)) & 1) != 0
+        }
+        return ((classes[k + 1] >> ((c - 64) as unsigned long)) & 1) != 0
+    }
+
+    function NewVm(this, unsigned long slots) -> Vm {
+        Vm vm = Vm { pcs = List<List<long>>(), caps = List<List<long>>(), side = 0, mark = List<unsigned long>(),
+            gen = 0, cur = List<long>(), stack = List<long>(), best = List<long>(), slots = slots }
+        for (int b = 0; b < 2; b++) {
+            vm.pcs.Push(List<long>())
+            vm.caps.Push(List<long>())
+        }
+        vm.mark.Resize(prog.Length(), 0)
+        vm.cur.Resize(slots, -1)
+        vm.best.Resize(slots, -1)
+        return vm
+    }
+
+    // Follow the jumps, splits, marks and anchors from step `pc` at byte `pos` with the marks in vm.cur, and add every
+    // step that takes a character (or ends) to the next list, in order of preference; vm.cur is as it was after.
+    function Follow(this, ref Vm vm, long pc, string_view text, unsigned long pos) {
+        vm.stack.Push(pc)
+        while (vm.stack.Length() > 0) {
+            long top = vm.stack.Pop()
+            if (top < 0) {
+                long value = vm.stack.Pop()
+                vm.cur[(-1 - top) as unsigned long] = value
+                continue
+            }
+            unsigned long i = top as unsigned long
+            if (vm.mark[i] == vm.gen) {
+                continue
+            }
+            vm.mark[i] = vm.gen
+            Inst s = prog[i]
+            if (s.op == OP_JMP) {
+                vm.stack.Push(s.x)
+            } else if (s.op == OP_SPLIT) {
+                vm.stack.Push(s.y)
+                vm.stack.Push(s.x)
+            } else if (s.op == OP_SAVE) {
+                unsigned long slot = s.x as unsigned long
+                if (slot < vm.slots) {
+                    vm.stack.Push(vm.cur[slot])
+                    vm.stack.Push(-1 - s.x)
+                    vm.cur[slot] = pos as long
+                }
+                vm.stack.Push(top + 1)
+            } else if (s.op == OP_BOL) {
+                if (pos == 0) {
+                    vm.stack.Push(top + 1)
+                }
+            } else if (s.op == OP_EOL) {
+                if (pos == text.length) {
+                    vm.stack.Push(top + 1)
+                }
+            } else if (s.op == OP_WORDB || s.op == OP_NWORDB) {
+                bool before = pos > 0 && IsWordByte(text[pos - 1])
+                bool after = pos < text.length && IsWordByte(text[pos])
+                if ((before != after) == (s.op == OP_WORDB)) {
+                    vm.stack.Push(top + 1)
+                }
+            } else {
+                unsigned long next = 1 - vm.side
+                vm.pcs[next].Push(top)
+                for (unsigned long k = 0; k < vm.slots; k++) {
+                    vm.caps[next].Push(vm.cur[k])
+                }
+            }
+        }
+    }
+
+    // A thread starting at `pos`, added after the others.
+    function Start(this, ref Vm vm, string_view text, unsigned long pos) {
+        for (unsigned long k = 0; k < vm.slots; k++) {
+            vm.cur[k] = -1
+        }
+        Follow(ref vm, 0, text, pos)
+    }
+
+    // Run from byte `from` (a match may start there or later, or only there when `whole`; with `whole` it must also end
+    // at the end of the text). The marks of the match are in vm.best.
+    function Run(this, ref Vm vm, string_view text, unsigned long from, bool whole) -> bool {
+        unsigned long pos = from
+        bool matched = false
+        vm.pcs[1 - vm.side].Clear()
+        vm.caps[1 - vm.side].Clear()
+        vm.gen++
+        Start(ref vm, text, pos)
+        vm.Swap()
+        while (true) {
+            unsigned long clen = 1
+            long c = -1
+            if (pos < text.length) {
+                c = CharAt(text, pos, ref clen)
+            }
+            vm.gen++
+            unsigned long here = vm.side
+            for (unsigned long t = 0; t < vm.pcs[here].Length(); t++) {
+                long pc = vm.pcs[here][t]
+                Inst s = prog[pc as unsigned long]
+                bool takes = false
+                if (s.op == OP_MATCH) {
+                    if (whole && pos != text.length) {
+                        continue
+                    }
+                    matched = true
+                    for (unsigned long k = 0; k < vm.slots; k++) {
+                        vm.best[k] = vm.caps[here][t * vm.slots + k]
+                    }
+                    if (vm.slots == 0) {
+                        return true  // only whether there is a match was asked
+                    }
+                    break  // the threads after this one are less preferred
+                }
+                if (c < 0) {
+                    continue
+                }
+                if (s.op == OP_CHAR) {
+                    takes = s.x == c
+                } else if (s.op == OP_ANY) {
+                    takes = c != 10
+                } else if (s.op == OP_CLASS) {
+                    takes = InClass(s.x, c)
+                }
+                if (takes) {
+                    for (unsigned long k = 0; k < vm.slots; k++) {
+                        vm.cur[k] = vm.caps[here][t * vm.slots + k]
+                    }
+                    Follow(ref vm, pc + 1, text, pos + clen)
+                }
+            }
+            if (pos >= text.length) {
+                break
+            }
+            if (!matched && !whole) {
+                Start(ref vm, text, pos + clen)
+            }
+            pos += clen
+            vm.Swap()
+            if (vm.pcs[vm.side].Length() == 0 && (matched || whole)) {
+                break  // no thread left, and none will start
+            }
+        }
+        return matched
+    }
+
+    function Into(this, ref Vm vm, ref Captures c) {
+        c.at.Clear()
+        for (unsigned long k = 0; k < vm.slots; k++) {
+            c.at.Push(vm.best[k])
+        }
+    }
+
+    // Whether the whole text matches.
+    public function Match(this, string_view text) -> bool {
+        Vm vm = NewVm(0)
+        return Run(ref vm, text, 0, true)
+    }
+    // Whether the whole text matches, and its groups in `c` (unchanged when it does not).
+    public function MatchCaptures(this, string_view text, ref Captures c) -> bool {
+        Vm vm = NewVm((groups + 1) * 2)
+        if (!Run(ref vm, text, 0, true)) {
+            return false
+        }
+        Into(ref vm, ref c)
+        return true
+    }
+    // Whether the pattern matches anywhere in the text.
+    public function Contains(this, string_view text) -> bool {
+        Vm vm = NewVm(0)
+        return Run(ref vm, text, 0, false)
+    }
+    // The first match in the text: true and its groups in `c`, or false (`c` unchanged).
+    public function Find(this, string_view text, ref Captures c) -> bool {
+        return FindFrom(text, 0, ref c)
+    }
+    // The first match that starts at byte `from` or later (`from` is moved to the next whole character when it is
+    // inside one; ^ and \b still look at the whole text).
+    public function FindFrom(this, string_view text, unsigned long from, ref Captures c) -> bool {
+        Vm vm = NewVm((groups + 1) * 2)
+        if (!FindWith(ref vm, text, from)) {
+            return false
+        }
+        Into(ref vm, ref c)
+        return true
+    }
+    function FindWith(this, ref Vm vm, string_view text, unsigned long from) -> bool {
+        unsigned long at = from
+        while (at < text.length && text[at] >= 128 && text[at] < 192) {
+            at++  // a byte inside a character
+        }
+        if (at > text.length) {
+            return false
+        }
+        return Run(ref vm, text, at, false)
+    }
+    // Every match, left to right, none overlapping; an empty match right where the one before ended is passed over
+    // (so `a*` in "baaac" gives 0..0, 1..4 and 5..5).
+    public function FindAll(this, string_view text) -> List<Captures> {
+        List<Captures> all = List<Captures>()
+        Vm vm = NewVm((groups + 1) * 2)
+        unsigned long from = 0
+        long lastEnd = -1
+        while (from <= text.length) {
+            if (!FindWith(ref vm, text, from)) {
+                break
+            }
+            long s = vm.best[0]
+            long e = vm.best[1]
+            if (s == e && s == lastEnd) {
+                // empty, right after the match before: look again one character on
+                if (s as unsigned long >= text.length) {
+                    break
+                }
+                unsigned long len = 0
+                CharAt(text, s as unsigned long, ref len)
+                from = (s as unsigned long) + len
+                continue
+            }
+            Captures c = Captures()
+            Into(ref vm, ref c)
+            all.Push(c)
+            lastEnd = e
+            if (s == e) {
+                if (e as unsigned long >= text.length) {
+                    break
+                }
+                unsigned long len = 0
+                CharAt(text, e as unsigned long, ref len)
+                from = (e as unsigned long) + len
+            } else {
+                from = e as unsigned long
+            }
+        }
+        return all
+    }
+    // The text with every match replaced by `with`, in which $0 to $9 and ${n} are group n's text ("" for a group
+    // that took no part or that the pattern does not have), $$ is one $, and any other $ is itself.
+    public function Replace(this, string_view text, string_view with) -> string {
+        return ReplaceUpTo(text, with, false)
+    }
+    // The same with only the first match replaced.
+    public function ReplaceFirst(this, string_view text, string_view with) -> string {
+        return ReplaceUpTo(text, with, true)
+    }
+    function ReplaceUpTo(this, string_view text, string_view with, bool firstOnly) -> string {
+        List<Captures> all = if (firstOnly) List<Captures>() else FindAll(text)
+        if (firstOnly) {
+            Captures one = Captures()
+            if (Find(text, ref one)) {
+                all.Push(one)
+            }
+        }
+        string out = string("")
+        unsigned long done = 0
+        for (unsigned long m = 0; m < all.Length(); m++) {
+            unsigned long s = all[m].Start(0) as unsigned long
+            out.Append(text[done..s])
+            Expand(ref out, text, all[m], with)
+            done = all[m].End(0) as unsigned long
+        }
+        out.Append(text[done..text.length])
+        return out
+    }
+}
+
+// `with` with its $ references filled in from one match.
+function Expand(ref string out, string_view text, Captures c, string_view with) {
+    unsigned long i = 0
+    while (i < with.length) {
+        unsigned char ch = with[i]
+        if (ch != '$' || i + 1 >= with.length) {
+            out.PushByte(ch)
+            i++
+            continue
+        }
+        unsigned char next = with[i + 1]
+        if (next == '$') {
+            out.PushByte('$')
+            i += 2
+        } else if (next >= '0' && next <= '9') {
+            out.Append(c.Text(text, (next - '0') as unsigned long))
+            i += 2
+        } else if (next == '{') {
+            unsigned long j = i + 2
+            unsigned long g = 0
+            unsigned long digits = 0
+            while (j < with.length && with[j] >= '0' && with[j] <= '9' && digits < 5) {
+                g = g * 10 + (with[j] - '0') as unsigned long
+                j++
+                digits++
+            }
+            if (digits > 0 && j < with.length && with[j] == '}') {
+                out.Append(c.Text(text, g))
+                i = j + 1
+            } else {
+                out.PushByte('$')
+                i++
+            }
+        } else {
+            out.PushByte('$')
+            i++
+        }
+    }
+}
+
+// The pattern compiled, or PatternError with the byte of the first mistake.
+public function Compile(string_view pattern) -> Regex throws PatternError {
+    if (pattern.length > kMaxPattern) {
+        throw PatternError.Invalid(kMaxPattern, "the pattern is longer than 16384 bytes")
+    }
+    Parser ps = Parser { p = pattern, at = 0, depth = 0, groups = 0, nodes = List<Node>(), kids = List<unsigned long>(),
+        classes = List<unsigned long>() }
+    unsigned long root = try ps.Alternatives()
+    if (ps.at < pattern.length) {
+        throw PatternError.Invalid(ps.at, "this ) has no (")  // Sequence stops only at `|`, `)` or the end
+    }
+    if (try ps.Size(root) + 3 > kMaxSteps) {
+        throw PatternError.Invalid(0, "the pattern is too big (more than 20000 steps once its counts are written out)")
+    }
+    List<Inst> prog = List<Inst>()
+    prog.Push(Inst { op = OP_SAVE, x = 0, y = 0 })
+    ps.Emit(root, ref prog)
+    prog.Push(Inst { op = OP_SAVE, x = 1, y = 0 })
+    prog.Push(Inst { op = OP_MATCH, x = 0, y = 0 })
+    return Regex { prog = prog, classes = ps.classes.Copy(), groups = ps.groups }
+}

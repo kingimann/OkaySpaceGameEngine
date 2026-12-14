@@ -1,0 +1,5 @@
+module bad
+
+function main() {
+    print(7.5 & 2)
+}

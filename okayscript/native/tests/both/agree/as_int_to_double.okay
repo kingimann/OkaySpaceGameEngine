@@ -1,0 +1,1 @@
+int n = 7; double d = n as double; print(d / 2)

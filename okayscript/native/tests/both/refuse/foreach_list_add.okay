@@ -1,0 +1,5 @@
+// A `foreach` name that holds a List can be read, not changed (OS2006, design note 139).
+List<List<int>> rows = [[1], [2]]
+foreach (row in rows) {
+    row.Add(3)
+}

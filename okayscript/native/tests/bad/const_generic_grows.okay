@@ -1,0 +1,13 @@
+module b
+
+struct Fixed<T, const unsigned long N> {
+    public T[N] items
+    public function Doubled(this) -> Fixed<T, N * 2> {
+        return Fixed<T, N * 2>()
+    }
+}
+
+function main() {
+    var f = Fixed<int, 4>()
+    print(f.items[0])
+}

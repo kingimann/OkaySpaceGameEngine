@@ -1,0 +1,24 @@
+// `when` and the build values on both sides (design note 157): a top-level `const bool` is a build flag `when` tests,
+// `os` and `arch` are values too; only the chosen block is read.
+const bool LOGGING = false
+const long LEVEL = 2
+const string_view MODE = "safe"
+when LOGGING {
+    function Log(string_view s) {
+        print($"log: {s}")
+    }
+} else {
+    function Log(string_view _s) {
+    }
+}
+Log("start")
+print(LEVEL)
+print(MODE)
+print(os)
+print(arch)
+if (os == "linux") {
+    print("on linux")
+}
+when !LOGGING && debug {
+    print("quiet debug build")
+}

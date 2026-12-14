@@ -1,0 +1,151 @@
+module thread_timed_waits
+import okay.thread
+import okay.sync
+
+// Timed waits (2026-12-05): Mutex.TryLock and LockFor, Condition.Wait and WaitFor, WaitGroup.WaitFor, RwLock.ReadFor
+// and WriteFor. Each timed wait that must run out waits for something that only happens after it has returned (so
+// it runs out on every machine, and in the ARM64 simulator, whose clock moves only when every thread waits); each that
+// must succeed is woken long before its time (60 seconds). Expected values worked out by hand.
+struct Box {
+    public bool ready
+    public long value
+}
+
+function main() {
+    sync.Mutex<long> m = sync.Mutex<long>(5)
+    // TryLock and LockFor of a free lock
+    {
+        var g = m.TryLock()
+        print(g.Held())                       // true
+        g.At() += 1
+    }
+    {
+        var g = m.LockFor(10)
+        print(g.Held())                       // true
+        print(g.Get())                        // 6
+    }
+    // the main thread holds the lock; a task tries for it and gives up
+    sync.Atomic<long> results = sync.Atomic<long>(0)
+    {
+        var held = m.Lock()
+        thread.Scope((s) => {
+            s.Start(() => {
+                var t = m.TryLock()
+                if (!t.Held()) {
+                    results.Add(1, sync.Order.SeqCst)
+                }
+                var u = m.LockFor(30)         // runs out: main holds the lock until the Scope has ended
+                if (!u.Held()) {
+                    results.Add(10, sync.Order.SeqCst)
+                }
+            })
+        })
+        held.At() += 1
+    }
+    print(results.Load(sync.Order.SeqCst))    // 11
+    {
+        var g = m.Lock()
+        print(g.Get())                        // 7
+    }
+
+    // Condition.WaitFor that runs out (nobody notifies), then Wait and WaitFor woken by another thread
+    sync.Mutex<Box> box = sync.Mutex<Box>(Box { ready = false, value = 0 })
+    sync.Condition changed = sync.Condition()
+    {
+        var g = box.Lock()
+        print(changed.WaitFor(ref g, 20))     // false
+        print(g.Get().ready)                  // false: the lock is held again after the wait
+    }
+    sync.Atomic<long> woke = sync.Atomic<long>(0)
+    thread.Scope((s) => {
+        s.Start(() => {
+            var g = box.Lock()
+            while (!g.Get().ready) {
+                if (!changed.WaitFor(ref g, 60000)) {
+                    break
+                }
+            }
+            if (g.Get().ready) {
+                woke.Add(g.Get().value, sync.Order.SeqCst)
+            }
+        })
+        s.Start(() => {
+            var g = box.Lock()
+            while (!g.Get().ready) {
+                changed.Wait(ref g)
+            }
+            woke.Add(g.Get().value * 100, sync.Order.SeqCst)
+        })
+        {
+            var g = box.Lock()
+            g.At().ready = true
+            g.At().value = 3
+        }
+        changed.NotifyAll()
+    })
+    print(woke.Load(sync.Order.SeqCst))       // 3 + 300 = 303
+
+    // WaitGroup.WaitFor: runs out while a task waits for a Condition only main signals after it; then succeeds
+    sync.WaitGroup wg = sync.WaitGroup()
+    sync.Mutex<bool> go = sync.Mutex<bool>(false)
+    sync.Condition goChanged = sync.Condition()
+    wg.Add(1)
+    thread.Scope((s) => {
+        s.Start(() => {
+            {
+                var g = go.Lock()
+                while (!g.Get()) {
+                    goChanged.Wait(ref g)
+                }
+            }
+            wg.Done()
+        })
+        print(wg.WaitFor(20))                 // false: the task waits for go
+        {
+            var g = go.Lock()
+            g.At() = true
+        }
+        goChanged.NotifyOne()
+        print(wg.WaitFor(60000))              // true
+    })
+
+    // RwLock: a writer holds it, so ReadFor and WriteFor run out; a reader holds it, so WriteFor runs out but ReadFor
+    // gets in
+    sync.RwLock<long> rw = sync.RwLock<long>(1)
+    sync.Atomic<long> rwResults = sync.Atomic<long>(0)
+    {
+        var w = rw.Write()
+        thread.Scope((s) => {
+            s.Start(() => {
+                var r = rw.ReadFor(20)
+                if (!r.Held()) {
+                    rwResults.Add(1, sync.Order.SeqCst)
+                }
+                var x = rw.WriteFor(20)
+                if (!x.Held()) {
+                    rwResults.Add(10, sync.Order.SeqCst)
+                }
+            })
+        })
+        w.At() = 2
+    }
+    {
+        var r = rw.Read()
+        thread.Scope((s) => {
+            s.Start(() => {
+                var x = rw.WriteFor(20)
+                if (!x.Held()) {
+                    rwResults.Add(100, sync.Order.SeqCst)
+                }
+                var r2 = rw.ReadFor(60000)
+                if (r2.Held() && r2.Get() == 2) {
+                    rwResults.Add(1000, sync.Order.SeqCst)
+                }
+            })
+        })
+        print(r.Get())                        // 2
+    }
+    print(rwResults.Load(sync.Order.SeqCst))  // 1111
+    var w2 = rw.WriteFor(10)
+    print(w2.Held())                          // true: nobody else is inside now
+}

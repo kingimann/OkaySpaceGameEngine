@@ -1,0 +1,5 @@
+fields (Set, Remove, Has, GetString, GetNumber, GetInt, GetBool, TryGetNumber): 20000 compared, 0 differ
+ToText, and FromText of it: 10000 compared, 0 differ
+FromText of hand-written texts: 20000 compared, 0 differ
+FromText of damaged texts: 20000 compared, 0 differ
+identical

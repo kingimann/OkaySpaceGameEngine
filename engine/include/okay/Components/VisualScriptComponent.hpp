@@ -59,21 +59,21 @@ public:
 
     void Start() override;
     void Update(float dt) override;
-    // Event entries: "OnCollision" / "OnTrigger" (2D and 3D, on enter, plus the
+    // Event entries: "OnCollision" / "OnOverlapBegin" (2D and 3D, on enter, plus the
     // "...Exit" pair) and the mouse events run with the other object available
     // to Other Name / Other Tag.
     // Collisions and triggers also leave the contact on the blackboard for the
     // Contact Point / Contact Normal / Impact Speed nodes.
     void OnCollisionEnter2D(const Collision2D& c) override { FireContact("OnCollision", c); }
     void OnCollisionEnter3D(const Collision3D& c) override { FireContact("OnCollision", c); }
-    void OnTriggerEnter2D(Collider2D* other) override { FireTrigger("OnTrigger", other); }
-    void OnTriggerEnter3D(Collider3D* other) override { FireTrigger("OnTrigger", other); }
-    void OnTriggerStay2D(Collider2D* other) override { FireTrigger("OnTriggerStay", other); }
-    void OnTriggerStay3D(Collider3D* other) override { FireTrigger("OnTriggerStay", other); }
+    void OnTriggerEnter2D(Collider2D* other) override { FireTrigger("OnOverlapBegin", other); }
+    void OnTriggerEnter3D(Collider3D* other) override { FireTrigger("OnOverlapBegin", other); }
+    void OnTriggerStay2D(Collider2D* other) override { FireTrigger("OnOverlapContinue", other); }
+    void OnTriggerStay3D(Collider3D* other) override { FireTrigger("OnOverlapContinue", other); }
     void OnCollisionExit2D(const Collision2D& c) override { FireContact("OnCollisionExit", c); }
     void OnCollisionExit3D(const Collision3D& c) override { FireContact("OnCollisionExit", c); }
-    void OnTriggerExit2D(Collider2D* other) override { FireTrigger("OnTriggerExit", other); }
-    void OnTriggerExit3D(Collider3D* other) override { FireTrigger("OnTriggerExit", other); }
+    void OnTriggerExit2D(Collider2D* other) override { FireTrigger("OnOverlapEnd", other); }
+    void OnTriggerExit3D(Collider3D* other) override { FireTrigger("OnOverlapEnd", other); }
     void OnMouseDown() override { Fire("OnClick", gameObject); Fire("OnMouseDown", gameObject); }
     void OnMouseUp() override   { Fire("OnMouseUp", gameObject); }
     void OnMouseOver() override { Fire("OnMouseOver", gameObject); }
@@ -161,9 +161,9 @@ private:
         SetContact(tc ? Vec3{tc->point} : Vec3::Zero, tc ? Vec3{tc->normal} : Vec3::Zero, 0.0f);
         GameObject* o = other ? other->gameObject : nullptr;
         Fire(entryName, o);
-        if (std::string(entryName) == "OnTrigger") FireTagged("OnTagEnter:", o);
-        else if (std::string(entryName) == "OnTriggerStay") FireTagged("OnTagStay:", o);
-        else if (std::string(entryName) == "OnTriggerExit") FireTagged("OnTagExit:", o);
+        if (std::string(entryName) == "OnOverlapBegin") FireTagged("OnTagEnter:", o);
+        else if (std::string(entryName) == "OnOverlapContinue") FireTagged("OnTagStay:", o);
+        else if (std::string(entryName) == "OnOverlapEnd") FireTagged("OnTagExit:", o);
     }
     void FireTrigger(const char* entryName, Collider3D* other) {
         if (!m_graph) return;
@@ -171,9 +171,9 @@ private:
         SetContact(tc ? tc->point : Vec3::Zero, tc ? tc->normal : Vec3::Zero, 0.0f);
         GameObject* o = other ? other->gameObject : nullptr;
         Fire(entryName, o);
-        if (std::string(entryName) == "OnTrigger") FireTagged("OnTagEnter:", o);
-        else if (std::string(entryName) == "OnTriggerStay") FireTagged("OnTagStay:", o);
-        else if (std::string(entryName) == "OnTriggerExit") FireTagged("OnTagExit:", o);
+        if (std::string(entryName) == "OnOverlapBegin") FireTagged("OnTagEnter:", o);
+        else if (std::string(entryName) == "OnOverlapContinue") FireTagged("OnTagStay:", o);
+        else if (std::string(entryName) == "OnOverlapEnd") FireTagged("OnTagExit:", o);
     }
     void Fire(const char* entryName, GameObject* other) {
         if (!m_graph || !ScriptsRun(gameObject)) return;

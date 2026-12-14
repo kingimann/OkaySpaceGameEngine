@@ -10,10 +10,15 @@
 // A name is a variable. A bare number is a number, "quoted text" is text, true / false are 1 / 0. Two sides that are both
 // numbers compare as numbers, otherwise as text. A lone name is true when it is a number other than 0 or text that is not
 // empty, "0" or "false". A name nobody set is false (and equal to nothing).
+// Arithmetic: + - * / % and unary -, and functions: min, max, abs, floor, ceil, round, sqrt, sin, cos, tan (degrees),
+// atan2, pow, clamp(x, lo, hi), lerp(a, b, t), if(c, a, b); `pi`. EvaluateNumberWith reads an expression as a number
+// (the modeling recipes' sizes, okay/Modeling/Recipe.hpp): there a name nobody set is an error, and a caller may add
+// functions of its own (the recipes' seeded rand).
 // Written for this engine from the plain idea of an infix boolean expression; no other project's code was used.
 #include <functional>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace okay {
 
@@ -45,6 +50,17 @@ bool Evaluate(const GameObject* go, const std::string& condition, std::string* e
 /// Evaluate with the variables supplied by `lookup` instead of the real pools (tests, tools).
 bool EvaluateWith(const std::function<Value(const std::string&)>& lookup, const std::string& condition,
                   std::string* error = nullptr);
+
+/// A function a caller adds to the expression language: true when `name` is its, with `out` set (or `error` set when the
+/// values are wrong); false for a name it does not know (the built-in functions are tried next).
+using CallFn = std::function<bool(const std::string& name, const std::vector<float>& args, float& out, std::string& error)>;
+/// An arithmetic expression ("seat_h - 0.02", "width / count", "max(a, 2) * 3") read as a number. A name nobody set, text
+/// where a number belongs, or a division by zero is an error: false with `error` set (which says what and where).
+bool EvaluateNumberWith(const std::function<Value(const std::string&)>& lookup, const std::string& expression, float& out,
+                        std::string* error = nullptr, const CallFn& call = {});
+/// The same, keeping a text answer as text (`style == "round"` is a number; `style` alone may be text). Not found on error.
+Value EvaluateValueWith(const std::function<Value(const std::string&)>& lookup, const std::string& expression,
+                        std::string* error = nullptr, const CallFn& call = {});
 
 /// Fill the `{key}` and `{key|default}` holes of `format` from `fields` ("{{" and "}}" are literal braces).
 std::string FillTemplate(const std::string& format, const std::map<std::string, std::string>& fields);

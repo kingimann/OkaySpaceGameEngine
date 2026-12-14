@@ -1,0 +1,1 @@
+bad/const_generic_cannot_tell.okay:8:11: error OS2053: cannot tell what `N` is for `Count`: write Count<N>(..)

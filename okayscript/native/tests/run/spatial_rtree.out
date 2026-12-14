@@ -1,0 +1,20 @@
+small: 3 height 1 bounds [0.0, 0.0, 3.0, 3.0] shape true
+search [1,1,2,2]: [a, b, c]  [3.5,3.5,4,4]: []
+point (0.75,0.75): [a, c]  (2,2.75): [b]
+nearest (4,4): [b, c, a]  (1.5,1.5) k 2: [c, a]  k 0: []
+remove c: true again: false wrong value: false left 2 shape true bounds [0.0, 0.0, 3.0, 3.0]
+empty: 0 height 1 shape true search [] nearest [] bounds empty true remove false
+empty bulk load: 0 shape true
+shape while inserting: true; heights: inserted 3, M=4 6, packed 3
+inserted: 800 entries, shape true, queries wrong 0, hits 16784
+M=4: 800 entries, shape true, queries wrong 0, hits 16784
+packed: 800 entries, shape true, queries wrong 0, hits 16784
+removed 400: true, shape while removing true, removing again false, wrong id false
+inserted after removing: 400 entries, shape true, queries wrong 0, hits 8638
+M=4 after removing: 400 entries, shape true, queries wrong 0, hits 8638
+packed after removing: 400 entries, shape true, queries wrong 0, hits 8638
+inserted, 200 more: 600 entries, shape true, queries wrong 0, hits 12689
+M=4, 200 more: 600 entries, shape true, queries wrong 0, hits 12689
+packed, 200 more: 600 entries, shape true, queries wrong 0, hits 12689
+emptied: true length 0 height 1 shape true search 0
+after one insert: 1 [7] shape true

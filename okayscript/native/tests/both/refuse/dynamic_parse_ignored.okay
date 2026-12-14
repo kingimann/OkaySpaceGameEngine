@@ -1,0 +1,5 @@
+// ParseJson can fail with JsonError: a call with neither `try` nor `catch` is OS2090 on both sides (design note 236).
+function main() {
+    dynamic d = ParseJson("[1]")
+    print(d)
+}

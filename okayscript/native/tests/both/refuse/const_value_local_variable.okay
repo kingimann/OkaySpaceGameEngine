@@ -1,0 +1,7 @@
+// Nor a variable of a function (OS2020)
+function G() {
+    long n = 2
+    const long K = n + 1
+    print(K)
+}
+G()

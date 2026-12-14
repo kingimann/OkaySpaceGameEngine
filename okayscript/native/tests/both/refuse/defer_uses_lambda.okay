@@ -1,0 +1,4 @@
+// A `defer` cannot use a local that holds a lambda (OS2186, design note 146).
+long n = 1
+var f = () => n + 1
+defer print(f())

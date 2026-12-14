@@ -1,0 +1,80 @@
+/// Shapes on a flat plane, and their areas.
+/// Used by the doc tests only.
+module geometry
+import okay.math
+
+/// The largest side a shape may have.
+public const int kMaxSide = 1000
+
+/// Half a turn, in radians.
+public const kHalfTurn = 3.141592653589793
+
+/// How many shapes were made.
+public var made = 0
+
+// a plain comment: not a doc comment
+public const long kNoDoc = 7
+
+const int kPrivate = 3
+
+/// A point on the plane.
+public struct Point {
+    /// Across, from the left.
+    public double x
+    /// Up, from the bottom.
+    public double y
+    double hidden
+
+    /// How far the point is from (0, 0).
+    public function Length() -> double {
+        return math.Sqrt(x * x + y * y)
+    }
+
+    /// Moves the point.
+    public function Move(ref this, double dx, double dy) {
+        x += dx
+        y += dy
+    }
+
+    function Secret() -> double {
+        return hidden
+    }
+}
+
+/// The shapes this module knows.
+public enum Shape {
+    /// A circle of radius r.
+    Circle(double r)
+    /// A rectangle.
+    Rect(double w, double h)
+    Dot
+}
+
+/// Anything with an area.
+public interface HasArea {
+    /// The area, in square units.
+    function Area(this) -> double
+}
+
+/// The area of a shape.
+///
+/// A dot has none.
+@inline_hint
+public function AreaOf(Shape s) -> double {
+    match (s) {
+        Circle(r) => return kHalfTurn * 2.0 * r * r / 2.0
+        Rect(w, h) => return w * h
+        Dot => return 0.0
+    }
+}
+
+public function Undocumented<T>(List<T> items, ref int count) -> bool {
+    count = items.Count() as int
+    return count > 0
+}
+
+/// Not shown: private.
+function Hidden() {
+}
+
+attribute inline_hint

@@ -1,0 +1,64 @@
+module list_fill
+
+// design note 113: okay.collections' ListOf(n, value) (n copies), List.Resize(n, fill) (grow with copies of fill, or
+// shrink and clean up the items cut off), List.Fill(value) (every item a copy), and Items() where a slice is taken; with
+// numbers, strings (items that need cleanup: each copy is its own), Lists of Lists, zero counts and a large count; then
+// LiveBlocks() is 0.
+
+function Total(long[] xs) -> long {
+    long t = 0
+    foreach (x in xs) {
+        t += x
+    }
+    return t
+}
+
+function Work() {
+    List<long> a = ListOf(5, 7 as long)
+    print(a)
+    print(Total(a.Items()))
+    a.Resize(7, -1)
+    print(a)
+    a.Resize(2, 99)
+    print(a)
+    a.Fill(3)
+    print(a)
+    a.Resize(0, 1)
+    print(a.Length())
+    a.Fill(4)
+    print(a)
+    List<long> none = ListOf(0, 1 as long)
+    print(none.Length())
+
+    List<string> s = ListOf(3, string("ab"))
+    s.At(1).Append("c")
+    print(s)
+    s.Resize(5, string("z"))
+    print(s)
+    s.Resize(1, string("unused"))
+    print(s)
+    s.Fill(string("q"))
+    s.Resize(3, string("r"))
+    print(s)
+
+    List<List<int>> grid = ListOf(3, ListOf(4, 0))
+    grid.At(1).At(2) = 5
+    print(grid)
+    grid.Resize(1, List<int>())
+    print(grid)
+
+    List<unsigned char> big = ListOf(1000000, 255 as unsigned char)
+    unsigned long sum = 0
+    foreach (b in big) {
+        sum += b as unsigned long
+    }
+    print(sum)
+    big.Resize(10, 0)
+    print(big.Length())
+}
+
+function main() -> int {
+    Work()
+    print(LiveBlocks())
+    return 0
+}

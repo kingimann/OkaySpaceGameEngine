@@ -1,6 +1,6 @@
 #pragma once
 // ---------------------------------------------------------------------------
-// Depth of field, the maths in one place.
+// Depth of field, the maths in one place (OkayRenderer's bokeh pass: ThinLensCoc below).
 //
 // The algorithm the post chain runs (rhi::PostChain, RHI/PostChain.cpp: one OkayShader source for every
 // backend), written once more here in C++ so it can be unit tested on the CPU, and so the software
@@ -56,6 +56,19 @@ inline float Coc(float d, float focus, float range) {
     const float r = range > kMinRange ? range : kMinRange;
     float c = (std::fabs(d - focus) - range * kHalf) / r;
     return c < 0.0f ? 0.0f : (c > 1.0f ? 1.0f : c);
+}
+
+/// OkayRenderer's bokeh depth of field (bokeh.okayshader): the thin-lens circle of confusion, as a diameter in pixels of
+/// a picture `imageHeight` pixels tall. A lens of focal length f (`focalMm`) at f-number N (`fStop`) has an aperture A =
+/// f / N; focused at distance S1 (`focus`, world units = metres), a point at distance S2 (`d`) is spread over a circle of
+/// diameter c = A f |S2 - S1| / (S2 (S1 - f)) on the sensor (the thin-lens equation 1/f = 1/S + 1/I solved for the two
+/// image distances); the sensor (`sensorMm` tall) covers the picture's height. 0 when the lens cannot focus there.
+inline float ThinLensCoc(float d, float focus, float focalMm, float fStop, float sensorMm, float imageHeight) {
+    const float f = focalMm * 0.001f;
+    if (!(fStop > 0.0f) || !(f > 0.0f) || !(sensorMm > 0.0f) || focus <= f || d <= 0.0f) return 0.0f;
+    const float A = f / fStop;
+    const float c = A * f * std::fabs(d - focus) / (d * (focus - f));
+    return c / (sensorMm * 0.001f) * imageHeight;
 }
 
 /// The final mix for one channel.

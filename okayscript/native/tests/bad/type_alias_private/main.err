@@ -1,0 +1,1 @@
+bad/type_alias_private/main.okay:6:5: error OS2030: `Hidden` is private to module `names`: add `public` to use it from another module

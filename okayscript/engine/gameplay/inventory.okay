@@ -1,0 +1,944 @@
+module engine.gameplay.inventory
+import okay.math
+
+// The engine's inventory rules in OkayScript (docs/status/okayscript_migration.md, row "Gameplay (inventory,
+// combat)"): stacking and merging, splitting, slot and weight limits, moves between bags, shift-click, chest
+// transfers, sorting by name, crafting exchanges and durability, as engine/include/okay/Inventory/InventoryLogic.hpp
+// has them (the C++ that okay::Inventory and okay::InventoryOps run). Written from that C++: every test in the same
+// order and the same float operations, so a bag ends the same, slot for slot, and every result is the same;
+// tests/okayscript_compare/interop/inventory_compare.cpp checks this on the same inputs. Not in the engine: the C++
+// stays the engine's code. No outside source. Our own code.
+//
+// The data at the C boundary (the C++ test lays out the same structs):
+//   - A slot is three ints: an item number (0 = no item), a count, an instance-data number (0 = none). The engine's
+//     item ids and instance data (durability, a unique id, custom values) become numbers before the call; two slots
+//     with the same data number have equal data.
+//   - A bag (InvState) is the caller's slot buffer (`size` slots used, room for `room`), its settings, and the events
+//     the C++ fires (NotifyChanged and NotifyFull), counted. A rule that would grow a bag past `room` stops with
+//     reason 25 ("no room in the buffer") and the bag half changed: the caller gives enough room.
+//   - The facts (Tables): per item, its definition's stack size and weight, whether it has a definition, and the rank
+//     of its display name; per instance data, whether it is empty, unique (a uid) and able to stack at all.
+// Two bags may be the same buffer (a move inside one bag): the rules read and write through the pointers, as the C++
+// does through its own.
+
+public struct Slot {
+    public int item
+    public int count
+    public int data
+}
+
+public struct InvState {
+    public ptr<Slot> slots
+    public long size
+    public long room
+    public int capacity
+    public int maxStack
+    public float weightLimit
+    public float wornWeight
+    public int enforceWeight
+    public int changed
+    public int fullEvents
+    public int lastFullItem
+    public int lastFullCount
+    public int overflow
+}
+
+public struct Tables {
+    public ptr<int> itemMaxStack
+    public ptr<float> itemWeight
+    public ptr<unsigned char> itemHasDef
+    public ptr<int> nameRank
+    long items
+    public ptr<unsigned char> dataPlain
+    public ptr<unsigned char> dataUnique
+    public ptr<unsigned char> dataStacks
+    long datas
+}
+
+// status 0 Ok, 1 Partial, 2 Rejected; reason as InventoryLogic.hpp's Reason.
+public struct Result {
+    public int status
+    public int moved
+    public int reason
+    public int broke
+}
+
+// One {item, count} of a crafting list.
+public struct Stack {
+    public int item
+    public int count
+}
+
+const int kBadSlot = 1
+const int kBadAmount = 2
+const int kSameSlot = 3
+const int kPastLastSlot = 4
+const int kEmptySlot = 5
+const int kUniqueMoveWhole = 6
+const int kStackFull = 7
+const int kTooHeavy = 8
+const int kDifferentItem = 9
+const int kStackTooBig = 10
+const int kNothingToSplit = 11
+const int kUniqueNoSplit = 12
+const int kNoEmptySlot = 13
+const int kNoRoomOtherSide = 14
+const int kNoRoomForRest = 15
+const int kDestinationFull = 16
+const int kDoesNotWear = 17
+const int kSingleWears = 18
+const int kNoMaxDurability = 19
+const int kAlreadyFull = 20
+const int kCappedAtMax = 21
+const int kMissingIngredients = 22
+const int kNoRoomForResult = 23
+const int kNoInventory = 24
+const int kNoBufferRoom = 25
+
+const int kMaxSlots = 4096
+const long kIntMax = 2147483647
+
+function Done(int n) -> Result { return Result { status = 0, moved = n, reason = 0, broke = 0 } }
+function Part(int n, int why) -> Result { return Result { status = 1, moved = n, reason = why, broke = 0 } }
+function No(int why) -> Result { return Result { status = 2, moved = 0, reason = why, broke = 0 } }
+function IsOk(Result r) -> bool { return r.status != 2 }
+
+function EmptySlot() -> Slot { return Slot { item = 0, count = 0, data = 0 } }
+
+// ---- Facts --------------------------------------------------------------------------------------------------------
+
+function Empty(Slot s) -> bool { return s.item == 0 || s.count <= 0 }
+
+unsafe function Unique(ptr<Tables> t, Slot s) -> bool { return t[0].dataUnique[s.data as unsigned long] != 0 }
+unsafe function PlainData(ptr<Tables> t, Slot s) -> bool { return t[0].dataPlain[s.data as unsigned long] != 0 }
+// Same item and the same instance data, and that data stacks at all (no unique id).
+unsafe function Stackable(ptr<Tables> t, Slot a, Slot b) -> bool {
+    return a.item == b.item && a.data == b.data && t[0].dataStacks[a.data as unsigned long] != 0
+}
+// The item's weight per item; false (and `out` unchanged) when it has no definition.
+unsafe function ItemWeight(ptr<Tables> t, int item, ref float out) -> bool {
+    if (t[0].itemHasDef[item as unsigned long] == 0) {
+        return false
+    }
+    out = t[0].itemWeight[item as unsigned long]
+    return true
+}
+unsafe function UnitWeight(ptr<Tables> t, int item) -> float {
+    float w = 0.0
+    if (ItemWeight(t, item, ref w)) {
+        return w
+    }
+    return 0.0
+}
+
+// ItemDatabase::StackLimit: the item's own stack size and the container's, the smaller one that is set (0 = none).
+public function StackLimit(int own, int container) -> int {
+    if (own > 0 && container > 0) {
+        return if (own < container) own else container
+    }
+    return if (own > 0) own else container
+}
+// Inventory::StackCap: that limit, or INT_MAX when neither is set.
+unsafe function StackCap(ptr<InvState> inv, ptr<Tables> t, int item) -> long {
+    int own = 0
+    if (t[0].itemHasDef[item as unsigned long] != 0) {
+        own = t[0].itemMaxStack[item as unsigned long]
+    }
+    int lim = StackLimit(own, inv[0].maxStack)
+    return if (lim > 0) lim as long else kIntMax
+}
+
+// ---- The bag --------------------------------------------------------------------------------------------------------
+
+unsafe function At(ptr<InvState> inv, long i) -> Slot { return inv[0].slots[i as unsigned long] }
+unsafe function Put(ptr<InvState> inv, long i, Slot s) { inv[0].slots[i as unsigned long] = s }
+
+// Add an empty slot at the end; false (and the overflow mark) when the buffer is full.
+unsafe function Grow(ptr<InvState> inv) -> bool {
+    if (inv[0].size >= inv[0].room) {
+        inv[0].overflow = 1
+        return false
+    }
+    inv[0].slots[inv[0].size as unsigned long] = EmptySlot()
+    inv[0].size += 1
+    return true
+}
+
+unsafe function NotifyChanged(ptr<InvState> inv) { inv[0].changed += 1 }
+unsafe function NotifyFull(ptr<InvState> inv, int item, int leftover) {
+    inv[0].fullEvents += 1
+    inv[0].lastFullItem = item
+    inv[0].lastFullCount = leftover
+}
+
+unsafe function SlotsUsed(ptr<InvState> inv) -> int {
+    int n = 0
+    for (long k = 0; k < inv[0].size; k++) {
+        if (!Empty(At(inv, k))) {
+            n += 1
+        }
+    }
+    return n
+}
+
+unsafe function Count(ptr<InvState> inv, int item) -> int {
+    long total = 0
+    for (long k = 0; k < inv[0].size; k++) {
+        Slot s = At(inv, k)
+        if (!Empty(s) && s.item == item && s.count > 0) {
+            total += s.count as long
+        }
+    }
+    return if (total > kIntMax) 2147483647 else total as int
+}
+
+unsafe function TotalWeight(ptr<InvState> inv, ptr<Tables> t) -> float {
+    float w = inv[0].wornWeight
+    for (long k = 0; k < inv[0].size; k++) {
+        Slot s = At(inv, k)
+        float each = 0.0
+        if (!Empty(s)) {
+            if (ItemWeight(t, s.item, ref each)) {
+                w += each * (s.count as float)
+            }
+        }
+    }
+    return w
+}
+
+unsafe function WeightFit(ptr<InvState> inv, ptr<Tables> t, int item, int n) -> int {
+    if (n <= 0) {
+        return 0
+    }
+    if (inv[0].enforceWeight == 0 || inv[0].weightLimit <= 0.0) {
+        return n
+    }
+    float each = 0.0
+    ItemWeight(t, item, ref each)
+    if (!(each > 0.0)) {
+        return n
+    }
+    float room = inv[0].weightLimit + 0.0001 - TotalWeight(inv, t)
+    if (!(room > 0.0)) {
+        return 0
+    }
+    float fit = math.Floor(room / each)
+    return if (fit < (n as float)) fit as int else n
+}
+
+unsafe function CanAdd(ptr<InvState> inv, ptr<Tables> t, int item, int n0) -> int {
+    int n = n0
+    if (n <= 0 || item == 0) {
+        return 0
+    }
+    n = WeightFit(inv, t, item, n)
+    if (n <= 0) {
+        return 0
+    }
+    long cap = StackCap(inv, t, item)
+    long need = n as long
+    long fit = 0
+    for (long k = 0; k < inv[0].size; k++) {          // room in existing plain stacks
+        if (need <= 0) {
+            break
+        }
+        Slot s = At(inv, k)
+        if (Empty(s) || s.item != item || !PlainData(t, s)) {
+            continue
+        }
+        long room = cap - (s.count as long)
+        if (room <= 0) {
+            continue
+        }
+        long take = if (need < room) need else room
+        fit += take
+        need -= take
+    }
+    int used = SlotsUsed(inv)
+    int holes = 0
+    for (long k = 0; k < inv[0].size; k++) {
+        if (Empty(At(inv, k))) {
+            holes += 1
+        }
+    }
+    while (need > 0) {                                 // then holes, then new slots up to capacity
+        if (holes > 0) {
+            holes -= 1
+        } else if (used >= inv[0].capacity) {
+            break
+        }
+        used += 1
+        long put = if (need < cap) need else cap
+        fit += put
+        need -= put
+    }
+    return fit as int
+}
+
+// Add up to `n` without notifying; the leftover that did not fit.
+unsafe function AddRaw(ptr<InvState> inv, ptr<Tables> t, int item, int n0) -> int {
+    int n = n0
+    if (n <= 0 || item == 0) {
+        return if (n < 0) 0 else n
+    }
+    int blocked = n - WeightFit(inv, t, item, n)      // over the enforced weight limit: stays out
+    n -= blocked
+    long cap = StackCap(inv, t, item)
+    for (long k = 0; k < inv[0].size; k++) {          // 1) top up existing plain stacks
+        if (n <= 0) {
+            break
+        }
+        Slot s = At(inv, k)
+        if (Empty(s) || s.item != item || !PlainData(t, s)) {
+            continue
+        }
+        long room = cap - (s.count as long)
+        if (room <= 0) {
+            continue
+        }
+        int add = if ((n as long) < room) n else room as int
+        s.count += add
+        Put(inv, k, s)
+        n -= add
+    }
+    while (n > 0) {                                    // 2) holes, then new slots, split by cap
+        int put = if ((n as long) > cap) cap as int else n
+        long dst = -1
+        for (long k = 0; k < inv[0].size; k++) {       // reuse a hole
+            if (Empty(At(inv, k))) {
+                dst = k
+                break
+            }
+        }
+        if (dst < 0) {
+            if (SlotsUsed(inv) >= inv[0].capacity) {
+                break
+            }
+            if (!Grow(inv)) {
+                break
+            }
+            dst = inv[0].size - 1
+        }
+        Put(inv, dst, Slot { item = item, count = put, data = 0 })
+        n -= put
+    }
+    return n + blocked
+}
+
+// Remove up to `n` without notifying; how many were still missing.
+unsafe function RemoveRaw(ptr<InvState> inv, int item, int n0) -> int {
+    int n = n0
+    for (long k = 0; k < inv[0].size; k++) {          // drain across stacks (holes stay put)
+        if (n <= 0) {
+            break
+        }
+        Slot s = At(inv, k)
+        if (Empty(s) || s.item != item) {
+            continue
+        }
+        int take = if (s.count < n) s.count else n
+        s.count -= take
+        n -= take
+        if (s.count <= 0) {
+            s = EmptySlot()
+        }
+        Put(inv, k, s)
+    }
+    return n
+}
+
+unsafe function AddPartial(ptr<InvState> inv, ptr<Tables> t, int item, int n) -> int {
+    int leftover = AddRaw(inv, t, item, n)
+    if (leftover != n) {
+        NotifyChanged(inv)
+    }
+    if (leftover > 0) {
+        NotifyFull(inv, item, leftover)
+    }
+    return if (leftover < 0) 0 else leftover
+}
+
+unsafe function Add(ptr<InvState> inv, ptr<Tables> t, int item, int n) -> bool {
+    if (n <= 0 || item == 0) {
+        return false
+    }
+    int fits = CanAdd(inv, t, item, n)
+    if (fits < n) {
+        NotifyFull(inv, item, n - fits)
+        return false
+    }
+    AddRaw(inv, t, item, n)
+    NotifyChanged(inv)
+    return true
+}
+
+unsafe function Remove(ptr<InvState> inv, int item, int n) -> bool {
+    if (n <= 0) {
+        return false
+    }
+    int need = RemoveRaw(inv, item, n)
+    if (need != n) {
+        NotifyChanged(inv)
+    }
+    return need <= 0
+}
+
+// Copy the bag's slots out (Exchange's undo).
+unsafe function Save(ptr<InvState> inv) -> List<Slot> {
+    List<Slot> saved = List<Slot>()
+    for (long k = 0; k < inv[0].size; k++) {
+        saved.Push(At(inv, k))
+    }
+    return saved
+}
+unsafe function Restore(ptr<InvState> inv, List<Slot> saved) {
+    inv[0].size = saved.Length() as long
+    for (unsigned long k = 0; k < saved.Length(); k++) {
+        inv[0].slots[k] = saved[k]
+    }
+}
+
+unsafe function Exchange(ptr<InvState> inv, ptr<Tables> t, ptr<Stack> take, long nTake, ptr<Stack> give, long nGive) -> bool {
+    List<Slot> saved = Save(inv)
+    bool ok = true
+    for (long k = 0; k < nTake; k++) {
+        Stack s = take[k as unsigned long]
+        if (s.count > 0 && RemoveRaw(inv, s.item, s.count) > 0) {
+            ok = false
+            break
+        }
+    }
+    if (ok) {
+        for (long k = 0; k < nGive; k++) {
+            Stack g = give[k as unsigned long]
+            if (g.count > 0 && AddRaw(inv, t, g.item, g.count) > 0) {
+                ok = false
+                break
+            }
+        }
+    }
+    if (!ok) {
+        Restore(inv, saved)
+        return false
+    }
+    NotifyChanged(inv)
+    return true
+}
+
+// ---- The player's operations ------------------------------------------------------------------------------------
+
+unsafe function ValidSlot(ptr<InvState> inv, int i) -> bool { return i >= 0 && (i as long) < inv[0].size }
+unsafe function TrimTail(ptr<InvState> inv) {
+    while (inv[0].size > 0 && Empty(At(inv, inv[0].size - 1))) {
+        inv[0].size -= 1
+    }
+}
+unsafe function Notify(ptr<InvState> a, ptr<InvState> b) {
+    NotifyChanged(a)
+    if (b != a) {
+        NotifyChanged(b)
+    }
+}
+unsafe function UsableSlots(ptr<InvState> inv, int shown) -> int {
+    return if (inv[0].capacity > 0) inv[0].capacity else shown
+}
+
+// Would `inv` still be within its enforced weight limit after losing `out` and gaining `in`?
+unsafe function WeightOk(ptr<InvState> inv, ptr<Tables> t, float gain, float lose) -> bool {
+    if (inv[0].enforceWeight == 0 || inv[0].weightLimit <= 0.0 || gain <= lose) {
+        return true
+    }
+    return TotalWeight(inv, t) - lose + gain <= inv[0].weightLimit + 0.0001
+}
+
+unsafe function Move(ptr<InvState> src, int si, ptr<InvState> dst, int di, int amount, int dstSlots, ptr<Tables> t) -> Result {
+    if (!ValidSlot(src, si) || di < 0) {
+        return No(kBadSlot)
+    }
+    if (amount < 0) {
+        return No(kBadAmount)
+    }
+    if (src == dst && si == di) {
+        return No(kSameSlot)
+    }
+    int limit = if (dstSlots > 0) dstSlots else UsableSlots(dst, 0)
+    if (limit <= 0 || limit > kMaxSlots) {
+        limit = kMaxSlots
+    }
+    if (di >= limit) {
+        return No(kPastLastSlot)
+    }
+    if (Empty(At(src, si as long))) {
+        return No(kEmptySlot)
+    }
+    int have = At(src, si as long).count
+    int n = if (amount == 0 || amount >= have) have else amount
+    if (n < have && Unique(t, At(src, si as long))) {
+        return No(kUniqueMoveWhole)
+    }
+    while (dst[0].size <= (di as long)) {
+        if (!Grow(dst)) {
+            return No(kNoBufferRoom)
+        }
+    }
+    // a and b are copies; both are written back at the end (they are different slots: the same slot was refused).
+    Slot a = At(src, si as long)
+    Slot b = At(dst, di as long)
+    bool other = src != dst
+    int moved = 0
+    int why = kStackFull
+    if (Empty(b)) {
+        long capped = StackCap(dst, t, a.item)
+        int m = if ((n as long) < capped) n else capped as int     // the target's own stack limit
+        if (other) {
+            int w = WeightFit(dst, t, a.item, m)
+            if (w < m) {
+                why = kTooHeavy
+            }
+            m = w
+        }
+        if (m > 0 && m < have && Unique(t, a)) {
+            m = 0
+        }
+        if (m <= 0) {
+            TrimTail(dst)
+            return No(why)
+        }
+        b = a
+        b.count = m
+        a.count -= m
+        moved = m
+    } else if (Stackable(t, b, a)) {
+        long room = StackCap(dst, t, b.item) - (b.count as long)
+        long room0 = if (room > 0) room else 0
+        long m = if ((n as long) < room0) n as long else room0
+        if (other) {
+            int w = WeightFit(dst, t, a.item, m as int)
+            if ((w as long) < m) {
+                why = kTooHeavy
+            }
+            m = w as long
+        }
+        if (m <= 0) {
+            TrimTail(dst)
+            return No(why)
+        }
+        moved = m as int
+        b.count += moved
+        a.count -= moved
+    } else {
+        if (n != have) {
+            TrimTail(dst)
+            return No(kDifferentItem)
+        }
+        if ((have as long) > StackCap(dst, t, a.item) || (b.count as long) > StackCap(src, t, b.item)) {
+            TrimTail(dst)
+            return No(kStackTooBig)
+        }
+        if (other && (!WeightOk(dst, t, UnitWeight(t, a.item) * (a.count as float), UnitWeight(t, b.item) * (b.count as float)) ||
+                      !WeightOk(src, t, UnitWeight(t, b.item) * (b.count as float), UnitWeight(t, a.item) * (a.count as float)))) {
+            TrimTail(dst)
+            return No(kTooHeavy)
+        }
+        Slot was = a
+        a = b
+        b = was
+        moved = n
+    }
+    if (a.count <= 0) {
+        a = EmptySlot()
+    }
+    Put(src, si as long, a)
+    Put(dst, di as long, b)
+    TrimTail(src)
+    TrimTail(dst)
+    Notify(src, dst)
+    return if (moved < n) Part(moved, why) else Done(moved)
+}
+
+unsafe function Split(ptr<InvState> inv, int i, int amount, int slots, ptr<Tables> t) -> Result {
+    if (!ValidSlot(inv, i) || Empty(At(inv, i as long))) {
+        return No(kEmptySlot)
+    }
+    if (amount < 1 || amount >= At(inv, i as long).count) {
+        return No(kNothingToSplit)
+    }
+    if (Unique(t, At(inv, i as long))) {
+        return No(kUniqueNoSplit)
+    }
+    int limit = UsableSlots(inv, slots)
+    long to = -1
+    for (long k = 0; k < inv[0].size && (limit <= 0 || k < (limit as long)); k++) {
+        if (Empty(At(inv, k))) {
+            to = k
+            break
+        }
+    }
+    if (to < 0) {
+        if (limit > 0 && inv[0].size >= (limit as long)) {
+            return No(kNoEmptySlot)
+        }
+        if (!Grow(inv)) {
+            return No(kNoBufferRoom)
+        }
+        to = inv[0].size - 1
+    }
+    Slot from = At(inv, i as long)
+    Slot part = from                  // same item and instance data
+    part.count = amount
+    Put(inv, to, part)
+    from.count -= amount
+    Put(inv, i as long, from)
+    NotifyChanged(inv)
+    return Done(amount)
+}
+
+unsafe function QuickMove(ptr<InvState> inv, int from, int hotbar, int slots, ptr<Tables> t) -> Result {
+    if (!ValidSlot(inv, from) || Empty(At(inv, from as long))) {
+        return No(kEmptySlot)
+    }
+    int n = if (hotbar < 1) 1 else hotbar
+    int usable = UsableSlots(inv, slots)
+    int total = if (usable < kMaxSlots) usable else kMaxSlots
+    int lo = if (from < n) n else 0
+    int hi = if (from < n) total else (if (n < total) n else total)
+    while (inv[0].size < (hi as long)) {
+        if (!Grow(inv)) {
+            return No(kNoBufferRoom)
+        }
+    }
+    Slot s = At(inv, from as long)
+    long cap = StackCap(inv, t, s.item)
+    int moved = 0
+    for (int k = lo; k < hi && !Empty(s); k++) {       // top up matching stacks
+        Slot d = At(inv, k as long)
+        if (Empty(d) || !Stackable(t, d, s)) {
+            continue
+        }
+        long room = cap - (d.count as long)
+        if (room <= 0) {
+            continue
+        }
+        int mv = if ((s.count as long) < room) s.count else room as int
+        d.count += mv
+        s.count -= mv
+        moved +%= mv
+        Put(inv, k as long, d)
+        if (s.count <= 0) {
+            s = EmptySlot()
+        }
+        Put(inv, from as long, s)
+    }
+    if (!Empty(s)) {                                   // the rest: first empty slot there
+        for (int k = lo; k < hi; k++) {
+            Slot d = At(inv, k as long)
+            if (Empty(d)) {
+                moved +%= s.count
+                Put(inv, k as long, s)
+                Put(inv, from as long, d)
+                s = d
+                break
+            }
+        }
+    }
+    bool rest = !Empty(s)
+    TrimTail(inv)
+    if (moved <= 0) {
+        return No(kNoRoomOtherSide)
+    }
+    NotifyChanged(inv)
+    return if (rest) Part(moved, kNoRoomForRest) else Done(moved)
+}
+
+unsafe function Transfer(ptr<InvState> from, int i, ptr<InvState> to, ptr<Tables> t) -> Result {
+    if (!ValidSlot(from, i) || from == to) {
+        return No(kBadSlot)
+    }
+    if (Empty(At(from, i as long))) {
+        return No(kEmptySlot)
+    }
+    if (!PlainData(t, At(from, i as long))) {  // a one-off item (durability, uid, values) moves whole into a free slot
+        int limit = UsableSlots(to, 0)
+        long hole = -1
+        for (long k = 0; k < to[0].size; k++) {
+            if (Empty(At(to, k))) {
+                hole = k
+                break
+            }
+        }
+        if (hole < 0) {
+            if (limit > 0 && to[0].size >= (limit as long)) {
+                return No(kDestinationFull)
+            }
+            if (!Grow(to)) {
+                return No(kNoBufferRoom)
+            }
+            hole = to[0].size - 1
+        }
+        Slot s = At(from, i as long)
+        int n = s.count
+        if (WeightFit(to, t, s.item, n) < n) {
+            TrimTail(to)
+            return No(kTooHeavy)
+        }
+        Put(from, i as long, At(to, hole))
+        Put(to, hole, s)
+        TrimTail(from)
+        Notify(from, to)
+        return Done(n)
+    }
+    int item = At(from, i as long).item
+    int have = At(from, i as long).count
+    int left = AddPartial(to, t, item, have)
+    if (left == have) {
+        return No(kDestinationFull)
+    }
+    Slot src = At(from, i as long)
+    src.count = left
+    if (src.count <= 0) {
+        src = EmptySlot()
+    }
+    Put(from, i as long, src)
+    NotifyChanged(from)
+    return if (left > 0) Part(have - left, kDestinationFull) else Done(have)
+}
+
+unsafe function TransferAll(ptr<InvState> from, ptr<InvState> to, ptr<Tables> t) -> int {
+    if (from == to) {
+        return 0
+    }
+    int moved = 0
+    for (long i = 0; i < from[0].size; i++) {
+        if (Empty(At(from, i))) {
+            continue
+        }
+        Result r = Transfer(from, i as int, to, t)
+        if (IsOk(r)) {
+            moved +%= r.moved
+        }
+    }
+    return moved
+}
+
+unsafe function TransferMatching(ptr<InvState> from, ptr<InvState> to, ptr<Tables> t) -> int {
+    if (from == to) {
+        return 0
+    }
+    int moved = 0
+    for (long i = 0; i < from[0].size; i++) {
+        if (Empty(At(from, i))) {
+            continue
+        }
+        if (Count(to, At(from, i).item) <= 0) {
+            continue
+        }
+        Result r = Transfer(from, i as int, to, t)
+        if (IsOk(r)) {
+            moved +%= r.moved
+        }
+    }
+    return moved
+}
+
+// A slot to sort: the display name's rank, then the place it had (List.SortBy is not stable; this makes it so).
+struct Sorted {
+    public Slot s
+    public int rank
+    public long order
+}
+
+unsafe function SortByName(ptr<InvState> inv, ptr<Tables> t) -> bool {
+    List<Slot> packed = List<Slot>()
+    for (long k = 0; k < inv[0].size; k++) {
+        Slot s = At(inv, k)
+        if (Empty(s)) {
+            continue
+        }
+        bool merged = false
+        for (unsigned long p = 0; p < packed.Length(); p++) {
+            if (Stackable(t, packed[p], s) && (packed[p].count as long) + (s.count as long) <= kIntMax) {
+                packed.At(p).count += s.count
+                merged = true
+                break
+            }
+        }
+        if (!merged) {
+            packed.Push(s)
+        }
+    }
+    List<Sorted> split = List<Sorted>()
+    for (unsigned long p = 0; p < packed.Length(); p++) {
+        Slot whole = packed[p]
+        long cap = StackCap(inv, t, whole.item)
+        for (long left = whole.count as long; left > 0; left -= cap) {
+            Slot part = whole
+            part.count = (if (left < cap) left else cap) as int
+            int rank = t[0].nameRank[whole.item as unsigned long]
+            long order = split.Length() as long
+            split.Push(Sorted { s = part, rank = rank, order = order })
+        }
+    }
+    long cap = if (inv[0].capacity > 0) inv[0].capacity as long else 0
+    long room = if (inv[0].size > cap) inv[0].size else cap
+    if ((split.Length() as long) > room) {
+        return false
+    }
+    split.SortBy((a, b) => a.rank < b.rank || (a.rank == b.rank && a.order < b.order))
+    long keep = if (inv[0].size > (split.Length() as long)) inv[0].size else split.Length() as long
+    if (keep > inv[0].room) {
+        inv[0].overflow = 1
+        return false
+    }
+    inv[0].size = keep
+    for (long k = 0; k < keep; k++) {
+        Put(inv, k, EmptySlot())
+    }
+    for (unsigned long k = 0; k < split.Length(); k++) {
+        Put(inv, k as long, split[k].s)
+    }
+    NotifyChanged(inv)
+    return true
+}
+
+unsafe function Drop(ptr<InvState> inv, int i, int n) -> Result {
+    if (!ValidSlot(inv, i) || Empty(At(inv, i as long)) || n < 1) {
+        return No(kEmptySlot)
+    }
+    Slot s = At(inv, i as long)
+    int take = if (n < s.count) n else s.count
+    s.count -= take
+    if (s.count <= 0) {
+        s = EmptySlot()
+    }
+    Put(inv, i as long, s)
+    NotifyChanged(inv)
+    return Done(take)
+}
+
+unsafe function Craft(ptr<InvState> inv, ptr<Tables> t, ptr<Stack> take, long nTake, ptr<Stack> give, long nGive) -> Result {
+    for (long k = 0; k < nTake; k++) {
+        if (Count(inv, take[k as unsigned long].item) < take[k as unsigned long].count) {
+            return No(kMissingIngredients)
+        }
+    }
+    if (!Exchange(inv, t, take, nTake, give, nGive)) {
+        return No(kNoRoomForResult)
+    }
+    int n = 0
+    for (long k = 0; k < nGive; k++) {
+        n +%= give[k as unsigned long].count
+    }
+    return Done(n)
+}
+
+// ---- Durability on one slot's facts ---------------------------------------------------------------------------------
+
+public function Wear(bool validSlot, bool empty, int count, ref float durability, float amount) -> Result {
+    if (!validSlot) {
+        return No(kBadSlot)
+    }
+    if (empty) {
+        return No(kEmptySlot)
+    }
+    if (!math.IsFinite(amount) || amount < 0.0) {
+        return No(kBadAmount)
+    }
+    if (durability < 0.0) {
+        return No(kDoesNotWear)
+    }
+    if (count != 1) {
+        return No(kSingleWears)
+    }
+    durability -= amount
+    return Done(if (durability <= 0.0) 1 else 0)
+}
+
+public function Repair(bool validSlot, bool empty, int count, ref float durability, float amount, float cap) -> Result {
+    if (!validSlot) {
+        return No(kBadSlot)
+    }
+    if (empty) {
+        return No(kEmptySlot)
+    }
+    if (!math.IsFinite(amount) || amount <= 0.0) {
+        return No(kBadAmount)
+    }
+    if (durability < 0.0) {
+        return No(kDoesNotWear)
+    }
+    if (count != 1) {
+        return No(kSingleWears)
+    }
+    if (!(cap > 0.0)) {
+        return No(kNoMaxDurability)
+    }
+    if (durability >= cap) {
+        return No(kAlreadyFull)
+    }
+    float want = durability + amount
+    bool clipped = want > cap
+    durability = if (clipped) cap else want
+    return if (clipped) Part(1, kCappedAtMax) else Done(1)
+}
+
+// ---- The C interface (tests/okayscript_compare/interop/inventory_compare.cpp declares the same) ---------------------
+// A bag is passed by pointer and changed in place; two pointers may be the same bag.
+
+export "C" function okay_inv_count(ptr<InvState> inv, int item) -> int { unsafe { return Count(inv, item) } }
+export "C" function okay_inv_total_weight(ptr<InvState> inv, ptr<Tables> t) -> float { unsafe { return TotalWeight(inv, t) } }
+export "C" function okay_inv_weight_fit(ptr<InvState> inv, ptr<Tables> t, int item, int n) -> int {
+    unsafe { return WeightFit(inv, t, item, n) }
+}
+export "C" function okay_inv_can_add(ptr<InvState> inv, ptr<Tables> t, int item, int n) -> int {
+    unsafe { return CanAdd(inv, t, item, n) }
+}
+export "C" function okay_inv_add_partial(ptr<InvState> inv, ptr<Tables> t, int item, int n) -> int {
+    unsafe { return AddPartial(inv, t, item, n) }
+}
+export "C" function okay_inv_add(ptr<InvState> inv, ptr<Tables> t, int item, int n) -> bool {
+    unsafe { return Add(inv, t, item, n) }
+}
+export "C" function okay_inv_remove(ptr<InvState> inv, int item, int n) -> bool { unsafe { return Remove(inv, item, n) } }
+export "C" function okay_inv_exchange(ptr<InvState> inv, ptr<Tables> t, ptr<Stack> take, long nTake, ptr<Stack> give, long nGive) -> bool {
+    unsafe { return Exchange(inv, t, take, nTake, give, nGive) }
+}
+export "C" function okay_inv_move(ptr<InvState> src, int si, ptr<InvState> dst, int di, int amount, int dstSlots, ptr<Tables> t) -> Result {
+    unsafe { return Move(src, si, dst, di, amount, dstSlots, t) }
+}
+export "C" function okay_inv_split(ptr<InvState> inv, int i, int amount, int slots, ptr<Tables> t) -> Result {
+    unsafe { return Split(inv, i, amount, slots, t) }
+}
+export "C" function okay_inv_quick_move(ptr<InvState> inv, int from, int hotbar, int slots, ptr<Tables> t) -> Result {
+    unsafe { return QuickMove(inv, from, hotbar, slots, t) }
+}
+export "C" function okay_inv_transfer(ptr<InvState> from, int i, ptr<InvState> to, ptr<Tables> t) -> Result {
+    unsafe { return Transfer(from, i, to, t) }
+}
+export "C" function okay_inv_transfer_all(ptr<InvState> from, ptr<InvState> to, ptr<Tables> t) -> int {
+    unsafe { return TransferAll(from, to, t) }
+}
+export "C" function okay_inv_transfer_matching(ptr<InvState> from, ptr<InvState> to, ptr<Tables> t) -> int {
+    unsafe { return TransferMatching(from, to, t) }
+}
+export "C" function okay_inv_sort_by_name(ptr<InvState> inv, ptr<Tables> t) -> bool { unsafe { return SortByName(inv, t) } }
+export "C" function okay_inv_drop(ptr<InvState> inv, int i, int n) -> Result { unsafe { return Drop(inv, i, n) } }
+export "C" function okay_inv_craft(ptr<InvState> inv, ptr<Tables> t, ptr<Stack> take, long nTake, ptr<Stack> give, long nGive) -> Result {
+    unsafe { return Craft(inv, t, take, nTake, give, nGive) }
+}
+export "C" function okay_inv_wear(bool validSlot, bool empty, int count, ptr<float> durability, float amount) -> Result {
+    unsafe {
+        float d = durability[0]
+        Result r = Wear(validSlot, empty, count, ref d, amount)
+        durability[0] = d
+        return r
+    }
+}
+export "C" function okay_inv_repair(bool validSlot, bool empty, int count, ptr<float> durability, float amount, float cap) -> Result {
+    unsafe {
+        float d = durability[0]
+        Result r = Repair(validSlot, empty, count, ref d, amount, cap)
+        durability[0] = d
+        return r
+    }
+}
+export "C" function okay_inv_stack_limit(int own, int container) -> int { return StackLimit(own, container) }

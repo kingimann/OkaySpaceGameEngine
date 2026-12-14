@@ -1,0 +1,688 @@
+{
+ "category": "vegetation",
+ "budget": 10000,
+ "about": "Vegetation: the tree and plant templates. Sizes from general knowledge (an oak 10 to 25 m, a pine taller and narrower), typed by hand. Reference outlines: each model's \"reference\" is a rough stand-in of the real thing in metres, facing +Z, built from the proportions in its \"from\" line (never from the model), and its front, side and top outlines are all drawn from it.",
+ "models": [
+  {
+   "id": "oak",
+   "name": "Oak",
+   "object": "BenchOak",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "tree",
+      "name": "BenchOak",
+      "start": "grown"
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     8.0,
+     25.0
+    ],
+    "long": [
+     6.0,
+     20.0
+    ],
+    "short": [
+     6.0,
+     20.0
+    ]
+   },
+   "parts": [
+    {
+     "part": "trunk",
+     "measure": "share_of_height",
+     "range": [
+      0.25,
+      0.6
+     ]
+    }
+   ],
+   "reference": {
+    "from": "An open-grown oak 15 m tall: a trunk 0.9 m across clear to about 4 m, a broad domed crown about as wide as the tree is tall (15 m), its widest part at about 9 m.",
+    "shapes": [
+     {
+      "rod": [
+       0,
+       0,
+       0,
+       0,
+       6,
+       0,
+       0.45,
+       0.3
+      ],
+      "round": false
+     },
+     {
+      "ball": [
+       0,
+       9.5,
+       0,
+       7.5,
+       5.5,
+       7.5
+      ]
+     }
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchOak",
+     "edited": "discard",
+     "designs": {
+      "roots": "none"
+     }
+    },
+    "changes": [
+     "roots"
+    ]
+   },
+   "note": "The grown broadleaf start: branches grown through the crown by space colonisation (Runions et al. 2007), leaf clusters on the twigs."
+  },
+  {
+   "id": "pine",
+   "name": "Pine",
+   "object": "BenchPine",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "tree",
+      "name": "BenchPine",
+      "start": "pine",
+      "values": {
+       "height": 18,
+       "trunkRadius": 0.3,
+       "crownSize": 3.0
+      }
+     }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchPine"
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     10.0,
+     30.0
+    ],
+    "long": [
+     3.0,
+     9.0
+    ],
+    "short": [
+     3.0,
+     9.0
+    ]
+   },
+   "reference": {
+    "from": "A conifer 18 m tall: a straight trunk 0.6 m across, a narrow cone of branches from 4 m to the top, 6 m across at its base.",
+    "shapes": [
+     {
+      "rod": [
+       0,
+       0,
+       0,
+       0,
+       4.5,
+       0,
+       0.3
+      ],
+      "round": false
+     },
+     {
+      "rod": [
+       0,
+       4,
+       0,
+       0,
+       18,
+       0,
+       3.0,
+       0.0
+      ],
+      "round": false
+     }
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchPine",
+     "edited": "discard",
+     "designs": {
+      "roots": "flare"
+     }
+    },
+    "changes": [
+     "roots"
+    ]
+   }
+  },
+  {
+   "id": "palm",
+   "name": "Palm",
+   "object": "BenchPalm",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "tree",
+      "name": "BenchPalm",
+      "start": "palm",
+      "values": {
+       "height": 12,
+       "trunkRadius": 0.25,
+       "lean": 0.05
+      }
+     }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchPalm"
+     }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchPalm"
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     6.0,
+     20.0
+    ],
+    "long": [
+     3.0,
+     10.0
+    ],
+    "short": [
+     3.0,
+     10.0
+    ]
+   },
+   "reference": {
+    "from": "A coconut palm 12 m tall: a slim trunk 0.5 m across, a crown of eight fronds about 4.5 m long arching up and drooping to about 9.5 m, 8.4 m across.",
+    "shapes": [
+     {
+      "rod": [
+       0,
+       0,
+       0,
+       0,
+       11,
+       0,
+       0.25,
+       0.18
+      ],
+      "round": false
+     },
+     {
+      "ball": [
+       0,
+       11,
+       0,
+       0.5,
+       0.6,
+       0.5
+      ]
+     },
+     {
+      "rod": [
+       0,
+       11,
+       0,
+       2.0325,
+       11.7,
+       0.8419,
+       0.3
+      ]
+     },
+     {
+      "rod": [
+       2.0325,
+       11.7,
+       0.8419,
+       3.8803,
+       9.6,
+       1.6073,
+       0.3,
+       0.1
+      ]
+     },
+     {
+      "rod": [
+       0,
+       11,
+       0,
+       0.8419,
+       11.7,
+       2.0325,
+       0.3
+      ]
+     },
+     {
+      "rod": [
+       0.8419,
+       11.7,
+       2.0325,
+       1.6073,
+       9.6,
+       3.8803,
+       0.3,
+       0.1
+      ]
+     },
+     {
+      "rod": [
+       0,
+       11,
+       0,
+       -0.8419,
+       11.7,
+       2.0325,
+       0.3
+      ]
+     },
+     {
+      "rod": [
+       -0.8419,
+       11.7,
+       2.0325,
+       -1.6073,
+       9.6,
+       3.8803,
+       0.3,
+       0.1
+      ]
+     },
+     {
+      "rod": [
+       0,
+       11,
+       0,
+       -2.0325,
+       11.7,
+       0.8419,
+       0.3
+      ]
+     },
+     {
+      "rod": [
+       -2.0325,
+       11.7,
+       0.8419,
+       -3.8803,
+       9.6,
+       1.6073,
+       0.3,
+       0.1
+      ]
+     },
+     {
+      "rod": [
+       0,
+       11,
+       0,
+       -2.0325,
+       11.7,
+       -0.8419,
+       0.3
+      ]
+     },
+     {
+      "rod": [
+       -2.0325,
+       11.7,
+       -0.8419,
+       -3.8803,
+       9.6,
+       -1.6073,
+       0.3,
+       0.1
+      ]
+     },
+     {
+      "rod": [
+       0,
+       11,
+       0,
+       -0.8419,
+       11.7,
+       -2.0325,
+       0.3
+      ]
+     },
+     {
+      "rod": [
+       -0.8419,
+       11.7,
+       -2.0325,
+       -1.6073,
+       9.6,
+       -3.8803,
+       0.3,
+       0.1
+      ]
+     },
+     {
+      "rod": [
+       0,
+       11,
+       0,
+       0.8419,
+       11.7,
+       -2.0325,
+       0.3
+      ]
+     },
+     {
+      "rod": [
+       0.8419,
+       11.7,
+       -2.0325,
+       1.6073,
+       9.6,
+       -3.8803,
+       0.3,
+       0.1
+      ]
+     },
+     {
+      "rod": [
+       0,
+       11,
+       0,
+       2.0325,
+       11.7,
+       -0.8419,
+       0.3
+      ]
+     },
+     {
+      "rod": [
+       2.0325,
+       11.7,
+       -0.8419,
+       3.8803,
+       9.6,
+       -1.6073,
+       0.3,
+       0.1
+      ]
+     }
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchPalm",
+     "edited": "discard",
+     "designs": {
+      "roots": "flare"
+     }
+    },
+    "changes": [
+     "roots"
+    ]
+   }
+  },
+  {
+   "id": "bush",
+   "name": "Bush",
+   "object": "BenchBush",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "plant",
+      "name": "BenchBush",
+      "start": "bush"
+     }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchBush"
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     0.5,
+     2.0
+    ],
+    "long": [
+     0.6,
+     2.5
+    ],
+    "short": [
+     0.5,
+     2.5
+    ]
+   },
+   "reference": {
+    "from": "A garden shrub 1.2 m high and 1.6 m across, a rounded mound sitting on the ground.",
+    "shapes": [
+     {
+      "ball": [
+       0,
+       0.6,
+       0,
+       0.8,
+       0.6,
+       0.75
+      ]
+     }
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchBush",
+     "edited": "discard",
+     "values": {
+      "seed": 7
+     }
+    },
+    "changes": [
+     "plant"
+    ]
+   }
+  },
+  {
+   "id": "potted_plant",
+   "name": "Potted plant",
+   "object": "BenchPotted",
+   "steps": [
+    {
+     "command": "model.recipe.make",
+     "args": {
+      "name": "BenchPotted",
+      "recipe": {
+       "name": "Potted plant",
+       "params": {
+        "pot_h": {
+         "default": 0.25,
+         "min": 0.15,
+         "max": 0.4
+        }
+       },
+       "parts": [
+        {
+         "name": "pot",
+         "shape": "revolve",
+         "points": [
+          [
+           0,
+           0
+          ],
+          [
+           0.085,
+           0
+          ],
+          [
+           0.17,
+           "pot_h"
+          ],
+          [
+           0,
+           "pot_h"
+          ]
+         ],
+         "sides": 20,
+         "at": [
+          0,
+          "pot_h/2",
+          0
+         ],
+         "color": "#b5562e"
+        },
+        {
+         "name": "foliage",
+         "shape": "revolve",
+         "points": [
+          [
+           0,
+           0
+          ],
+          [
+           0.083,
+           0.0
+          ],
+          [
+           0.167,
+           0.05
+          ],
+          [
+           0.208,
+           0.1
+          ],
+          [
+           0.25,
+           0.17
+          ],
+          [
+           0.25,
+           0.25
+          ],
+          [
+           0.208,
+           0.3
+          ],
+          [
+           0.167,
+           0.35
+          ],
+          [
+           0.083,
+           0.39
+          ],
+          [
+           0,
+           0.4
+          ]
+         ],
+         "sides": 14,
+         "at": [
+          0,
+          "pot_h + 0.2",
+          0
+         ],
+         "color": "#3f7f2f",
+         "ops": [
+          {
+           "id": "lean",
+           "op": "lattice",
+           "args": {
+            "twist": 25,
+            "top_width": 0.9,
+            "top_depth": 0.9
+           }
+          }
+         ]
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     0.3,
+     1.2
+    ],
+    "long": [
+     0.2,
+     0.7
+    ],
+    "short": [
+     0.2,
+     0.7
+    ]
+   },
+   "parts": [
+    {
+     "part": "pot",
+     "measure": "height",
+     "range": [
+      0.12,
+      0.45
+     ]
+    }
+   ],
+   "reference": {
+    "from": "A house plant in a pot: a tapered pot 0.25 m high (0.2 m across at the foot, 0.3 m at the rim), leaves in a rounded mass 0.5 m across and 0.45 m high above it.",
+    "shapes": [
+     {
+      "rod": [
+       0,
+       0,
+       0,
+       0,
+       0.25,
+       0,
+       0.1,
+       0.15
+      ],
+      "round": false
+     },
+     {
+      "ball": [
+       0,
+       0.48,
+       0,
+       0.25,
+       0.23,
+       0.25
+      ]
+     }
+    ]
+   },
+   "edit": {
+    "command": "model.recipe.edit",
+    "args": {
+     "object": "BenchPotted",
+     "values": {
+      "pot_h": 0.3
+     }
+    },
+    "changes": [
+     "pot",
+     "foliage"
+    ]
+   }
+  }
+ ]
+}

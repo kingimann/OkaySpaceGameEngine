@@ -1,0 +1,7 @@
+// A `ref string_view` parameter a `defer` uses cannot be set again before it runs (OS2185, design note 146).
+function F(ref string_view name, string_view other) {
+    defer print(name)
+    name = other
+}
+string_view a = "a"
+F(ref a, "b")

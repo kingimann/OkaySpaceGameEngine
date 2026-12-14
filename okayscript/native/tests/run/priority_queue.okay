@@ -1,0 +1,127 @@
+module priority_queue
+
+// design note 113: okay.collections' PriorityQueue<T> (a binary heap, smallest first by `<`) and PriorityQueueBy<T> (the
+// order a function value gives: before(a, b) is true when a must come out first). An empty queue, 10,000 pseudo-random
+// numbers coming out sorted (checked against List.Sort), equal items, a struct ordered by a lambda (largest priority
+// first, ties by the smaller id), strings (items that need cleanup, some left in the queue at the end), Clear, and
+// NaN-free floats; then LiveBlocks() is 0.
+
+unsigned long state = 2463534242
+
+function Rand() -> unsigned long {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 7)
+    state = state ^ (state << 17)
+    return state
+}
+
+struct Job {
+    public int priority
+    public int id
+}
+
+function Numbers() {
+    PriorityQueue<long> q = PriorityQueue<long>()
+    print(q.Length())
+    foreach (v in [5, 1, 4, 1, 3]) {
+        q.Push(v as long)
+    }
+    print(q.Length())
+    print(q.Peek())
+    string line = string()
+    while (q.Length() > 0) {
+        line.AppendI64(q.Pop())
+        line.Append(" ")
+    }
+    print(line)
+
+    List<long> want = List<long>()
+    for (unsigned long i = 0; i < 10000; i++) {
+        long v = (Rand() % 100000) as long - 50000
+        q.Push(v)
+        want.Push(v)
+    }
+    want.Sort()
+    bool ok = q.Length() == 10000
+    for (unsigned long i = 0; i < 10000; i++) {
+        if (q.Peek() != want[i] || q.Pop() != want[i]) {
+            ok = false
+        }
+    }
+    print(ok)
+    print(q.Length())
+
+    // mixed pushes and pops: what comes out is always the smallest left
+    List<long> left = List<long>()
+    ok = true
+    for (unsigned long step = 0; step < 5000; step++) {
+        if (Rand() % 3 != 0 || left.Length() == 0) {
+            long v = (Rand() % 1000) as long
+            q.Push(v)
+            left.Push(v)
+        } else {
+            unsigned long least = 0
+            for i in 1..left.Length() {
+                if (left[i] < left[least]) {
+                    least = i
+                }
+            }
+            if (q.Pop() != left.RemoveAt(least)) {
+                ok = false
+            }
+        }
+    }
+    print(ok && q.Length() == left.Length())
+    q.Clear()
+    print(q.Length())
+
+    PriorityQueue<double> f = PriorityQueue<double>()
+    f.Push(2.5)
+    f.Push(-0.5)
+    f.Push(1.0e300)
+    f.Push(-1.0 / 0.0)
+    print(f.Pop())
+    print(f.Pop())
+    print(f.Pop())
+    print(f.Pop())
+}
+
+function Jobs() {
+    PriorityQueueBy<Job> q = PriorityQueueBy<Job>((a, b) =>
+        a.priority > b.priority || (a.priority == b.priority && a.id < b.id))
+    q.Push(Job { priority = 1, id = 1 })
+    q.Push(Job { priority = 5, id = 2 })
+    q.Push(Job { priority = 3, id = 3 })
+    q.Push(Job { priority = 5, id = 4 })
+    q.Push(Job { priority = 1, id = 5 })
+    print(q.Peek().id)
+    string line = string()
+    while (q.Length() > 0) {
+        Job j = q.Pop()
+        line.Append($"{j.priority}/{j.id} ")
+    }
+    print(line)
+}
+
+function Strings() {
+    PriorityQueue<string> q = PriorityQueue<string>()
+    foreach (w in ["pear", "apple", "fig", "kiwi", "banana"]) {
+        q.Push(string(w))
+    }
+    print(q.Pop())
+    print(q.Pop())
+    print(q.Length())
+    PriorityQueueBy<string> longest = PriorityQueueBy<string>((a, b) => a.Length() > b.Length())
+    longest.Push(string("ab"))
+    longest.Push(string("abcd"))
+    longest.Push(string("abc"))
+    print(longest.Pop())
+}
+
+function main() -> int {
+    Numbers()
+    Jobs()
+    Strings()
+    print(LiveBlocks())
+    return 0
+}

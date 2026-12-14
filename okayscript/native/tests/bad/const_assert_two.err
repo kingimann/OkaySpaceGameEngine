@@ -1,0 +1,1 @@
+bad/const_assert_two.okay:5:14: error OS2262: const assert failed: the size is 8

@@ -1,0 +1,34 @@
+810548656c6c6f
+818537fa213d7f9f4d5158
+827e0100
+827f0000000000010000
+fragments:
+  (needs more) pending 8a0170
+  message 0 [Hello] code 0
+  message 2 [bye] code 1000
+  error: the socket is closed; pending 880203e8
+unmasked:
+  error: protocol error: a client frame that is not masked; pending 880203ea
+reserved bit:
+  error: protocol error: a reserved bit is set; pending 880203ea
+bad opcode:
+  error: protocol error: an unknown opcode; pending 880203ea
+long ping:
+  error: protocol error: a control frame over 125 bytes or fragmented; pending 880203ea
+bad utf-8:
+  error: a text message that is not UTF-8; pending 880203ef
+lone continuation:
+  error: protocol error: a continuation frame with no message going; pending 880203ea
+bad close code:
+  error: protocol error: a close code that may not be sent; pending 880203ea
+too big:
+  error: a message over the size limit; pending 880203f1
+key dGhlIHNhbXBsZSBub25jZQ== input dGhlIHNhbXBsZSBub25jZQ==258EAFA5-E914-47DA-95CA-C5AB0DC85B11
+101 accept s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+426 13
+400 bad handshake: a Sec-WebSocket-Key that is not base64 of 16 bytes
+request /
+server read [hi there]
+server read binary 0102
+open after close false
+client got 810568656c6c6f8a0462656174880c03e9676f696e672061776179

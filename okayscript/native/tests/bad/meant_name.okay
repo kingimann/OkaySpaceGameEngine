@@ -1,0 +1,16 @@
+// "Did you mean" (design note 117): an unknown name with one known name clearly the closest gets a second line. No
+// suggestion when two names are as close (`cat`: `car` and `cab`) or none is close (`zebra`).
+module meant_name
+
+function Total(int count) -> int {
+    return coutn + 1
+}
+
+function main() {
+    int car = 1
+    int cab = 2
+    print(cat)
+    print(zebra)
+    print(Totl(3))
+    print(car + cab)
+}

@@ -1,0 +1,37 @@
+// Locals and fields of a function type, and a named function as a value, on both sides (design note 196): a local
+// with and without a starting value, a struct's and a class's field, a function given where a function type is wanted.
+struct Op {
+    public (long) => long apply
+    public string_view name
+}
+class Box {
+    public (string_view) => string_view show
+    public constructor() { show = (string_view s) => s }
+}
+function Twice(long x) -> long { return x * 2 }
+function Apply((long) => long f, long v) -> long { return f(v) }
+function Run(Op o, long v) -> long { return o.apply(v) }
+function main() {
+    (long) => long f = (long x) => x + 1
+    print(f(4))
+    f = Twice
+    print(f(4))
+    (long, long) => long add = (long a, long b) => a + b
+    print(add(2, 3))
+    (long) => long g
+    g = Twice
+    print(g(5))
+    print(Apply(Twice, 7))
+    var h = Twice
+    print(h(1))
+    Op o = Op((long x) => x * x, "square")
+    print(o.apply(5))
+    print(Run(o, 6))
+    o.apply = Twice
+    print(o.apply(7))
+    print(o.name)
+    Box b = Box()
+    print(b.show("hi"))
+    b.show = (string_view s) => "x"
+    print(b.show("hi"))
+}

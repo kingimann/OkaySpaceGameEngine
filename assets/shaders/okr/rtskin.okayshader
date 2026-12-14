@@ -1,0 +1,131 @@
+// OkayRenderer: meshes skinned on the GPU for the rays (docs/rendering/okay_renderer.md, "Ray tracing", round 3). A mesh the
+// colour pass skins on the GPU (SKINNED) is skinned here the same way for the ray scene: no CPU copy.
+//   MODE 0, one invocation per triangle of the mesh's tree: each corner's bind position and normal blended by its four
+//          joints' matrices (the SKINNED programs' sum: sum of weight x palette matrix x vertex), written as the triangle's
+//          records into rtScene (corners with their uvs, normals) and its corners into `corners` for the refit.
+//   MODE 1, one invocation per node of one depth (the deepest first, one dispatch per depth): the node's box made again
+//          around its triangles (a leaf) or its two children (from `boxesIn`, the depth below: children are always one level
+//          deeper), written into the node's records in rtScene (with their escape / first-triangle and count kept) and into
+//          `boxesOut` for the level above. Two box buffers swap between depths, so no pass reads what it writes (Direct3D
+//          11 cannot load four floats from a read-write buffer).
+// `skin` holds, per mesh: its vertices (4 records: position, normal (0 when the mesh has none), four joint indices, four
+// weights), its triangles in the tree's order (3 records: the three vertex indices; the corners' six uvs, as RayScene
+// made them for the bind pose), its node table (2 records per node: left child or first
+// triangle, triangle count, right child; the node record's w's, relative), its levels (node indices, four to a record),
+// and the frame's joint matrices (4 records each, column by column). Written from the definition of linear blend skinning
+// and of bounding-volume refitting (a fixed tree, boxes made again bottom-up); our own code.
+shader "Okay/RayTraceSkin";
+program;
+define MODE = 0;
+
+uniform vec4 u_skMesh;     // x the tree's first node record in rtScene, y its first triangle record, z triangles, w nodes
+uniform vec4 u_skData;     // x the vertices' first record in skin, y the triangles', z the node table's, w the palette's
+uniform vec4 u_skLevel;    // MODE 1: x the level's first record in skin, y its nodes, z the mesh's first box record
+uniform vec4 u_skCorners;  // x the mesh's first record in `corners`
+buffer skin read;
+buffer rtScene write;
+buffer corners write;      // MODE 0 writes, MODE 1 reads (its own declaration below)
+buffer cornersIn read;
+buffer boxesIn read;
+buffer boxesOut write;
+
+compute(64) {
+    float i = globalId.x;
+    if (MODE < 0.5) {
+        if (i < u_skMesh.z) {
+            vec4 cv = skin[u_skData.y + i * 3.0];
+            vec4 uvA = skin[u_skData.y + i * 3.0 + 1.0];
+            vec4 uvB = skin[u_skData.y + i * 3.0 + 2.0];
+            vec3 pos0 = vec3(0.0);
+            vec3 pos1 = vec3(0.0);
+            vec3 pos2 = vec3(0.0);
+            vec3 nr0 = vec3(0.0);
+            vec3 nr1 = vec3(0.0);
+            vec3 nr2 = vec3(0.0);
+            for k in 0..3 {
+                float vi = k < 0.5 ? cv.x : (k < 1.5 ? cv.y : cv.z);
+                float vr = u_skData.x + vi * 4.0;
+                vec4 bp = skin[vr];
+                vec4 bn = skin[vr + 1.0];
+                vec4 ji = skin[vr + 2.0];
+                vec4 jw = skin[vr + 3.0];
+                vec4 p = vec4(0.0);
+                vec4 nn = vec4(0.0);
+                for m in 0..4 {
+                    float j = m < 0.5 ? ji.x : (m < 1.5 ? ji.y : (m < 2.5 ? ji.z : ji.w));
+                    float w = m < 0.5 ? jw.x : (m < 1.5 ? jw.y : (m < 2.5 ? jw.z : jw.w));
+                    float pr = u_skData.w + j * 4.0;
+                    vec4 c0 = skin[pr];
+                    vec4 c1 = skin[pr + 1.0];
+                    vec4 c2 = skin[pr + 2.0];
+                    vec4 c3 = skin[pr + 3.0];
+                    p += (c0 * bp.x + c1 * bp.y + c2 * bp.z + c3) * w;
+                    nn += (c0 * bn.x + c1 * bn.y + c2 * bn.z) * w;
+                }
+                vec3 nw = nn.xyz;
+                if (k < 0.5) {
+                    pos0 = p.xyz;
+                    nr0 = nw;
+                } else if (k < 1.5) {
+                    pos1 = p.xyz;
+                    nr1 = nw;
+                } else {
+                    pos2 = p.xyz;
+                    nr2 = nw;
+                }
+            }
+            // A corner with no normal (the mesh has none): the face's, as RayScene fills them.
+            vec3 fc = cross(pos1 - pos0, pos2 - pos0);
+            vec3 face = length(fc) > 0.0000000001 ? normalize(fc) : vec3(0.0, 1.0, 0.0);
+            nr0 = length(nr0) > 0.000001 ? normalize(nr0) : face;
+            nr1 = length(nr1) > 0.000001 ? normalize(nr1) : face;
+            nr2 = length(nr2) > 0.000001 ? normalize(nr2) : face;
+            // The triangle's six records (RayScene's layout: the uvs in the w's).
+            float tr = u_skMesh.y + i * 6.0;
+            rtScene[tr] = vec4(pos0, uvA.x);
+            rtScene[tr + 1.0] = vec4(pos1, uvA.y);
+            rtScene[tr + 2.0] = vec4(pos2, uvA.z);
+            rtScene[tr + 3.0] = vec4(nr0, uvA.w);
+            rtScene[tr + 4.0] = vec4(nr1, uvB.x);
+            rtScene[tr + 5.0] = vec4(nr2, uvB.y);
+            float cr = u_skCorners.x + i * 3.0;
+            corners[cr] = vec4(pos0, 0.0);
+            corners[cr + 1.0] = vec4(pos1, 0.0);
+            corners[cr + 2.0] = vec4(pos2, 0.0);
+        }
+    } else {
+        if (i < u_skLevel.y) {
+            vec4 lv = skin[u_skLevel.x + floor(i / 4.0)];
+            float q = mod(i, 4.0);
+            float node = q < 0.5 ? lv.x : (q < 1.5 ? lv.y : (q < 2.5 ? lv.z : lv.w));
+            vec4 t0 = skin[u_skData.z + node * 2.0];
+            vec4 t1 = skin[u_skData.z + node * 2.0 + 1.0];
+            vec3 mn = vec3(1000000.0);
+            vec3 mx = vec3(-1000000.0);
+            if (t0.y > 0.5) {   // a leaf: around its triangles' corners
+                for k in 0..64 {   // RayScene sends a mesh whose leaves hold more to the CPU path
+                    if (k < t0.y) {
+                        float cr = u_skCorners.x + (t0.x + k) * 3.0;
+                        for c in 0..3 {
+                            vec3 v = cornersIn[cr + c].xyz;
+                            mn = min(mn, v);
+                            mx = max(mx, v);
+                        }
+                    }
+                }
+            } else {            // around its children's boxes (made by the last dispatch, one level deeper)
+                float bl = u_skLevel.z + t0.x * 2.0;
+                float br = u_skLevel.z + t0.z * 2.0;
+                mn = min(boxesIn[bl].xyz, boxesIn[br].xyz);
+                mx = max(boxesIn[bl + 1.0].xyz, boxesIn[br + 1.0].xyz);
+            }
+            float nr = u_skMesh.x + node * 2.0;
+            float aw = t0.y > 0.5 ? u_skMesh.y + t1.x * 6.0 : u_skMesh.x + t1.x;
+            rtScene[nr] = vec4(mn, aw);
+            rtScene[nr + 1.0] = vec4(mx, t1.y);
+            float bo = u_skLevel.z + node * 2.0;
+            boxesOut[bo] = vec4(mn, 0.0);
+            boxesOut[bo + 1.0] = vec4(mx, 0.0);
+        }
+    }
+}

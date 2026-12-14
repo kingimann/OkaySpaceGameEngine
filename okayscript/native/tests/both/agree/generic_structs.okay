@@ -1,0 +1,41 @@
+// Generic structs and classes on both sides (design note 153): `Box<long> { v = 5 }`, `Box<int>()` and
+// `Cell<double>(2)` give each field and constructor parameter written as a type parameter that type; `Cell(7)` takes
+// its type from the constructor's argument.
+struct Box<T> {
+    public T v
+    public function Get(this) -> T { return v }
+}
+struct Pair<A, B> {
+    public A first
+    public B second
+    public function Second(this) -> B { return second }
+}
+class Cell<T> {
+    public T v
+    public constructor(T x) { v = x }
+}
+var b = Box<long> { v = 5 }
+print(b.Get())
+var d = Box<double> { v = 3 }
+print(d.v)
+var z = Box<int>()
+print(z.v)
+var p = Pair<int, string_view> { first = 1, second = "one" }
+print(p.Second())
+print(p.first)
+var c = Cell<double>(2)
+print(c.v)
+var e = Cell(7)
+print(e.v)
+// a method with its own type parameter, worked out or written; `this` is no parameter (before, `(this, long k)` took
+// the call's first argument for `this`)
+struct Bag {
+    public long n
+    public function Echo<T>(this, T value) -> T { return value }
+    public function Plus(this, long k) -> long { return n + k }
+}
+var g = Bag { n = 1 }
+print(g.Echo("hi"))
+print(g.Echo(2.5))
+print(g.Echo<long>(3))
+print(g.Plus(4))

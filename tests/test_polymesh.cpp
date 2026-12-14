@@ -150,6 +150,14 @@ int main() {
         PolyMesh b = PolyMesh::FromMesh(Mesh::Cube(1.0f));
         b.faces[0].verts[0] = 99;
         CHECK(b.Check().badIndices == 1);
+        // A face with a corner that is not a vertex has no normal and no triangles: before, FaceNormal and
+        // TriangulateFace read the position at that index past the end of `verts` (a crash for a far index).
+        b.faces[0].verts[0] = 1 << 28;
+        b.faces[1].verts[1] = -(1 << 28);
+        const Vec3 n0 = b.FaceNormal(0), n1 = b.FaceNormal(1);
+        CHECK(n0.x == 0.0f && n0.y == 0.0f && n0.z == 0.0f && n1.x == 0.0f && n1.y == 0.0f && n1.z == 0.0f);
+        CHECK(b.TriangulateFace(0).empty() && b.TriangulateFace(1).empty());
+        CHECK(b.TriangulateFace(2).size() == 6 && Vec3::Dot(b.FaceNormal(2), b.FaceNormal(2)) > 0.99f);
     }
     // ---- .okaymesh: write, read back identical, and reject damaged files with a reason ----
     {

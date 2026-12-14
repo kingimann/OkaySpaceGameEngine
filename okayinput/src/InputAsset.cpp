@@ -1,4 +1,5 @@
 #include "okay/Input/InputAsset.hpp"
+#include "okay/Core/NumberParse.hpp"   // atof and atoi by our own code: the same numbers on every platform
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -24,7 +25,7 @@ bool Opt(const std::string& tok, const char* key, std::string& val) {
     val = tok.substr(k.size());
     return true;
 }
-std::string F(float f) { char b[32]; std::snprintf(b, sizeof b, "%g", f); return b; }
+std::string F(float f) { return numparse::GText(f); }   // "%g", NaN the same on every platform
 
 } // namespace
 
@@ -85,7 +86,7 @@ bool ParseInputAsset(const std::string& text, ActionSet& out, std::string* error
             int pr = 0; bool cons = false, en = true;
             for (std::size_t i = 2; i < t.size(); ++i) {
                 std::string v;
-                if (Opt(t[i], "priority", v)) pr = std::atoi(v.c_str()); else if (Opt(t[i], "consume", v)) cons = v == "1";
+                if (Opt(t[i], "priority", v)) pr = numparse::Atoi(v); else if (Opt(t[i], "consume", v)) cons = v == "1";
                 else if (Opt(t[i], "enabled", v)) en = v != "0"; else return fail("unknown map option " + t[i]);
             }
             set.AddMap(t[1], pr, cons, en);
@@ -96,7 +97,7 @@ bool ParseInputAsset(const std::string& text, ActionSet& out, std::string* error
             std::string map; float press = 0.5f; bool sum = false;
             for (std::size_t i = 3; i < t.size(); ++i) {
                 std::string v;
-                if (Opt(t[i], "map", v)) map = v; else if (Opt(t[i], "press", v)) press = (float)std::atof(v.c_str());
+                if (Opt(t[i], "map", v)) map = v; else if (Opt(t[i], "press", v)) press = (float)numparse::Atof(v);
                 else if (Opt(t[i], "sum", v)) sum = v == "1";   // add the bindings up (keys and a stick at once) instead of the strongest
                 else return fail("unknown action option " + t[i]);
             }

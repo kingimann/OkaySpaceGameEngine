@@ -1,0 +1,5 @@
+// A loop's name may not hide a variable (OS2004, design note 144).
+var i = 5
+for (var i = 0; i < 2; i++) {
+    print(i)
+}

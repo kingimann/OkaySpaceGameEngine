@@ -10,6 +10,9 @@
 //   E entry a       register node a as an event entry               IN a            where incoming flow enters
 //   OUT a pin       which flow pin of which node is the block's "Then do"
 // Field placeholders: {0} the field as a word, {v0} as a number or quoted text, {q0} always quoted.
+// The language is OkayBuilder's one body language (okay/VisualScript/Builder/RuleBody.hpp, docs/design/okaybuilder.md 3.2): a block
+// that an OkayBuilder rule covers has no body here, only the rule's id, and expands to the rule's body with its fields as answers.
+#include "okay/VisualScript/Builder/RuleBody.hpp"
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -45,6 +48,9 @@ struct QuickBlock {
     std::vector<QbField> fields;
     const char* body;
     std::vector<QbPreset> presets;   // ready-made settings ("Coin pickup"); empty: no Presets field
+    /// The OkayBuilder rule whose body this block is (its own `body` is then empty): the block's fields answer the rule's questions
+    /// of the same name ("Keys" answers "keys"); every other question takes its default. nullptr: the block has its own body.
+    const char* rule = nullptr;
 };
 
 
@@ -56,7 +62,7 @@ inline const std::vector<QbRuleEntry>& QbRuleEvents() {
         {"start", "the game starts", "N a OnStart\nE OnStart a\nIN a\nOUT a 0\n"},
         {"update", "every frame", "N a OnUpdate\nE OnUpdate a\nIN a\nOUT a 0\n"},
         {"key", "a key is pressed (type the key)", "N a OnKey {0}\nE OnKey:{0} a\nIN a\nOUT a 0\n"},
-        {"touched", "something touches this", "N a OnTrigger\nE OnTrigger a\nIN a\nOUT a 0\n"},
+        {"touched", "something touches this", "N a OnOverlapBegin\nE OnOverlapBegin a\nIN a\nOUT a 0\n"},
         {"click", "this is clicked", "N a OnClick\nE OnClick a\nIN a\nOUT a 0\n"},
         {"timer", "every few seconds (type the seconds)", "N a OnTimer {0}\nE OnTimer:{0} a\nIN a\nOUT a 0\n"},
         {"dead", "health reaches 0", "N a OnDeath\nE OnDeath a\nIN a\nOUT a 0\n"},
@@ -85,13 +91,13 @@ inline const std::vector<QbRuleEntry>& QbRuleActions() {
         {"sound", "play this object's sound", "N a PlaySound\nIN a\nOUT a 0\n"},
         {"spawn", "make a copy of a saved object (type its file)", "N a Spawn {0}\nIN a\nOUT a 0\n"},
         {"remove", "remove this object", "N a Destroy\nIN a\nOUT a 0\n"},
-        {"hide", "hide this object", "N a SetActive self\nD a 0 0\nIN a\nOUT a 0\n"},
-        {"show", "show this object", "N a SetActive self\nD a 0 1\nIN a\nOUT a 0\n"},
+        {"hide", "hide this object", "N a SetOn self\nD a 0 0\nIN a\nOUT a 0\n"},
+        {"show", "show this object", "N a SetOn self\nD a 0 1\nIN a\nOUT a 0\n"},
         {"scene", "go to another scene (type its name)", "N a LoadScene {0}\nIN a\n"},
         {"wait", "wait (type the seconds)", "N a Delay {0}\nIN a\nOUT a 0\n"},
         {"shake", "shake the camera (type the strength)", "N a CameraShake\nD a 0 {v0}\nIN a\nOUT a 0\n"},
         {"colour", "flash a colour (type #rrggbb)", "N a SetColor\nD a 0 {r0}\nD a 1 {g0}\nD a 2 {b0}\nD a 3 1\nIN a\nOUT a 0\n"},
-        {"move", "move by (type right, up, forward)", "N a Translate\nD a 0 {vp0.0}\nD a 1 {vp0.1}\nD a 2 {vp0.2}\nIN a\nOUT a 0\n"},
+        {"move", "move by (type right, up, forward)", "N a MoveByXYZ\nD a 0 {vp0.0}\nD a 1 {vp0.1}\nD a 2 {vp0.2}\nIN a\nOUT a 0\n"},
         {"turn", "turn by degrees (type the degrees)", "N a Rotate\nD a 0 {v0}\nIN a\nOUT a 0\n"},
         {"setvalue", "set a saved number (type name, value)", "N a SetVar {p0.0}\nD a 0 {vp0.1}\nIN a\nOUT a 0\n"},
         {"checkpoint", "save a checkpoint", "N a CheckpointSave\nIN a\nOUT a 0\n"},
@@ -116,14 +122,7 @@ inline const std::vector<QuickBlock>& QuickBlocks() {
         {"QbMoveWithKeys", "Move With Keys", "Movement",
          "Slides this object while you hold the keys, all the time.", "Hold the right arrow to go right.", false, false,
          {{"Keys", "arrows", QbKind::Choice, "arrow keys~arrows|W A S D~wasd|both~both"}, {"Speed", "5", QbKind::Number}},
-         "N u OnUpdate\nE OnUpdate u\n"
-         "N ra Key {kr1:0} exact\nN rb Key {kr2:0} exact\nN ro Or\nW ro 0 ra 0\nW ro 1 rb 0\n"
-         "N la Key {kl1:0} exact\nN lb Key {kl2:0} exact\nN lo Or\nW lo 0 la 0\nW lo 1 lb 0\n"
-         "N c Sub\nW c 0 ro 0\nW c 1 lo 0\nN d Mul\nD d 1 {v1}\nW d 0 c 0\nN e DeltaTime\nN f Mul\nW f 0 d 0\nW f 1 e 0\n"
-         "N ua Key {ku1:0} exact\nN ub Key {ku2:0} exact\nN uo Or\nW uo 0 ua 0\nW uo 1 ub 0\n"
-         "N da Key {kd1:0} exact\nN db Key {kd2:0} exact\nN do Or\nW do 0 da 0\nW do 1 db 0\n"
-         "N i Sub\nW i 0 uo 0\nW i 1 do 0\nN j Mul\nD j 1 {v1}\nW j 0 i 0\nN k Mul\nW k 0 j 0\nW k 1 e 0\n"
-         "N t Translate\nW t 0 f 0\nW t 1 k 0\nD t 2 0\nX u 0 t\nIN u\n"},
+         "", {}, "okay.core/move.keys"},   // the body is the rule's (engine/src/VisualScript/Builder/rules/okay.core/move.keys.okayrule)
         {"QbMoveToward", "Move To Spot", "Movement",
          "Walks this object toward a spot (right, up, forward), all the time.", "Walk to the spot 5 steps right.", false, false,
          {{"Spot", "5,0,0"}, {"Speed", "2", QbKind::Number}},
@@ -164,7 +163,7 @@ inline const std::vector<QuickBlock>& QuickBlocks() {
         {"QbGameOverOnTouch", "Game Over When Touched", "Game rules",
          "Ends the game and says You lose when something touches this object.", "Touch the enemy and the game is over.", false, false,
          {},
-         "N a OnTrigger\nE OnTrigger a\nN b Lose\nX a 0 b\nIN a\n"},
+         "N a OnOverlapBegin\nE OnOverlapBegin a\nN b Lose\nX a 0 b\nIN a\n"},
         {"QbWinAtScore", "Win When Score Reaches", "Game rules",
          "Ends the game and says You win when the score gets this high.", "Win at 5 coins.", false, false,
          {{"Score", "5", QbKind::Number}},
@@ -182,11 +181,11 @@ inline const std::vector<QuickBlock>& QuickBlocks() {
         {"QbCollectOnTouch", "Collect Coin On Touch", "World",
          "When touched, like a coin: adds points, plays this object's sound and hides it.", "A coin that gives 1 point.", false, false,
          {{"Points", "1", QbKind::Number}},
-         "N a OnTrigger\nE OnTrigger a\nN b ScoreAdd\nD b 0 {v0}\nX a 0 b\nN p PlaySound\nX b 0 p\nN c SetActive self\nD c 0 0\nX p 0 c\nIN a\n", {{"Coin pickup", {"1"}}, {"Big gem", {"10"}}}},
+         "", {{"Coin pickup", {"1"}}, {"Big gem", {"10"}}}, "okay.core/pickup.score"},   // the body is the rule's (pickup.score.okayrule)
         {"QbOpenDoorWhenTouched", "Open Door When Touched", "World",
          "When touched, this object slides up out of the way.", "A door that opens when you walk into it.", false, false,
          {{"Lift", "2", QbKind::Number}},
-         "N a OnTrigger\nE OnTrigger a\nN b Translate\nD b 0 0\nD b 1 {v0}\nD b 2 0\nX a 0 b\nIN a\n", {{"Door opens", {"3"}}, {"Small hatch", {"1"}}}},
+         "N a OnOverlapBegin\nE OnOverlapBegin a\nN b MoveByXYZ\nD b 0 0\nD b 1 {v0}\nD b 2 0\nX a 0 b\nIN a\n", {{"Door opens", {"3"}}, {"Small hatch", {"1"}}}},
         {"QbSpinningObject", "Spinning Object", "World",
          "Turns this object around, all the time.", "A fan that spins.", false, false,
          {{"Speed", "90", QbKind::Number}},
@@ -244,7 +243,7 @@ inline const std::vector<QuickBlock>& QuickBlocks() {
         {"QbWhenTouchedDo", "When Touched Do", "Flow",
          "Does the next thing when something touches this object.", "When touched, add a point.", false, true,
          {},
-         "N a OnTrigger\nE OnTrigger a\nIN a\nOUT a 0\n"},
+         "N a OnOverlapBegin\nE OnOverlapBegin a\nIN a\nOUT a 0\n"},
         // ---- Merged blocks: one block with a dropdown instead of several nodes
         {"QbChangeNumber", "Change Number", "Game rules",
          "Changes a saved number: add, subtract, multiply or divide.", "Take 1 off the number named lives.", true, true,
@@ -378,15 +377,15 @@ inline const std::vector<QuickBlock>& QuickBlocks() {
         {"QbHurtOnTouch", "Hurt Whatever Touches", "Game rules",
          "When something touches this, it loses health.", "Lava that hurts the player.", false, false,
          {{"Amount", "10", QbKind::Number}},
-         "N a OnTrigger\nE OnTrigger a\nN o Other\nN d Damage\nD d 0 {v0}\nW d 1 o 0\nX a 0 d\nIN a\n", {{"Lava hurts", {"10"}}, {"Sharp spikes", {"25"}}}},
+         "N a OnOverlapBegin\nE OnOverlapBegin a\nN o Other\nN d Damage\nD d 0 {v0}\nW d 1 o 0\nX a 0 d\nIN a\n", {{"Lava hurts", {"10"}}, {"Sharp spikes", {"25"}}}},
         {"QbHealOnTouch", "Heal Whatever Touches", "Game rules",
          "When something touches this, it gets health back.", "A heart that heals the player.", false, false,
          {{"Amount", "25", QbKind::Number}},
-         "N a OnTrigger\nE OnTrigger a\nN o Other\nN d Heal\nD d 0 {v0}\nW d 1 o 0\nX a 0 d\nIN a\n"},
+         "N a OnOverlapBegin\nE OnOverlapBegin a\nN o Other\nN d Heal\nD d 0 {v0}\nW d 1 o 0\nX a 0 d\nIN a\n"},
         {"QbRemoveOnTouch", "Remove When Touched", "World",
          "Takes this object out of the game when something touches it.", "A balloon that pops.", false, false,
          {},
-         "N a OnTrigger\nE OnTrigger a\nN b Destroy\nX a 0 b\nIN a\n"},
+         "N a OnOverlapBegin\nE OnOverlapBegin a\nN b Destroy\nX a 0 b\nIN a\n"},
         {"QbRandomSpot", "Jump To A Random Spot", "World",
          "Puts this object at a random spot left or right and forward or back.", "A coin hops to a new place.", true, true,
          {{"Smallest", "-5", QbKind::Number}, {"Largest", "5", QbKind::Number}},
@@ -394,7 +393,7 @@ inline const std::vector<QuickBlock>& QuickBlocks() {
         {"QbSayWhenTouched", "Show Text When Touched", "Feedback",
          "Shows a message on this object's text when something touches it.", "A sign that says Welcome.", false, false,
          {{"Text", "Welcome!"}},
-         "N a OnTrigger\nE OnTrigger a\nN b SetText self\nD b 0 {q0}\nX a 0 b\nIN a\n"},
+         "N a OnOverlapBegin\nE OnOverlapBegin a\nN b SetText self\nD b 0 {q0}\nX a 0 b\nIN a\n"},
         {"QbShowValue", "Show Value On Screen", "Game rules",
          "Writes a saved value on this object's text, all the time.", "Show Score: 3 on the screen.", false, false,
          {{"Name", "score", QbKind::Name}, {"Label", "Score: "}},
@@ -410,12 +409,12 @@ inline const std::vector<QuickBlock>& QuickBlocks() {
          {{"Set health to 100", {"health", "100"}}, {"Set lives to 3", {"lives", "3"}}, {"Set score to 0", {"score", "0"}}, {"Set time to 60", {"time", "60"}}}},
         {"QbMoveTurnResize", "Move Turn Or Resize", "Movement",
          "Moves, turns or resizes this object by an amount (right, up, forward). For Turn, the first number is the degrees.", "Move up 2, or turn 90 degrees.", true, true,
-         {{"Do", "Translate", QbKind::Choice, "move~Translate|turn~Rotate|resize~SetScale"}, {"Amount", "0,1,0"}},
+         {{"Do", "MoveByXYZ", QbKind::Choice, "move~MoveByXYZ|turn~Rotate|resize~SetScale"}, {"Amount", "0,1,0"}},
          "N a {0}\nD a 0 {vp1.0}\n!Rotate D a 1 {vp1.1}\n!Rotate D a 2 {vp1.2}\nIN a\nOUT a 0\n"},
         {"QbShowHide", "Show Or Hide This", "World",
          "Shows or hides this object.", "Hide the coin after it is picked up.", true, true,
          {{"Do", "1", QbKind::Choice, "show~1|hide~0"}},
-         "N a SetActive self\nD a 0 {0}\nIN a\nOUT a 0\n"},
+         "N a SetOn self\nD a 0 {0}\nIN a\nOUT a 0\n"},
     };
     return all;
 }
@@ -460,7 +459,6 @@ inline bool IsNumberOrBool(const std::string& v) {
     std::strtod(v.c_str(), &end);
     return end && *end == '\0';
 }
-inline std::string Literal(const std::string& v) { return IsNumberOrBool(v) ? v : Quote(v); }
 inline std::string Word(const std::string& v) {
     bool plain = !v.empty();
     for (char c : v) if (std::isspace((unsigned char)c) || c == '"' || c == '#') plain = false;
@@ -482,82 +480,10 @@ inline std::vector<std::string> Words(const std::string& line, std::size_t n, st
     if (rest) *rest = i < line.size() ? line.substr(i) : std::string();
     return out;
 }
-inline std::string Part(const std::string& v, int index) {
-    std::vector<std::string> parts;
-    std::string cur;
-    for (char c : v) { if (c == ',') { parts.push_back(Trim(cur)); cur.clear(); } else cur += c; }
-    parts.push_back(Trim(cur));
-    return index >= 0 && index < (int)parts.size() ? parts[(std::size_t)index] : std::string();
-}
-/// "#rrggbb" -> one colour component (0 red, 1 green, 2 blue) as a number text; anything else is 1 (white).
-inline std::string ColourPart(const std::string& v, int which) {
-    if (v.size() != 7 || v[0] != '#') return "1";
-    for (std::size_t i = 1; i < 7; ++i) if (!std::isxdigit((unsigned char)v[i])) return "1";
-    const int n = (int)std::strtol(v.substr(1 + (std::size_t)which * 2, 2).c_str(), nullptr, 16);
-    char buf[16];
-    std::snprintf(buf, sizeof buf, "%.3f", n / 255.0);
-    return buf;
-}
-// Placeholders: {0} word, {v0} number-or-quoted, {q0} quoted, {r0}/{g0}/{b0} colour parts, {p0.1} part of a comma list,
-// {vp0.1} the same as a number or quoted text.
-/// The key for a direction (l r u d) from the Keys dropdown: arrows, W A S D, or both (the second key is the other set).
-inline std::string MoveKey(const std::string& choice, char dir, bool second) {
-    const bool arrows = choice != "wasd";
-    const bool both = choice == "both";
-    const bool useArrows = both ? !second : arrows;
-    switch (dir) {
-        case 'l': return useArrows ? "left" : "a";
-        case 'r': return useArrows ? "right" : "d";
-        case 'u': return useArrows ? "up" : "w";
-        default:  return useArrows ? "down" : "s";
-    }
-}
-inline std::string Fill(const std::string& tmpl, const std::vector<std::string>& f) {
-    std::string out;
-    for (std::size_t i = 0; i < tmpl.size(); ++i) {
-        if (tmpl[i] != '{') { out += tmpl[i]; continue; }
-        const std::size_t e = tmpl.find('}', i);
-        if (e == std::string::npos) { out += tmpl[i]; continue; }
-        std::string key = tmpl.substr(i + 1, e - i - 1);
-        if (key.size() > 4 && key[0] == 'k' && key[3] == ':') {   // {kl1:0}: a movement key, from the Keys dropdown in field 0
-            const std::size_t fk = (std::size_t)std::atoi(key.c_str() + 4);
-            out += MoveKey(fk < f.size() ? f[fk] : std::string("arrows"), key[1], key[2] == '2');
-            i = e;
-            continue;
-        }
-        if (key.size() >= 2 && (key[0] == 'G' || key[0] == 'S' || key[0] == 'n') && std::isdigit((unsigned char)key[1])) {
-            // A saved-value name: {n0} the name, {G0} the node that reads it, {S0} the node that sets it.
-            const std::size_t fk = (std::size_t)std::atoi(key.c_str() + 1);
-            const std::string nm = fk < f.size() ? f[fk] : std::string();
-            const bool shared = !nm.empty() && nm[0] == '*';
-            if (key[0] == 'G') out += shared ? "GetSceneVar" : "GetVar";
-            else if (key[0] == 'S') out += shared ? "SetSceneVar" : "SetVar";
-            else out += Word(shared ? nm.substr(1) : nm);
-            i = e;
-            continue;
-        }
-        char mode = 'w';
-        if (!key.empty() && (key[0] == 'v' || key[0] == 'q' || key[0] == 'r' || key[0] == 'g' || key[0] == 'b')) { mode = key[0]; key = key.substr(1); }
-        int part = -1;
-        if (!key.empty() && key[0] == 'p') {
-            key = key.substr(1);
-            const std::size_t dot = key.find('.');
-            if (dot != std::string::npos) { part = std::atoi(key.c_str() + dot + 1); key = key.substr(0, dot); }
-        }
-        const std::size_t k = (std::size_t)std::atoi(key.c_str());
-        std::string v = k < f.size() ? f[k] : std::string();
-        if (part >= 0) v = Part(v, part);
-        if (mode == 'r') out += ColourPart(v, 0);
-        else if (mode == 'g') out += ColourPart(v, 1);
-        else if (mode == 'b') out += ColourPart(v, 2);
-        else out += mode == 'v' ? Literal(v) : mode == 'q' ? Quote(v) : Word(v);
-        i = e;
-    }
-    return out;
-}
 struct Ends { int in = -1; int out = -1; int outPin = 0; };
-/// Writes one body (a block's, or one row of a Rule) as saved-graph lines. Local names get `prefix`; ids come from `base`.
-inline Ends Emit(const std::string& body, const std::vector<std::string>& fields, const std::string& prefix, int base,
+/// Writes one expanded body (a block's, or one row of a Rule) as saved-graph lines. Local names get `prefix`; ids come from
+/// `base`. The body is read by OkayBuilder's one body parser (builder::ExpandBody), so a Quick block and a rule cannot drift apart.
+inline Ends Emit(const std::string& body, const builder::BodyValues& values, const std::string& prefix, int base,
                  std::unordered_map<std::string, int>& names, std::string& out) {
     auto idOf = [&](const std::string& name) {
         const std::string key = prefix + name;
@@ -568,46 +494,28 @@ inline Ends Emit(const std::string& body, const std::vector<std::string>& fields
         return id;
     };
     Ends e;
-    std::istringstream in(body);
-    std::string l;
-    while (std::getline(in, l)) {
-        l = Fill(l, fields);
-        if (!l.empty() && l[0] == '!') {   // "!Value line": left out when the first field is Value (a dropdown choice)
-            std::string tail;
-            const auto head = Words(l.substr(1), 1, &tail);
-            if (head.empty() || (!fields.empty() && fields[0] == head[0])) continue;
-            l = tail;
-        }
-        std::string rest;
-        const auto w = Words(l, 1, &rest);
-        if (w.empty()) continue;
-        const std::string& k = w[0];
-        if (k == "N") {
-            std::string args;
-            const auto n = Words(rest, 2, &args);
-            out += "node " + std::to_string(idOf(n[0])) + " " + n[1] + (args.empty() ? "" : " " + args) + "\n";
-        } else if (k == "D") {
-            std::string val;
-            const auto n = Words(rest, 2, &val);
-            out += "default " + std::to_string(idOf(n[0])) + " " + n[1] + " " + val + "\n";
-        } else if (k == "X") {
-            const auto n = Words(rest, 3, nullptr);
-            out += "exec " + std::to_string(idOf(n[0])) + " " + n[1] + " " + std::to_string(idOf(n[2])) + "\n";
-        } else if (k == "W") {
-            const auto n = Words(rest, 4, nullptr);
-            out += "data " + std::to_string(idOf(n[0])) + " " + n[1] + " " + std::to_string(idOf(n[2])) + " " + n[3] + "\n";
-        } else if (k == "E") {
-            const auto n = Words(rest, 2, nullptr);
-            out += "entry " + Word(n[0]) + " " + std::to_string(idOf(n[1])) + "\n";
-        } else if (k == "IN") {
-            e.in = idOf(Trim(rest));
-        } else if (k == "OUT") {
-            const auto n = Words(rest, 2, nullptr);
-            e.out = idOf(n[0]);
-            e.outPin = n.size() > 1 ? std::atoi(n[1].c_str()) : 0;
+    std::vector<builder::BodyOp> ops;
+    builder::ExpandBody(body, values, ops);   // a body that is not well formed stops at the bad line (the tables are tested)
+    for (const builder::BodyOp& op : ops) {
+        switch (op.kind) {
+            case 'N': out += "node " + std::to_string(idOf(op.a)) + " " + op.b + (op.rest.empty() ? "" : " " + op.rest) + "\n"; break;
+            case 'D': out += "default " + std::to_string(idOf(op.a)) + " " + op.b + " " + op.rest + "\n"; break;
+            case 'X': out += "exec " + std::to_string(idOf(op.a)) + " " + op.b + " " + std::to_string(idOf(op.c)) + "\n"; break;
+            case 'W': out += "data " + std::to_string(idOf(op.a)) + " " + op.b + " " + std::to_string(idOf(op.c)) + " " + op.d + "\n"; break;
+            case 'E': out += "entry " + Word(op.a) + " " + std::to_string(idOf(op.b)) + "\n"; break;
+            case 'I': e.in = idOf(op.a); break;
+            case 'O': e.out = idOf(op.a); e.outPin = std::atoi(op.b.c_str()); break;
+            case 'F': out += "node " + std::to_string(idOf(op.a)) + " FunctionStart " + Word(op.rest) + "\n"; break;
+            default: break;   // NOTE and ENDFN make no line
         }
     }
     return e;
+}
+inline Ends Emit(const std::string& body, const std::vector<std::string>& fields, const std::string& prefix, int base,
+                 std::unordered_map<std::string, int>& names, std::string& out) {
+    builder::BodyValues v;
+    v.fields = fields;
+    return Emit(body, v, prefix, base, names, out);
 }
 inline const QbRuleEntry* FindRuleEntry(const std::vector<QbRuleEntry>& t, const std::string& value) {
     for (const QbRuleEntry& e : t) if (value == e.value) return &e;
@@ -740,6 +648,9 @@ inline const QbAlias* QuickBlockForOldNode(const std::string& type) {
 inline bool QbUpgradeFields(const std::string& type, std::map<int, std::string>& v) {
     auto get = [&](int pin, const char* def) { auto it = v.find(pin); return it != v.end() && !it->second.empty() ? it->second : std::string(def); };
     auto hasHigh = [&](int pin) { return v.lower_bound(pin) != v.end(); };
+    // The block "Translate" was renamed "MoveByXYZ" (2026-12-09, rule 19g; the alias is in NodeAliases.hpp). A saved
+    // Move Turn Or Resize that chose it keeps working through the alias; this makes its field show the current choice.
+    if (type == "QbMoveTurnResize" && get(0, "") == "Translate") { v[0] = "MoveByXYZ"; return true; }
     if (type == "QbMoveWithKeys" && hasHigh(2)) {   // was: Left key, Right key, Up key, Down key, Speed
         const std::string l = get(0, "left"), r = get(1, "right");
         const std::string speed = get(4, "5");
@@ -779,19 +690,19 @@ inline bool QbConvertOldNode(const std::string& type, const std::string& arg, co
                              std::string& newType, std::map<int, std::string>& newPins) {
     auto numeric = [](const std::string& v) { return qb_detail::IsNumberOrBool(v) && v != "true" && v != "false"; };
     newPins.clear();
-    if (type == "SetActive" && (arg.empty() || arg == "self") && pins.size() == 1 && pins.count(0)) {
+    if (type == "SetOn" && (arg.empty() || arg == "self") && pins.size() == 1 && pins.count(0)) {
         const std::string& v = pins.at(0);
         if (v == "0" || v == "false") { newType = "QbShowHide"; newPins[0] = "0"; return true; }
         if (v == "1" || v == "true")  { newType = "QbShowHide"; newPins[0] = "1"; return true; }
         return false;
     }
-    if (type == "Translate" && arg.empty() && !pins.empty()) {
+    if (type == "MoveByXYZ" && arg.empty() && !pins.empty()) {
         std::string parts[3] = {"0", "0", "0"};
         for (const auto& kv : pins) {
             if (kv.first < 0 || kv.first > 2 || !numeric(kv.second)) return false;
             parts[kv.first] = kv.second;
         }
-        newType = "QbMoveTurnResize"; newPins[0] = "Translate"; newPins[1] = parts[0] + "," + parts[1] + "," + parts[2];
+        newType = "QbMoveTurnResize"; newPins[0] = "MoveByXYZ"; newPins[1] = parts[0] + "," + parts[1] + "," + parts[2];
         return true;
     }
     if (type == "Rotate" && arg.empty() && pins.size() == 1 && pins.count(0) && numeric(pins.at(0))) {
@@ -867,6 +778,14 @@ inline std::string ExpandQuickBlocks(const std::string& text, std::vector<std::p
     for (auto& kv : blocks) {
         Inst& inst = kv.second;
         std::unordered_map<std::string, int> names;
+        if (inst.b->rule) {   // one body per behaviour: the rule's own lines, the block's fields as its answers
+            std::vector<std::string> fieldNames;
+            for (const QbField& f : inst.b->fields) fieldNames.push_back(f.name);
+            builder::BodyValues v;
+            builder::QuickBlockValues(inst.b->rule, fieldNames, inst.fields, v);
+            ends[kv.first] = Emit(builder::RuleBodyForQuickBlock(inst.b->rule), v, "", inst.base, names, extra);
+            continue;
+        }
         if (std::strcmp(inst.b->type, "QbRule") != 0) {
             ends[kv.first] = Emit(inst.b->body, inst.fields, "", inst.base, names, extra);
             continue;

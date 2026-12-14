@@ -1,4 +1,6 @@
 #include "okay/Testing/TestRegistry.hpp"
+#include "okay/Core/NumberParse.hpp"
+#include "okay/Core/SafeCast.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -107,7 +109,8 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-long long Millis(double seconds) { return (long long)(seconds * 1000.0 + 0.5); }
+// SafeInt64: a NaN or huge time is 0 or saturates (a plain cast is undefined there).
+long long Millis(double seconds) { return SafeInt64(seconds * 1000.0 + 0.5); }
 
 // The detail lines under a test's result: failures, the exception text, the skip
 // reason, and the notes (only when something went wrong, or in verbose mode).
@@ -169,11 +172,8 @@ std::string XmlEscape(const std::string& s) {
     return o;
 }
 
-std::string Seconds3(double s) {
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "%.3f", s);
-    return buf;
-}
+// "%.3f" by numparse::FixedText: a NaN is written the same on every C runtime (and a huge time is not cut at 32 bytes).
+std::string Seconds3(double s) { return numparse::FixedText(s, 3); }
 
 std::string FailureText(const TestResult& r) {
     std::string t;

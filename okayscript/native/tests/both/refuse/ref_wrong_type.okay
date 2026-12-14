@@ -1,0 +1,6 @@
+// A `ref` argument has exactly the parameter's type (OS2002, design note 139).
+function Inc(ref int n) {
+    n += 1
+}
+long x = 1
+Inc(ref x)

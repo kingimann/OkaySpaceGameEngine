@@ -1,0 +1,118 @@
+module spatial_fx_c
+import okay.mem
+import spatial_fx as fx
+
+// The C interface of spatial_fx.okay (docs/scripting/okayscript_systems_design.md section 21; an `export "C"` list), in
+// its own file for the reasons okayscript/engine/ai/grid_path_c.okay gives. Vec3, ReverbSettings and OcclusionTone are
+// the C++ structs okay::Vec3, okay::ReverbSettings and okay::OcclusionTone, passed and returned by value. A reverb is a
+// handle (a RoomReverb this side owns):
+//   ReverbSettings okay_spatialfx_preset_settings(int32_t preset)
+//   uint64_t okay_spatialfx_preset_name(int32_t preset, char* buf, uint64_t cap)   the name's length (cap bytes copied)
+//   uint64_t okay_spatialfx_reverb_create()      void okay_spatialfx_reverb_destroy(uint64_t h)
+//   void okay_spatialfx_reverb_prepare(uint64_t h, int32_t rate), _clear(h), _configure(h, ReverbSettings),
+//        _begin_block(h), _process(h, float in, float* left, float* right)
+//   void okay_spatialfx_reverb_process_block(uint64_t h, const float* in, uint64_t n, float* outLR, uint64_t room)
+//        BeginBlock, then Process for each input sample, left and right interleaved into outLR (room: floats)
+//   bool okay_spatialfx_reverb_silent(h)   int32_t _rate(h)   float _decay_seconds(h)   int32_t _line_length(h, i)
+//   float okay_spatialfx_doppler_ratio(Vec3 listenerVel, Vec3 sourceVel, Vec3 dir, float scale, float speedOfSound)
+//   float okay_spatialfx_distance_low_pass_hz(float d, float minD, float maxD, float distantHz, bool on, float openHz)
+//   OcclusionTone okay_spatialfx_occlusion(bool blocked, float blockedVolume, float blockedHz, float openHz)
+// Our own code.
+
+function PresetSettings(int preset) -> fx.ReverbSettings { return fx.PresetSettings(preset) }
+function PresetName(int preset, unsigned char[] buf) -> unsigned long {
+    string_view m = fx.ReverbPresetName(preset)
+    unsigned long n = m.length
+    if (n > buf.length) { n = buf.length }
+    for (unsigned long i = 0; i < n; i++) { buf[i] = m[i] as unsigned char }
+    return m.length
+}
+
+function Create() -> unsigned long {
+    unsafe {
+        ptr<fx.RoomReverb> h = mem.Alloc(SizeOf<fx.RoomReverb>()) as ptr<fx.RoomReverb>
+        *h = fx.RoomReverb()
+        return h as unsigned long
+    }
+}
+function Destroy(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<fx.RoomReverb> p = h as ptr<fx.RoomReverb>
+        fx.RoomReverb r = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<fx.RoomReverb>())
+    }
+}
+function Prepare(unsigned long h, int rate) {
+    unsafe { (*(h as ptr<fx.RoomReverb>)).Prepare(rate) }
+}
+function Clear(unsigned long h) {
+    unsafe { (*(h as ptr<fx.RoomReverb>)).Clear() }
+}
+function Configure(unsigned long h, fx.ReverbSettings s) {
+    unsafe { (*(h as ptr<fx.RoomReverb>)).Configure(s) }
+}
+function BeginBlock(unsigned long h) {
+    unsafe { (*(h as ptr<fx.RoomReverb>)).BeginBlock() }
+}
+function Process(unsigned long h, float input, ref float left, ref float right) {
+    unsafe { (*(h as ptr<fx.RoomReverb>)).Process(input, ref left, ref right) }
+}
+function ProcessBlock(unsigned long h, float[] input, float[] outLR) {
+    unsafe {
+        ptr<fx.RoomReverb> p = h as ptr<fx.RoomReverb>
+        (*p).BeginBlock()
+        for (unsigned long i = 0; i < input.length; i++) {
+            float l = 0.0
+            float r = 0.0
+            (*p).Process(input[i], ref l, ref r)
+            if (2 * i + 1 < outLR.length) {
+                outLR[2 * i] = l
+                outLR[2 * i + 1] = r
+            }
+        }
+    }
+}
+function Silent(unsigned long h) -> bool {
+    unsafe { return (*(h as ptr<fx.RoomReverb>)).Silent() }
+}
+function Rate(unsigned long h) -> int {
+    unsafe { return (*(h as ptr<fx.RoomReverb>)).Rate() }
+}
+function DecaySeconds(unsigned long h) -> float {
+    unsafe { return (*(h as ptr<fx.RoomReverb>)).DecaySeconds() }
+}
+function LineLength(unsigned long h, int i) -> int {
+    unsafe { return (*(h as ptr<fx.RoomReverb>)).LineLength(i) }
+}
+
+function Doppler(fx.Vec3 listenerVelocity, fx.Vec3 sourceVelocity, fx.Vec3 dir, float scale, float speedOfSound) -> float {
+    return fx.DopplerRatio(listenerVelocity, sourceVelocity, dir, scale, speedOfSound)
+}
+function DistanceLowPass(float distance, float minDistance, float maxDistance, float distantHz, bool enabled,
+                         float openHz) -> float {
+    return fx.DistanceLowPassHz(distance, minDistance, maxDistance, distantHz, enabled, openHz)
+}
+function Occlusion(bool blocked, float blockedVolume, float blockedHz, float openHz) -> fx.OcclusionTone {
+    return fx.OcclusionAttenuation(blocked, blockedVolume, blockedHz, openHz)
+}
+
+export "C" "okay_spatialfx_" {
+    preset_settings = PresetSettings
+    preset_name = PresetName
+    reverb_create = Create
+    reverb_destroy = Destroy
+    reverb_prepare = Prepare
+    reverb_clear = Clear
+    reverb_configure = Configure
+    reverb_begin_block = BeginBlock
+    reverb_process = Process
+    reverb_process_block = ProcessBlock
+    reverb_silent = Silent
+    reverb_rate = Rate
+    reverb_decay_seconds = DecaySeconds
+    reverb_line_length = LineLength
+    doppler_ratio = Doppler
+    distance_low_pass_hz = DistanceLowPass
+    occlusion = Occlusion
+}

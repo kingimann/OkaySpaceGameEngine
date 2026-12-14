@@ -96,9 +96,11 @@ bool VisualScriptApp::Impl::refSlot(const std::string& id, std::string& value, o
     std::string label;
     if (e) label = vsed::VsRefLabel(value, kind, defaultSelf, e->scene());
     else label = value.empty() ? (kind == VsRefKind::Object && defaultSelf ? std::string("Self") : std::string("None")) : value;
-    const float xw = 24.0f;
-    if (UI::Button((std::string(vsed::VsRefIcon(kind)) + " " + label + "##slot" + id).c_str(), UI::Vec2(std::max(40.0f, width - xw - 4.0f), 0)))
+    const float xw = UI::GetFrameHeight();   // the clear button: a square as tall as the row (UI round 24, VS-30; it was 24 px at any scale)
+    if (UI::Button((std::string(vsed::VsRefIcon(kind)) + " " + label + "##slot" + id).c_str(), UI::Vec2(std::max(40.0f, width - xw - 4.0f), 0))) {
         UI::OpenPopup(("##pick" + id).c_str());
+        pickQ[0] = 0; pickFocus = true;   // UI round 24 (VS-10): each picker starts with an empty search, its field ready to type in
+    }
     markField(id);
     if (UI::IsItemHovered())
         UI::SetTooltip("%s", kind == VsRefKind::Object ? (e ? "Drag an object from the Hierarchy, or click to pick. Self is this object."
@@ -118,19 +120,28 @@ bool VisualScriptApp::Impl::refSlot(const std::string& id, std::string& value, o
     if (UI::Button(("x##clr" + id).c_str(), UI::Vec2(xw, 0))) { value.clear(); changed = true; }
     if (UI::IsItemHovered()) UI::SetTooltip("%s", defaultSelf ? "Clear (back to Self)" : "Clear");
     if (UI::BeginPopup(("##pick" + id).c_str())) {
-        static char q[64] = "";
-        UI::SetNextItemWidth(220);
-        UI::InputTextWithHint(("##q" + id).c_str(), "Search", q, (int)sizeof q);
+        char* q = pickQ;
+        UI::SetNextItemWidth(px(220.0f));
+        if (pickFocus) { UI::SetKeyboardFocusHere(); pickFocus = false; }
+        UI::InputTextWithHint(("##q" + id).c_str(), "Search", q, (int)sizeof pickQ);
         const std::string needle = Lower(q);
+        pickRows.clear();
         auto row = [&](const std::string& name, const std::string& stored) {
             if (!needle.empty() && Lower(name).find(needle) == std::string::npos) return;
+            pickRows.push_back(name);
             if (UI::Selectable((name + "##r" + id).c_str())) { value = stored; changed = true; UI::CloseCurrentPopup(); }
         };
         if (kind == VsRefKind::Object) {
             row("Self", "@self");
             row("Other", "@other");
-            if (e) for (const auto& up : e->scene().Objects()) if (up) row(up->name, okay::vs::VsGuidRef(up->Guid()));
-            else if (q[0]) row(std::string("Find \"") + q + "\" by name", q);
+            // UI round 24 (VS-10): the braces. The else went with "if (up)", so with no scene (the program) typing a name never
+            // offered "Find ... by name"
+            if (e) {
+                for (const auto& up : e->scene().Objects()) if (up) row(up->name, okay::vs::VsGuidRef(up->Guid()));
+            } else if (q[0]) {
+                pickRows.push_back(std::string("Find \"") + q + "\" by name");
+                if (UI::Selectable((pickRows.back() + "##rfind" + id).c_str())) { value = q; changed = true; UI::CloseCurrentPopup(); }
+            }
         } else {
             const std::vector<std::string> files = vsed::VsSlotFiles(kind, project());
             for (const std::string& rel : files) row(rel, okay::vs::VsAssetRef(kind, rel));
@@ -257,15 +268,20 @@ bool VisualScriptApp::Impl::quickField(vsed::VsEditNode& n, const okay::vs::Quic
             const bool shared = okay::vs::QbNameShared(cur);
             char buf[64];
             std::snprintf(buf, sizeof buf, "%s", okay::vs::QbNameBare(cur).c_str());
-            UI::SetNextItemWidth(std::max(40.0f, width - 76.0f));
+            // UI round 24 (VS-22): the text box takes what the two buttons leave, by their measured widths (it kept a fixed 76 px,
+            // so at 150% the second button ran out of the pane); the second says who can see it in words
+            const char* scopeWord = shared ? "Everyone" : "Only me";
+            const float gap = px(4.0f);
+            const float boxW = RestOfRow(width, {SmallButtonWidth("v"), SmallButtonWidth(scopeWord)}, gap);
+            UI::SetNextItemWidth(boxW);
             if (UI::InputTextWithHint(("##qname" + id).c_str(), "name, like score", buf, (int)sizeof buf)) {
                 value = okay::vs::QbNameWithScope(okay::vs::QbNormalizeName(buf), shared); changed = true;
             }
-            UI::SameLine();
+            UI::SameLine(0.0f, gap);
             if (UI::SmallButton(("v##qnl" + id).c_str())) UI::OpenPopup(("##qnames" + id).c_str());
             if (UI::IsItemHovered()) UI::SetTooltip("Pick a saved value this script already uses");
-            UI::SameLine();
-            if (UI::SmallButton(((shared ? std::string("All") : std::string("Me")) + "##qns" + id).c_str())) {
+            UI::SameLine(0.0f, gap);
+            if (UI::SmallButton((std::string(scopeWord) + "##qns" + id).c_str())) {
                 value = okay::vs::QbNameWithScope(buf, !shared); changed = true;
             }
             if (UI::IsItemHovered()) UI::SetTooltip("%s", shared ? "Everyone can see this. Click for only this object." : "Only this object. Click for everyone can see this.");
@@ -306,9 +322,13 @@ int StepRow(okay::ActionList::Item& it, bool cond, const std::string& id, float 
     if (cat) for (const auto& si : *cat) if (si.op == it.op) info = &si;
     if (cat) {
         UI::SetNextItemWidth(width);
+        static std::string openFor;   // the step picker open now: a new one starts with an empty search (UI round 24, VS-10)
         if (UI::BeginCombo(("##op" + id).c_str(), info ? info->label.c_str() : it.op.c_str())) {
             static char q[48] = "";
+            const bool fresh = openFor != id;
+            if (fresh) { q[0] = 0; openFor = id; }
             UI::SetNextItemWidth(width - 10);
+            if (fresh) UI::SetKeyboardFocusHere();
             UI::InputTextWithHint(("##opq" + id).c_str(), cond ? "Search checks..." : "Search actions...", q, (int)sizeof q);
             const std::string needle = Lower(q);
             std::string group;
@@ -320,7 +340,7 @@ int StepRow(okay::ActionList::Item& it, bool cond, const std::string& id, float 
                 if (UI::IsItemHovered() && !si.desc.empty()) UI::SetTooltip("%s", si.desc.c_str());
             }
             UI::EndCombo();
-        }
+        } else if (openFor == id) openFor.clear();
         if (info && UI::IsItemHovered() && !info->desc.empty()) UI::SetTooltip("%s", info->desc.c_str());
     } else {   // the program has no step list: the step's name as text
         char ob[64];
@@ -590,6 +610,7 @@ bool EditValue(const std::string& label, const okay::vs::VarType& t, okay::vs::V
                         UI::TextDisabled(row.c_str());
                         UI::SameLine();
                         if (UI::SmallButton(("x##rm" + label + row).c_str())) removeAt = (int)i;
+                        if (UI::IsItemHovered()) UI::SetTooltip("Remove item %s", row.c_str());
                         changed |= EditValue(label + row, kindOf((*a)[i]), (*a)[i], structs, width - 16, depth + 1);
                     }
                     if (removeAt >= 0) { a->erase(a->begin() + removeAt); changed = true; }
@@ -605,6 +626,7 @@ bool EditValue(const std::string& label, const okay::vs::VarType& t, okay::vs::V
                         UI::TextDisabled(kv.first.c_str());
                         UI::SameLine();
                         if (UI::SmallButton(("x##rm" + label + kv.first).c_str())) { removeKey = kv.first; doRemove = true; }
+                        if (UI::IsItemHovered()) UI::SetTooltip("Remove the entry %s", kv.first.c_str());
                         changed |= EditValue(label + "." + kv.first, kindOf(kv.second), kv.second, structs, width - 16, depth + 1);
                     }
                     if (doRemove) { mp->erase(removeKey); changed = true; }
@@ -669,8 +691,10 @@ void VisualScriptApp::Impl::drawSavedValues(float W, bool modal) {
         UI::SetNextItemWidth(W);
         const char* scopes[3] = {vsed::kPanelScopes[0], vsed::kPanelScopes[1], vsed::kPanelScopes[2]};
         if (UI::Combo(("##svscope" + id).c_str(), scopes, 3, &sc) && !modal) { std::string err; declMsg = g.setVarScope(i, kScopeNames[sc], &err) ? "" : err; }
+        if (UI::IsItemHovered()) UI::SetTooltip("%s", vsed::kPanelScopeTip);   // UI round 24 (VS-20): the two tips were written, never shown
         std::string ty = e.type;
         if (TypeCombo("##svtype" + id, ty, structNames, W) && !modal) { std::string err; declMsg = g.setVarType(i, ty, &err) ? "" : err; }
+        if (UI::IsItemHovered()) UI::SetTooltip("%s", vsed::kPanelTypeTip);
         VarType vt;
         VsValue val = vsed::VsExposedValue(e.type, e.value, e.typed, g.structDefs(), vt);
         if (EditValue(e.name, vt, val, g.structDefs(), W) && !modal) { e.typed = true; e.value = VsToLiteral(val); g.declsChanged(); }
@@ -693,7 +717,9 @@ void VisualScriptApp::Impl::drawSavedValues(float W, bool modal) {
     UI::SetNextItemWidth(W);
     const char* scopes[3] = {vsed::kPanelScopes[0], vsed::kPanelScopes[1], vsed::kPanelScopes[2]};
     UI::Combo("##vsapp_newscope", scopes, 3, &declScope);
+    if (UI::IsItemHovered()) UI::SetTooltip("%s", vsed::kPanelScopeTip);
     TypeCombo("##vsapp_newtype", declType, structNames, W);
+    if (UI::IsItemHovered()) UI::SetTooltip("%s", vsed::kPanelTypeTip);
     const bool addVar = UI::Button((std::string(vsed::kPanelAddSaved) + "##vsapp_addvar").c_str());
     markField("addvar");
     if (addVar && !modal && declName[0]) {
@@ -720,6 +746,7 @@ void VisualScriptApp::Impl::drawSavedValues(float W, bool modal) {
                     UI::TextUnformatted(f.name.c_str());
                     UI::SameLine();
                     if (UI::SmallButton(("x" + fid).c_str())) removeField = (int)fi;
+                    if (UI::IsItemHovered()) UI::SetTooltip("Remove the part %s", f.name.c_str());
                     std::string fty = f.type;
                     std::vector<std::string> before;   // a bundle's part can only use the bundles listed above it
                     for (std::size_t k = 0; k < si; ++k) before.push_back(g.structs[k].name);

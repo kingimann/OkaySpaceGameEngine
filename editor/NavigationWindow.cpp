@@ -159,7 +159,7 @@ bool AreaCombo(Scene& sc, const char* label, int* area) {
     if (ImGui::BeginCombo(label, AreaLabel(sc, *area).c_str())) {
         for (int i = 0; i < kNavAreaCount; ++i) {
             ImGui::PushID(i);
-            ImGui::ColorButton("##c", ImGui::ColorConvertU32ToFloat4(AreaColor(i, 255)), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(10, 10));
+            ImGui::ColorButton("##c", ImGui::ColorConvertU32ToFloat4(AreaColor(i, 255)), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(UiPx(10), UiPx(10)));
             ImGui::SameLine();
             if (ImGui::Selectable(AreaLabel(sc, i).c_str(), i == *area)) { *area = i; changed = true; }
             ImGui::PopID();
@@ -200,19 +200,19 @@ bool AreasUI(EditorState& ed, NavMeshSurface* ns, const char* id) {
     ImGui::PushID(id);
     if (ImGui::TreeNode("Areas")) {
         ImGui::TextDisabled("Cost multiplies distance in the path search: below 1 is preferred, above 1 avoided.");
-        const bool open = ImGui::BeginChild("##areas", ImVec2(0, 170), ImGuiChildFlags_Borders);
+        const bool open = ImGui::BeginChild("##areas", ImVec2(0, oked::UiPx(170.0f)), ImGuiChildFlags_Borders);
         if (open) {
             for (int i = 0; i < kNavAreaCount; ++i) {
                 ImGui::PushID(i);
-                ImGui::ColorButton("##c", ImGui::ColorConvertU32ToFloat4(AreaColor(i, 255)), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(12, 12));
+                ImGui::ColorButton("##c", ImGui::ColorConvertU32ToFloat4(AreaColor(i, 255)), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(UiPx(12), UiPx(12)));
                 ImGui::SameLine();
                 ImGui::Text("%2d", i);
                 ImGui::SameLine();
                 char nm[48]; std::snprintf(nm, sizeof(nm), "%s", ns->areaName[i].c_str());
-                ImGui::SetNextItemWidth(110);
+                ImGui::SetNextItemWidth(UiPx(110));
                 if (ImGui::InputTextWithHint("##n", NavAreaDefaultName(i), nm, sizeof(nm))) { ns->areaName[i] = nm; changed = true; }
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(70);
+                ImGui::SetNextItemWidth(UiPx(70));
                 if (i == NavArea::NotWalkable) ImGui::TextDisabled("not baked");
                 else if (ImGui::DragFloat("##cost", &ns->areaCost[i], 0.05f, 0.0f, 100.0f, "x%.2f")) { ns->areaCost[i] = std::max(ns->areaCost[i], 0.0f); changed = true; }
                 ImGui::PopID();
@@ -341,7 +341,7 @@ struct View {
 void DrawNavigationWindow(EditorState& ed) {
     if (!g_showNavigation) return;
     NavMeshSurface::SetAssetBaseDir(ed.projectDir());
-    ImGui::SetNextWindowSize(ImVec2(400, 620), ImGuiCond_FirstUseEver);
+    oked::SetFirstUseToolWindowSize(400.0f, 620.0f);   // UI round 17: grows with the UI scale, inside the editor window (audit item 68)
     if (!ImGui::Begin("Navigation", &g_showNavigation)) { ImGui::End(); return; }
     Scene& sc = ed.scene();
     NavMeshSurface* ns = SurfaceFor(ed);
@@ -350,7 +350,7 @@ void DrawNavigationWindow(EditorState& ed) {
                            "(floors, walls, crates, terrain) into walkable polygons that NPCs, click-to-move "
                            "and Nav Mesh Agents path over. Until it is baked they path over the probe grid.");
         ImGui::Spacing();
-        if (ImGui::Button("Add Nav Mesh Surface", ImVec2(-1, 30))) ns = AddSurface(ed);
+        if (ImGui::Button("Add Nav Mesh Surface", ImVec2(-1, oked::UiPx(30)))) ns = AddSurface(ed);
         if (!ns) { ImGui::End(); return; }
     }
     // A background bake that just finished: keep it.
@@ -361,7 +361,11 @@ void DrawNavigationWindow(EditorState& ed) {
     }
     if (ns->gameObject) ImGui::TextDisabled("Surface on \"%s\"", ns->gameObject->name.c_str());
     ImGui::SeparatorText("Bake Settings");
+    // UI round 17 (audit item 67): the same fields as the Nav Mesh Surface's part in the Inspector, so the same look here (labels in a
+    // column on the left; before, each label came after its field)
+    oked::PushInspectorForm();
     BakeSettingsUI(ed, ns, "navwin");
+    oked::PopInspectorForm();
     AreasUI(ed, ns, "navwinareas");
     ImGui::Spacing();
     if (ns->IsBaking()) {
@@ -373,13 +377,13 @@ void DrawNavigationWindow(EditorState& ed) {
         ImGui::PushStyleColor(ImGuiCol_Button, AccentCol(0.85f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, AccentCol(1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, AccentCol(0.75f));
-        if (ImGui::Button("Bake", ImVec2(120, 28))) {
+        if (ImGui::Button("Bake", ImVec2(oked::UiPx(120), oked::UiPx(28)))) {
             if (!ns->StartBake(sc)) ConsoleLog("Navigation: a bake is already running", 1);
         }
         ImGui::PopStyleColor(3);
         Tip("Bake on a background thread; the editor stays responsive. The result is written to the .okaynav file.");
         ImGui::SameLine();
-        if (ImGui::Button("Clear", ImVec2(90, 28))) {
+        if (ImGui::Button("Clear", ImVec2(oked::UiPx(90), oked::UiPx(28)))) {
             ed.PushUndo();
             ns->Clear();
             std::error_code ec;
@@ -393,6 +397,7 @@ void DrawNavigationWindow(EditorState& ed) {
     ImGui::SeparatorText("Baked Mesh");
     StatsUI(ns);
     {
+        oked::PushInspectorForm();   // round 17: in the label column too
         char fp[512]; std::strncpy(fp, ns->navPath.c_str(), sizeof(fp) - 1); fp[sizeof(fp) - 1] = '\0';
         if (ImGui::InputText("File", fp, sizeof(fp))) { ns->navPath = fp; ed.dirty = true; }
         Tip("The .okaynav the scene loads (next to the scene file by default). Edit to share a bake between scenes.");
@@ -400,6 +405,7 @@ void DrawNavigationWindow(EditorState& ed) {
             ImGui::SameLine();
             if (ImGui::SmallButton("Load")) { std::string err; if (!ns->Load(std::string(), &err)) ConsoleLog("Navigation: " + err, 2); }
         }
+        oked::PopInspectorForm();
     }
     ImGui::SeparatorText("Scene View");
     ImGui::Checkbox("Show Nav Mesh", &s_showMesh); ImGui::SameLine();

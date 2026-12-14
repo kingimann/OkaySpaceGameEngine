@@ -1,0 +1,37 @@
+module hex_escape
+
+// design note 112: `\xHH` (exactly two hex digits) in a string puts that one byte in the text. \x00 to \x7F are the
+// ASCII characters; \x80 to \xFF are single bytes, so a text with them is UTF-8 only when they make whole UTF-8
+// sequences (\xC3\xA9 is the two bytes of é). In a character literal only \x00 to \x7F are allowed (a char is a
+// Unicode character: U+00E9 is written \u{E9}).
+
+function Hex(string_view s) {
+    var out = string("")
+    for i in 0..s.length {
+        out.Append($"{s[i] as unsigned int} ")
+    }
+    print(out)
+}
+
+function main() {
+    print("\x41\x42\x43")
+    print("a\x09b")
+    print("\x4a\x4A")
+    print("caf\xC3\xA9")
+    print("caf\xC3\xA9" == "café")
+    Hex("\x00\x7f\x80\xff")
+    print("\x00\x7f\x80\xff".length)
+    Hex("\u{FF}")
+    Hex("\xFF")
+    // the PNG signature, a typical byte table written as text
+    Hex("\x89PNG\r\n\x1a\n")
+    char c = '\x41'
+    print(c)
+    print('\x7F' as unsigned int)
+    print('\x00' as unsigned int)
+    unsigned char b = 66
+    print(b == '\x42')
+    // in an interpolated string as well
+    int n = 7
+    print($"\x3C{n}\x3E")
+}

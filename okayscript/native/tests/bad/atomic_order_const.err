@@ -1,0 +1,1 @@
+bad/atomic_order_const.okay:10:18: error OS2086: an Atomic load cannot take Order.Release (a load only acquires): use Order.Acquire, Order.SeqCst or Order.Relaxed

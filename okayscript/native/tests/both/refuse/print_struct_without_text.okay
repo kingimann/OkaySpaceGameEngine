@@ -1,0 +1,6 @@
+// A struct that does not list Text has no text form (natively OS2002 when compiled; design note 224).
+struct P {
+    public long x
+}
+P p = P()
+print(p)

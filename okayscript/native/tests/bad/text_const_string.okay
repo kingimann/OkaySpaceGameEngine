@@ -1,0 +1,4 @@
+// Design note 150: a constant holds no memory of its own, so `string` (which owns its text) is no constant type;
+// `string_view` is. OS2002.
+const string NAME = "hero"
+print(NAME)

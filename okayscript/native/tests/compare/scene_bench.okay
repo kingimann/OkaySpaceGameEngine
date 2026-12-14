@@ -1,5 +1,5 @@
 module scene_bench
-import okay.math
+
 
 // Comparative test (section 22, design note 38): the same work as scene_bench.cpp (std::shared_ptr and std::weak_ptr,
 // or an intrusive count with -DOKAY_INTRUSIVE), same checksums. A scene graph of 100,000 class objects: children are

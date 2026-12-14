@@ -7,8 +7,10 @@
 // Design note 6.6 puts the checker in okayscript/src/Check*.cpp inside okayscript_lang (built by CMake, used by the
 // editor too). It lives here until PR #1517 merges, because the checker reads the syntax tree that #1517 changes;
 // then it moves there unchanged in behaviour (only its includes change).
+#include "Diag.hpp"
 #include "ModuleAst.hpp"
 #include "Target.hpp"
+#include "Warn.hpp"
 
 #include <deque>
 #include <map>
@@ -26,7 +28,11 @@ inline const char* const kArchModule = "okay.arch.linux_x64";
 
 struct Type {
     enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char, Enum, Func, Iface, Param, Weak,
-                      CFunc } kind = Kind::Int;  // CFunc: a C function's address, `extern "C" (T) => R` (design note 41)
+                      CFunc, Value } kind = Kind::Int;  // CFunc: a C function's address, `extern "C" (T) => R` (design note 41)
+    // Value (design note 122): the argument of a `const` type parameter, the number `cvalue` of the whole-number type
+    // `elem`. Only a type argument (an instance's targs and tbind), never the type of a value; one per type and number,
+    // so instances compare their arguments by address as for types.
+    __int128 cvalue = 0;
     int size = 0;
     int align = 1;
     bool isSigned = false;
@@ -36,6 +42,7 @@ struct Type {
     // 16 bytes, `count` lanes of `elem`; indexed, copied and laid out like the array it is, with its own operators and
     // methods that work on all lanes at once.
     bool simd = false;
+    bool readOnly = false;       // Slice: `const T[]` (design note 210), whose items are only read
     // Array: `T[E]` (round E3, design note 67): one element per case of the plain enum E, indexed by E's values.
     const Type* indexEnum = nullptr;
     int structId = -1;           // Struct
@@ -169,8 +176,16 @@ struct VarInfo {
     int depth = 0;                  // how many scopes deep it was declared (a view cannot be kept in a shallower one)
     std::vector<int> closureCaps;   // a borrowing lambda kept here: the variables it captures (a call may change them)
     bool refLocal = false;          // `ref var x = place` (round E6, X21): x is that place (lentFrom its variable)
+    // Design note 98: where in lentFrom a `ref` local's place is, step by step (".f" a field, "[k]" an array item at a
+    // constant index, "" one at an index not known while compiling, "@k" / "@" an item of a List at a constant / other
+    // index); a change to a part of lentFrom that does not overlap it leaves x usable. Set only when it is known.
+    std::vector<std::string> lentPath;
+    bool lentPathKnown = false;
     bool threadShared = false;      // design note 71: a name a lambda on other threads (thread.Gather ..) uses: read only
     bool ctorField = false;         // hidden: a constructor's field that cannot start as zeros holds a value (Stmt::fieldSetVar)
+    // UH-3 (design note 30.6): an okay.sync Guard kept here holds the lock of a Mutex inside these local variables;
+    // while it lives they cannot be replaced, moved or lent with `ref` (its Cleanup unlocks the Mutex it came from).
+    std::vector<int> guardOf;
 };
 constexpr int kRootTemp = -10;    // a new string that ends with its statement
 constexpr int kRootShared = -11;  // a string inside a class object (any holder of the object can change it)
@@ -281,6 +296,8 @@ struct ConstInfo {
     double fvalue = 0;
     __int128 value = 0;     // a float's bits
     int state = 0;  // 0 not worked out, 1 in progress, 2 done
+    bool isText = false;  // `const string_view NAME = "text"` (design note 150): each use reads as the literal `text`
+    std::string text;
 };
 
 // One piece of a variable's starting value: a whole number of `size` bytes at `offset`, or a str's text (16 bytes).
@@ -327,6 +344,13 @@ enum Builtin {
     // okay.math intrinsics (section 21): math.Sqrt and math.Floor of float/double. (Wrapping arithmetic is the
     // operators `+%`, `-%`, `*%` since round E1; math.WrappingAdd/Sub/Mul are refused with OS2109.)
     kMathSqrt = 30, kMathFloor = 31,
+    // okay.math's whole-number intrinsics (design note 116.5): whether a + b, a - b, a * b or a / b has no value in
+    // the operands' type (kids[1], kids[2]), a bool; and MinValue<T>() / MaxValue<T>(), constants.
+    // okay.math's bit functions (design note 116.7), on the integer in kids[1] (the rotates' count in kids[2]): the
+    // counts give an int, the others the operand's type. Real instructions where the CPU has them (Lower.cpp, Op::Bit).
+    kCountOnes = 70, kLeadingZeros = 71, kTrailingZeros = 72, kRotateLeft = 73, kRotateRight = 74, kSwapBytes = 75,
+    kPtrDiff = 76,  // `q - p` on two pointers of one type (design note 116.6): how many elements apart, a long
+    kAddOverflows = 65, kSubOverflows = 66, kMulOverflows = 67, kDivOverflows = 68, kIntLimit = 69,
     // Threads (design note 30): okay.arch.linux_x64's thread intrinsics; Expr::made is the atomic value's type.
     kAtomicLoad = 80, kAtomicStore = 81, kAtomicStoreRelease = 82, kAtomicExchange = 83, kAtomicCas = 84,
     kAtomicAdd = 85, kAtomicFence = 86, kSpinHint = 87, kThreadPointer = 88, kSetThreadPointer = 89,
@@ -350,6 +374,62 @@ enum Builtin {
     kVecOp = 63,        // an operator or method on vectors: Expr::vecOp (VecOpCode) says which
     kVecFromBits = 64   // T.FromBits(v): the same 16 bytes seen as T
 };
+
+// What an okay.math whole-number intrinsic gives for known operands of the integer type with `size` bytes (`isSigned`):
+// the checker's folding and the compile-time evaluator share it, so both agree with the compiled code.
+inline __int128 IntIntrinsicValue(int builtin, int size, bool isSigned, __int128 a, __int128 b) {
+    const int bits = size * 8;
+    const __int128 lo = isSigned ? -(static_cast<__int128>(1) << (bits - 1)) : 0;
+    const __int128 hi = isSigned ? (static_cast<__int128>(1) << (bits - 1)) - 1 : (static_cast<__int128>(1) << bits) - 1;
+    auto outside = [&](__int128 v) { return v < lo || v > hi; };
+    switch (builtin) {
+    case kAddOverflows: return outside(a + b);
+    case kSubOverflows: return outside(a - b);
+    case kMulOverflows: return outside(a * b);
+    case kDivOverflows: return b == 0 || (isSigned && a == lo && b == -1);
+    default: break;
+    }
+    // the bit functions work on the value's `bits` bits, as an unsigned number; a result that is a value of the type
+    // is read back with the type's sign
+    const unsigned __int128 mask = (static_cast<unsigned __int128>(1) << bits) - 1;
+    unsigned __int128 x = static_cast<unsigned __int128>(a) & mask;
+    auto typed = [&](unsigned __int128 v) {
+        v &= mask;
+        if (isSigned && ((v >> (bits - 1)) & 1)) return static_cast<__int128>(v) - (static_cast<__int128>(1) << bits);
+        return static_cast<__int128>(v);
+    };
+    switch (builtin) {
+    case kCountOnes: {
+        int n = 0;
+        for (; x != 0; x &= x - 1) ++n;
+        return n;
+    }
+    case kLeadingZeros: {
+        int n = 0;
+        while (n < bits && !((x >> (bits - 1 - n)) & 1)) ++n;
+        return n;
+    }
+    case kTrailingZeros: {
+        int n = 0;
+        while (n < bits && !((x >> n) & 1)) ++n;
+        return n;
+    }
+    case kRotateLeft:
+    case kRotateRight: {
+        int n = static_cast<int>(static_cast<unsigned __int128>(b) & static_cast<unsigned>(bits - 1));  // modulo the width
+        if (builtin == kRotateRight) n = (bits - n) % bits;
+        if (n == 0) return typed(x);
+        return typed((x << n) | (x >> (bits - n)));
+    }
+    case kSwapBytes: {
+        unsigned __int128 r = 0;
+        for (int i = 0; i < size; ++i) r = (r << 8) | ((x >> (8 * i)) & 0xff);
+        return typed(r);
+    }
+    default: return 0;
+    }
+}
+
 
 // The vector operations of kVecOp (design note 61). Binary operators and methods take the receiver (or left side) and
 // one more vector; Select takes the mask as receiver and two vectors; Shuffle and ShuffleWith their lane numbers in
@@ -378,6 +458,18 @@ struct Program {
     std::map<std::string, int> preludeFn;  // the okay.core helpers the compiler calls itself (StrEq, Utf8Decode, ...)
     // `okayscript build --emit obj` (section 21): no `main` is needed, and a `main` there is an ordinary function.
     bool objectMode = false;
+    // `--freestanding` (design note 123): no operating system layer. Checked as an object (objectMode: no main), with the
+    // `freestanding` build constant; `freestandingExe` when the output is an executable (no C program links it, so
+    // `extern "C"` is refused as in a program), whose start code calls `entry` (a function of the program file).
+    bool freestanding = false;
+    bool freestandingExe = false;
+    // A linux-x64 program that loads libraries (okay.dylib, design note 60): it is a dynamically linked program that
+    // starts through the C library (libc.so.6 and the system's loader), so the standard library's `extern "C"`
+    // functions (dlopen, pthread_create) are the C library's; threads are started by the C library and the thread
+    // pointer of OkayScript's own blocks is GS's base (the C library owns FS).
+    bool hosted = false;
+    std::string entry;
+    int entryFn = -1;
     // The program calls okay.arch.linux_x64's ProcessArgs() (okay.os's Args): main keeps its argc and argv for it.
     bool usesProcessArgs = false;
     // Threads (design note 30): the program starts threads or has threadlocal variables, so main sets up the main
@@ -402,14 +494,35 @@ struct Program {
 // modules it imports. The trees are moved into the returned Program.
 // `files` is the program (file 0), the prelude (file 1), then every module they import, directly or not.
 // `target`: on linux-arm64 and windows-x64 each system call must be one the target has (Target.hpp, error OS2031).
+// `report` (design note 117): with one, the checker goes on after a mistake where that is safe (the next item of a
+// declaration pass, the next statement, the next function) and never throws CompileError: every mistake is in
+// report->errors, in the order found (the first is the one a run without a report throws). The Program is then for
+// reading only (hover, completion), and only when report->bodiesOnly says the declarations were all right.
+struct CheckReport {
+    std::vector<CompileError> errors;
+    std::vector<Diagnostic> warnings;        // the checker's own warnings (OS3006)
+    std::vector<WarnList>* warn = nullptr;   // per file: Warn.cpp's variables; the checker marks the ones it met
+    bool bodiesOnly = false;                 // every mistake is inside a function body, a constant or a variable
+};
+// A `--freestanding` build (design note 123; Program::freestanding): on, whether the output is an executable, and the
+// entry function's name (empty: none, an object whose `export "C"` functions are called by the code it is linked with).
+struct FreestandingBuild {
+    bool on = false;
+    bool executable = false;
+    std::string entry;
+};
 std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files,
-                                      Target target = Target::LinuxX64, bool objectMode = false);
+                                      Target target = Target::LinuxX64, bool objectMode = false,
+                                      CheckReport* report = nullptr, const FreestandingBuild& free = FreestandingBuild(),
+                                      bool hosted = false);
 // objectMode: the files become an object file for a C or C++ program (`--emit obj`, section 21), not an executable.
 
 // Whether a value of type `t` needs cleanup (design note 3.1 rule 1): its type has a Cleanup method or holds a value
 // that does. For a checked program (all its types are laid out).
 bool TypeNeedsCleanup(const Program& p, const Type* t);
 bool TypeHoldsLock(const Program& p, const Type* t);  // design note 22.1: never copied (okay.sync state)
+// A call's arguments as its callee takes them: the receiver first for a method call (`x.M(a)`: x, a), then the rest.
+std::vector<const Expr*> CallArgsWithReceiver(const Expr& call);
 // The name a method is shown by in messages and traces: "constructor" and "destructor" for the methods Init and Cleanup.
 std::string MemberWord(const std::string& name);
 // Visibility (owner point 3, design note 75). A struct, or the template a generic struct's instance was made from (the

@@ -1,0 +1,10 @@
+module cmdline_get_is_text
+import okay.os.cmdline as cmdline
+
+// design note 172: Get gives text; a number is read with GetInt, GetLong, GetFloat or GetDouble (no silent conversion)
+function main() {
+    var c = cmdline.CommandLine()
+    c.Value("width", "N")
+    int w = c.Get("width")
+    print(w)
+}

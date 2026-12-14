@@ -12,7 +12,7 @@
 
 namespace okay::testing {
 
-bool RenderSceneToImage(const Scene& scene, Image& out, const SceneRenderOptions& options, std::string* error) {
+bool SceneViewFor(const Scene& scene, const SceneRenderOptions& options, int w, int h, Mat4& vp, Vec3& eye, const GameObject*& ignore, std::string* error) {
     Camera* cam = options.camera;
     const SceneRenderOptions::View& view = options.view;
     if (view.use) cam = nullptr;
@@ -28,14 +28,7 @@ bool RenderSceneToImage(const Scene& scene, Image& out, const SceneRenderOptions
         if (error) *error = "the scene has no enabled camera to draw from";
         return false;
     }
-    const int w = std::max(1, std::min(options.width, 4096));
-    const int h = std::max(1, std::min(options.height, 4096));
-    const int ss = std::max(1, std::min(options.supersample, 8));
-
-    ApplySceneLight(scene);
-    const float aspect = (float)w / (float)h;
-    Mat4 vp;
-    Vec3 eye;
+    const float aspect = (float)std::max(1, w) / (float)std::max(1, h);
     if (view.use) {
         // Up is world up unless the view looks straight up or down.
         const Vec3 d = view.target - view.eye;
@@ -46,13 +39,27 @@ bool RenderSceneToImage(const Scene& scene, Image& out, const SceneRenderOptions
             : Mat4::Perspective(std::max(1.0f, std::min(170.0f, view.fovDegrees)), aspect, nearP, farP);
         vp = proj * Mat4::LookAt(view.eye, view.target, up);
         eye = view.eye;
+        ignore = nullptr;
     } else {
         vp = cam->ProjectionMatrix(aspect) * cam->ViewMatrix();
         eye = cam->transform->Position();
+        ignore = cam->ignoreObject;
     }
+    return true;
+}
+
+bool RenderSceneToImage(const Scene& scene, Image& out, const SceneRenderOptions& options, std::string* error) {
+    const int w = std::max(1, std::min(options.width, 4096));
+    const int h = std::max(1, std::min(options.height, 4096));
+    const int ss = std::max(1, std::min(options.supersample, 8));
+    Mat4 vp;
+    Vec3 eye;
+    const GameObject* ignoreObject = nullptr;
+    if (!SceneViewFor(scene, options, w, h, vp, eye, ignoreObject, error)) return false;
+    ApplySceneLight(scene);
     Raster work;
     std::vector<std::uint32_t> averaged;
-    const std::uint32_t* px = RenderMeshesSS(work, averaged, scene, vp, eye, w, h, ss, cam ? cam->ignoreObject : nullptr);
+    const std::uint32_t* px = RenderMeshesSS(work, averaged, scene, vp, eye, w, h, ss, ignoreObject);
 
     // The pass leaves pixels it never touched transparent; show `background` there. The
     // colour channels are already weighted by coverage, so the background fills what is left.

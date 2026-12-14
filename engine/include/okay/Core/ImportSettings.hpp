@@ -123,4 +123,10 @@ public:
     std::string Fingerprint() const;
 };
 
+/// The `importer <kind> [version]` block of a `.okaymeta` text for the kind named `kindName` (lower case): its version
+/// (left as it was when the line has none) and its `set <key> <value>` lines, values unescaped; a key that comes again
+/// takes the later value. A text may hold the block more than once (hand edits): later lines win. False when the text
+/// has no block for the kind. ImportSidecar.cpp reads `.okaymeta` files through it.
+bool ParseMetaBlock(const std::string& text, const std::string& kindName, int& version, ImportSettings::Pairs& pairs);
+
 } // namespace okay

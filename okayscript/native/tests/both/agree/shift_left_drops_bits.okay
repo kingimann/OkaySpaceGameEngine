@@ -1,0 +1,1 @@
+int x = 1; print(x << 31); unsigned char b = 255; unsigned char one = 1; print(b << one)

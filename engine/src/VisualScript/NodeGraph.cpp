@@ -338,7 +338,7 @@ NodeGraph::RunStatus NodeGraph::Run(int entryNode, VsContext& ctx, bool resume, 
 
 int TargetPinFor(const std::string& type) {
     static const std::unordered_map<std::string, int> kPins = {
-        {"Translate", 3}, {"SetPosition", 3}, {"Rotate", 1}, {"SetScale", 3}, {"SetRotation", 1},
+        {"MoveByXYZ", 3}, {"SetPosition", 3}, {"Rotate", 1}, {"SetScale", 3}, {"SetRotation", 1},
         {"SetPositionVec", 1}, {"MoveBy", 1}, {"Rotate3", 3}, {"SetRotation3", 3},
         {"GetPosition", 0}, {"GetX", 0}, {"GetY", 0}, {"GetZ", 0}, {"GetScale", 0}, {"GetRotation", 0},
         {"ForwardVector", 0}, {"RightVector", 0}, {"UpVector", 0},
@@ -432,13 +432,13 @@ std::unique_ptr<VsNode> MakeNode(const std::string& type,
     if (auto api = MakeApiNode(type)) return api;
     // Fn.<builtin> and the property / method / snippet escape hatches.
     if (auto cov = MakeCoverageNode(type, args)) return cov;
-    if (type == "OnStart" || type == "OnUpdate" || type == "OnCollision" || type == "OnTrigger" || type == "OnClick" || type == "OnAnimEvent" ||
+    if (type == "OnStart" || type == "OnUpdate" || type == "OnCollision" || type == "OnOverlapBegin" || type == "OnClick" || type == "OnAnimEvent" ||
         type == "OnKey" || type == "OnKeyUp" || type == "OnTimer" || type == "OnCollisionExit" ||
         type == "OnTap" || type == "OnDoubleTap" || type == "OnLongPress" || type == "OnSwipe" ||
         type == "OnPinch" || type == "OnRotate" ||
-        type == "OnTriggerExit" || type == "OnMouseEnter" || type == "OnMouseExit" ||
+        type == "OnOverlapEnd" || type == "OnMouseEnter" || type == "OnMouseExit" ||
         type == "OnMouseDown" || type == "OnMouseUp" || type == "OnMouseOver" ||
-        type == "OnCollisionStay" || type == "OnLateUpdate" || type == "OnTriggerStay" ||
+        type == "OnCollisionStay" || type == "OnLateUpdate" || type == "OnOverlapContinue" ||
         type == "OnObjectPlaced" || type == "OnObjectRemoved" || type == "OnLogicSignal" ||
         type == "OnCheatDetected" || type == "OnValidateRpc" || type == "OnValidateHit" ||
         type == "OnItemAdded" || type == "OnItemRemoved" || type == "OnInventoryFull" ||
@@ -531,7 +531,7 @@ std::unique_ptr<VsNode> MakeNode(const std::string& type,
     if (type == "GetVar")  { if (!need(1)) return nullptr; return std::make_unique<GetVarNode>(args[0]); }
     if (type == "SetVar")  { if (!need(1)) return nullptr; return std::make_unique<SetVarNode>(args[0]); }
     if (type == "Time")      return std::make_unique<TimeNode>();
-    if (type == "DeltaTime") return std::make_unique<DeltaTimeNode>();
+    if (type == "FrameTime") return std::make_unique<DeltaTimeNode>();
     if (type == "AxisX")     return std::make_unique<AxisXNode>();
     if (type == "AxisY")     return std::make_unique<AxisYNode>();
     if (type == "Add") return std::make_unique<BinaryOpNode>(BinaryOpNode::Op::Add);
@@ -590,7 +590,15 @@ std::unique_ptr<VsNode> MakeNode(const std::string& type,
     if (type == "VecY") return std::make_unique<BreakVec3Node>(1);
     if (type == "VecZ") return std::make_unique<BreakVec3Node>(2);
     // Input.
-    if (type == "Key")     { if (!need(1)) return nullptr; return std::make_unique<KeyNode>(args[0].empty() ? ' ' : Input::KeyFromName(args[0]), args.size() > 1 && args[1] == "exact"); }
+    if (type == "Key") {
+        if (!need(1)) return nullptr;
+        // "Key right exact", or the text field as one quoted word ("right exact"), which is how the editor's model saves a text
+        // field with a space in it (an OkayBuilder rule's Key blocks; the checker reads both forms the same way).
+        std::string name = args[0];
+        bool exact = args.size() > 1 && args[1] == "exact";
+        if (name.size() > 6 && name.compare(name.size() - 6, 6, " exact") == 0) { name.resize(name.size() - 6); exact = true; }
+        return std::make_unique<KeyNode>(name.empty() ? ' ' : Input::KeyFromName(name), exact);
+    }
     if (type == "KeyDown") { if (!need(1)) return nullptr; return std::make_unique<KeyDownNode>(args[0].empty() ? ' ' : Input::KeyFromName(args[0])); }
     if (type == "MouseX") return std::make_unique<MouseXNode>();
     if (type == "MouseY") return std::make_unique<MouseYNode>();
@@ -604,7 +612,7 @@ std::unique_ptr<VsNode> MakeNode(const std::string& type,
     if (type == "GetZ") return std::make_unique<GetAxisNode>(2);
 
     if (type == "Print")       return std::make_unique<PrintNode>();
-    if (type == "Translate")   return std::make_unique<TranslateNode>();
+    if (type == "MoveByXYZ")   return std::make_unique<TranslateNode>();
     if (type == "SetPosition") return std::make_unique<SetPositionNode>();
     if (type == "Rotate")      return std::make_unique<RotateNode>();
     if (type == "Branch")      return std::make_unique<BranchNode>();
@@ -836,7 +844,7 @@ std::unique_ptr<VsNode> MakeNode(const std::string& type,
     }
     if (type == "LookAt")          return std::make_unique<LookAtNode>(argOr(""));
     if (type == "MoveTowards")     return std::make_unique<MoveTowardsObjectNode>(argOr(""));
-    if (type == "SetActive")       return std::make_unique<SetActiveNode>(argOr("self"));
+    if (type == "SetOn")       return std::make_unique<SetActiveNode>(argOr("self"));
     if (type == "SetText")         return std::make_unique<SetTextNode>(argOr("self"));
     if (type == "LoadScene")       return std::make_unique<LoadSceneNode>(argOr(""));
     if (type == "Cooldown")        return std::make_unique<CooldownNode>(args.empty() ? 1.0f : ParseValue(args[0]).AsFloat());
@@ -986,76 +994,7 @@ std::string JoinArgs(const std::vector<std::string>& a) {
 std::vector<std::string> Tokenize(const std::string& line) { return TokenizeLine(line); }
 } // namespace
 
-// ---- .okayvs quoting -----------------------------------------------------
-namespace {
-// One pass over a line. `escapes` reads \" and \\ inside quotes; `unterminated`
-// is set when a quote never closes (an old, escape-free file).
-std::vector<std::string> TokenizePass(const std::string& line, bool escapes, bool& unterminated) {
-    std::vector<std::string> out;
-    std::string cur;
-    bool have = false;   // cur holds a token (an empty "" counts)
-    const std::size_t n = line.size();
-    std::size_t i = 0;
-    while (i < n) {
-        const char c = line[i];
-        if (c == '"') {
-            cur += '"'; have = true; ++i;
-            bool closed = false;
-            while (i < n) {
-                const char q = line[i];
-                if (escapes && q == '\\' && i + 1 < n && (line[i + 1] == '"' || line[i + 1] == '\\')) { cur += line[i + 1]; i += 2; continue; }
-                if (q == '"') { closed = true; ++i; break; }
-                cur += q; ++i;
-            }
-            // A quote that never closes is old content (the old editor wrote
-            // x"y bare): keep it as written, no closing quote invented.
-            if (closed) cur += '"';
-            else unterminated = true;
-        } else if (c == '#') {
-            break;   // a comment
-        } else if (std::isspace((unsigned char)c)) {
-            if (have) { out.push_back(cur); cur.clear(); have = false; }
-            ++i;
-        } else {
-            cur += c; have = true; ++i;
-        }
-    }
-    if (have) out.push_back(cur);
-    return out;
-}
-} // namespace
-
-std::vector<std::string> TokenizeLine(const std::string& line) {
-    bool bad = false;
-    std::vector<std::string> t = TokenizePass(line, true, bad);
-    if (!bad) return t;
-    bad = false;
-    return TokenizePass(line, false, bad);   // an old file: no escapes
-}
-
-std::string QuoteText(const std::string& s) {
-    std::string o = "\"";
-    for (char c : s) {
-        if (c == '"' || c == '\\') o += '\\';
-        o += c;
-    }
-    return o + '"';
-}
-
-std::string QuoteIfNeeded(const std::string& s) {
-    if (s.empty()) return "\"\"";
-    for (char c : s)
-        if (c == ' ' || c == '\t' || c == '#' || c == '"') return QuoteText(s);
-    return s;
-}
-
-bool ParseQuoted(const std::string& field, std::string& out) {
-    if (field.size() < 2 || field.front() != '"') return false;
-    const std::vector<std::string> t = TokenizeLine(field);
-    if (t.size() != 1 || t[0].size() < 2 || t[0].front() != '"' || t[0].back() != '"') return false;
-    out = t[0].substr(1, t[0].size() - 2);
-    return true;
-}
+// The .okayvs quoting (TokenizeLine, QuoteText, QuoteIfNeeded, ParseQuoted) is in VsQuote.cpp.
 
 std::unique_ptr<NodeGraph> NodeGraph::Parse(const std::string& savedText, std::string* error) {
     return Parse(savedText, error, std::string());
@@ -1161,7 +1100,7 @@ std::unique_ptr<NodeGraph> NodeGraph::Parse(const std::string& savedText, std::s
             if (!num(tok[2], id)) return fail("bad node id '" + tok[2] + "'");
             std::string name = tok[1];
             if (name.size() >= 2 && name.front() == '"' && name.back() == '"') name = name.substr(1, name.size() - 2);
-            entries.push_back({name, id});
+            entries.push_back({CanonicalNodeType(name), id});   // a renamed event ("OnTrigger") runs under its new name
         } else if (kind == "default") {
             // default <node> <inPin> <value>: an unconnected input's typed value.
             if (tok.size() < 4) return fail("default needs <node> <pin> <value>");
@@ -1203,8 +1142,8 @@ std::unique_ptr<NodeGraph> NodeGraph::Parse(const std::string& savedText, std::s
             pendingDecls.push_back({lineNo, d, type, lit, tok.size() > 4 && !lit.empty()});   // a blank default = the type's default
         } else if (kind == "nodelib") {
             // A custom-node script the graph uses: loaded before the nodes (above).
-        } else if (kind == "pos" || kind == "comment" || kind == "knot") {   // editor layout only
-            // Editor layout (node positions, comment frames): nothing to run.
+        } else if (IsLayoutLineKind(kind)) {
+            // Editor layout and records (node positions, comment frames, OkayBuilder's lines): nothing to run.
         } else {
             // A directive from a newer editor: skip it rather than refusing the
             // whole graph.

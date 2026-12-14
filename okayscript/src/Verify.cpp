@@ -3,6 +3,7 @@
 // height, open try handlers, which stack slots are known to hold text). A state only ever loses text facts when paths
 // merge, so the work ends.
 #include "okayscript/Verify.hpp"
+#include "okayscript/Value.hpp"   // IntKind, RealKind
 #include "okayscript/Environment.hpp"
 #include <algorithm>
 #include <sstream>
@@ -163,7 +164,10 @@ private:
                 if (!Effect(pc, s, 0, 1, (in.a & 0x0F) == KString)) return false;
                 break;
             case Op::PushInt:
+            case Op::PushReal:
                 if (in.k < 0 || (std::size_t)in.k >= m_c.ints.size()) return FailAt(pc, Range("whole number", in.k, m_c.ints.size()));
+                if (in.op == Op::PushInt && (in.a < 0 || in.a > (int)IntKind::Lit)) return FailAt(pc, "the whole number's type is out of range");
+                if (in.op == Op::PushReal && (in.a < 0 || in.a > (int)RealKind::Lit)) return FailAt(pc, "the float's type is out of range");
                 if (!Effect(pc, s, 0, 1)) return false;
                 break;
             case Op::PushStr:
@@ -187,7 +191,7 @@ private:
             case Op::StoreSlot:
                 if (!Slot(pc, in.a) || !Str(pc, in.k) || !Cache(pc, in.b) || !Need(pc, s, 1)) return false;
                 break;
-            case Op::StoreSlotPop:
+            case Op::StoreSlotPop: case Op::AppendSlot:
                 if (!Slot(pc, in.a) || !Str(pc, in.k) || !Cache(pc, in.b) || !Effect(pc, s, 1, 0)) return false;
                 break;
             case Op::Define:
@@ -218,7 +222,16 @@ private:
             case Op::Binary:
                 if (!Effect(pc, s, 2, 1)) return false;
                 break;
-            case Op::BinaryK: case Op::Unary: case Op::ToBool:
+            case Op::RangeStart:   // the two ends stay on the stack (as numbers: no text facts)
+                if (!Flag(pc, in.a, "the repeat flag") || !Effect(pc, s, 2, 2)) return false;
+                break;
+            case Op::PlaceGuard:   // design note 134: a start walks a name; the others look at the value on top
+                if (in.a < 1 || in.a > 15 || in.b < 0 || in.b > 2) return FailAt(pc, "place_guard: a bad mode");
+                if ((in.a & 13) && !Str(pc, in.k)) return false;
+                if ((in.a & 8) && !Str(pc, in.c)) return false;
+                if (!(in.a & 1) && !Need(pc, s, 1)) return false;
+                break;
+            case Op::BinaryK: case Op::Unary: case Op::ToBool: case Op::CopyValue:
                 if (!Effect(pc, s, 1, 1)) return false;
                 break;
             case Op::CompareJump:

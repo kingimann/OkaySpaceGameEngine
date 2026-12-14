@@ -1,0 +1,23 @@
+module push_literal_call_lent
+import okay.collections
+
+// Design note 98.7: a literal argument counts as a copy only when it reads and changes nothing. Here a call inside it
+// pushes to `xs` while the push's receiver is an item of xs: the item could move before the push uses it.
+
+struct Item {
+    public long n
+}
+struct Box {
+    public List<Item> items
+}
+
+function Grow(ref List<Box> xs) -> long {
+    xs.Push(Box { items = List<Item>() })
+    return 1
+}
+
+function main() {
+    List<Box> xs = List<Box>()
+    xs.Push(Box { items = List<Item>() })
+    xs.At(0).items.Push(Item { n = Grow(ref xs) })
+}

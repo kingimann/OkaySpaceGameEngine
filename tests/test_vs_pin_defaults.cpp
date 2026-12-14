@@ -24,7 +24,7 @@ int main() {
             "node 1 OnStart\n"
             "node 2 SetVar greeting\n" "default 2 0 \"hello world\"\n"
             "node 3 SetVar n\n"        "default 3 0 42\n"
-            "node 4 Translate\n"       "default 4 0 1\n" "default 4 1 2\n" "default 4 2 3\n"
+            "node 4 MoveByXYZ\n"       "default 4 0 1\n" "default 4 1 2\n" "default 4 2 3\n"
             "node 5 Print\n"           "default 5 0 \"printed text\"\n"
             "node 6 SetVar on\n"       "default 6 0 true\n"
             "node 7 SetVar \"two words\"\n"   // a quoted name with a space
@@ -89,15 +89,15 @@ int main() {
         const char* types[] = {
             "Abs","Add","AddForce","AddImpulse","AddVar","And","AnimEventName","AnimSetBool","AnimSetFloat","AnimState",
             "AnimTrigger","Approx","Atan2","AxisX","AxisY","Between","Branch","Chance","Clamp","Compare","Concat","Const",
-            "Contains","Cooldown","Cos","DeltaAngle","DeltaTime","DistanceTo","Div","EaseIn","EaseInOut","EaseOut",
+            "Contains","Cooldown","Cos","DeltaAngle","FrameTime","DistanceTo","Div","EaseIn","EaseInOut","EaseOut",
             "Equals","Exp","FlipFlop","Floor","GetPosition","GetVar","GetX","GetY","GetZ","HasVar","IkHand","IkLook",
             "InverseLerp","Key","KeyDown","KeyUp","Lerp","Log","LogError","LogWarn","LookAt","Lower","MakeVec3","Max",
             "Min","Mod","MouseButton","MouseButtonDown","MouseX","MouseY","MoveTowards","MoveTowardsValue","Mul","Neg",
             "Not","NotEquals","ObjectExists","ObjectPosition","Once","Or","OtherName","OtherTag","PingPong","PlaySound",
             "Pow","Print","Random","RandomRange","Raycast","Remap","Repeat","Repeat01","Rotate","Round","Select",
-            "SelfName","Sequence","SetActive","SetPosition","SetRotation","SetScale","SetText","SetVar","SetVelocity",
+            "SelfName","Sequence","SetOn","SetPosition","SetRotation","SetScale","SetText","SetVar","SetVelocity",
             "Sign","Sin","SmoothStep","Spawn","Sqrt","Sub","Tan","TextLength","Time","Timer","ToFixed","ToString",
-            "Toggle","Translate","Upper","Vec3Add","Vec3Distance","Vec3Dot","Vec3Length","Vec3Normalize","Vec3Scale",
+            "Toggle","MoveByXYZ","Upper","Vec3Add","Vec3Distance","Vec3Dot","Vec3Length","Vec3Normalize","Vec3Scale",
             "Vec3Sub","VecX","VecY","VecZ","VelX","VelY","Wait","Xor",
             // Third wave.
             "ForLoop","Gate","DoN","SwitchInt","RandomInt","Ceil","Asin","Acos","Deg2Rad","Rad2Deg","Frac",

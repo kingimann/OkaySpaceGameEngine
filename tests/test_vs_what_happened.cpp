@@ -16,10 +16,10 @@ int main() {
     CHECK(VsWhatHappened("GlMoveSideways", "", {"-3"}, 1) == "Moved 3 steps left");
     CHECK(VsWhatHappened("GlMoveForward", "", {"5"}, 1) == "Moved 5 steps forward");
     CHECK(VsWhatHappened("ScoreAdd", "", {"1"}, 1) == "Added 1 to the score");
-    CHECK(VsWhatHappened("SetActive", "", {"0"}, 1) == "Hid it");
-    CHECK(VsWhatHappened("SetActive", "", {"1"}, 1) == "Showed it");
+    CHECK(VsWhatHappened("SetOn", "", {"0"}, 1) == "Hid it");
+    CHECK(VsWhatHappened("SetOn", "", {"1"}, 1) == "Showed it");
     CHECK(VsWhatHappened("SetText", "", {"Hello!"}, 1) == "Showed the text \"Hello!\"");
-    CHECK(VsWhatHappened("Translate", "", {"0", "2", "0"}, 1) == "Moved by 0, 2, 0");
+    CHECK(VsWhatHappened("MoveByXYZ", "", {"0", "2", "0"}, 1) == "Moved by 0, 2, 0");
     CHECK(VsWhatHappened("MoveTowards", "Player", {"3"}, 1) == "Moved toward Player");
     CHECK(VsWhatHappened("GlJump", "", {}, 1) == "Jumped");
     CHECK(VsWhatHappened("Lose", "", {}, 1) == "The game is over: you lose");

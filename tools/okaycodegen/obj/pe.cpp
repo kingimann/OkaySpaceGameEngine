@@ -10,7 +10,7 @@ namespace okaycodegen {
 
 std::vector<unsigned char> linkPe(const std::vector<std::vector<unsigned char>>& coffObjects,
                                   const std::vector<PeImport>& imports, const std::string& entry, std::string& error,
-                                  std::uint64_t stackReserve) {
+                                  std::uint64_t stackReserve, const PeDebugRecord* debug, std::string* map) {
     std::vector<okayms::ObjectFile> objects;
     for (const std::vector<unsigned char>& bytes : coffObjects) {
         okayms::Result<okayms::ObjectFile> obj = okayms::read_coff(bytes.data(), bytes.size());
@@ -24,13 +24,19 @@ std::vector<unsigned char> linkPe(const std::vector<std::vector<unsigned char>>&
     options.entry = entry;
     options.subsystem = okayms::kSubsystemConsole;
     if (stackReserve) options.stack_reserve = stackReserve;
+    if (debug) {
+        options.debug = true;
+        options.debug_pdb_path = debug->pdbPath;
+        for (int i = 0; i < 16; ++i) options.debug_guid[i] = debug->guid[i];
+        options.debug_age = debug->age;
+    }
     for (const PeImport& i : imports) {
         okayms::ImportedSymbol s;
         s.dll = i.dll;
         s.name = i.name;
         options.imports.push_back(s);
     }
-    okayms::Result<std::vector<std::uint8_t>> linked = okayms::link_executable(objects, options);
+    okayms::Result<std::vector<std::uint8_t>> linked = okayms::link_executable(objects, options, map);
     if (!linked.ok()) {
         error = linked.error;
         return {};

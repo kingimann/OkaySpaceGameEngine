@@ -8,6 +8,7 @@
 #include <vector>
 #include "BuildSettingsModel.hpp"
 #include "imgui.h"
+#include "EditorWidgets.hpp"   // UiPx: the fixed widths here grow with the UI scale
 
 namespace oked {
 
@@ -15,8 +16,9 @@ namespace bsw {   // the small drawing helpers every Build Settings page uses (B
 inline void Tip(const char* t) { if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t); }
 inline void Header(const char* t) { ImGui::Spacing(); ImGui::TextDisabled("%s", t); ImGui::Separator(); }
 /// A text box on a fixed char array.
+/// `w` is the width at 100%: it grows with the UI scale (UiPx), so a hint that fits at 100% fits at 150% (editor UI audit item 12).
 template <std::size_t N> bool Text(const char* label, char (&buf)[N], const char* hint, float w = 300) {
-    ImGui::SetNextItemWidth(w);
+    ImGui::SetNextItemWidth(UiPx(w));
     return ImGui::InputTextWithHint(label, hint, buf, N);
 }
 }  // namespace bsw

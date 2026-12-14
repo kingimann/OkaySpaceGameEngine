@@ -1,0 +1,73 @@
+// The engine's object ids and component lists, written in OkayScript: a port of what GameObject does with them
+// (okayscript/engine/scene/component_lists.okay in the source tree; the release puts a copy beside this file,
+// scripts/build-windows-dist.sh). Component types are numbers here, each with a base type.
+// Run it with: Tools\okayscript.exe run examples\okayscript_scene\objects_demo.okay   (it prints objects_demo.out)
+// The engine itself still uses its C++ GameObject; tests/okayscript_compare/interop/component_lists_compare.cpp checks
+// that both give the same answers on 18,000 random steps. Our own code.
+import component_lists as cl
+
+var s = cl.NewStore()
+string_view[8] names = ["Component", "Transform", "Rigidbody", "Collider", "BoxCollider", "SphereCollider", "Light", "-"]
+int rigidbody = s.AddType(cl.COMPONENT)
+int collider = s.AddType(cl.COMPONENT)
+int box = s.AddType(collider)          // a BoxCollider is a Collider
+int sphere = s.AddType(collider)
+int light = s.AddType(cl.COMPONENT)
+
+function Show(ref cl.Store s, unsigned long id, string_view[8] names) {
+    int o = s.Find(id)
+    if (o < 0) {
+        print($"  object {id}: gone")
+        return
+    }
+    string line = $"  object {id}:"
+    for (int k = 0; k < s.Count(o); k++) { line = $"{line} {names[s.TypeOf(s.At(o, k)) as unsigned long]}#{s.At(o, k)}" }
+    print(line)
+}
+
+// Ids count up from 1 and every object starts with its Transform (component #1, #2, ...).
+unsigned long crate = s.Create()
+unsigned long lamp = s.Create()
+print("Two new objects:")
+Show(ref s, crate, names)
+Show(ref s, lamp, names)
+
+// A rule, as [RequireComponent]: a Rigidbody needs a Collider. Adding a Rigidbody adds a Collider first.
+s.AddRequirement(rigidbody, collider)
+int o = s.Find(crate)
+s.AddComponent(o, rigidbody)
+print("Crate after adding a Rigidbody (a Collider came first):")
+Show(ref s, crate, names)
+// A box collider is a Collider too, so the rule is already met when it is there.
+s.AddComponent(s.Find(lamp), box)
+s.AddComponent(s.Find(lamp), rigidbody)
+print("Lamp with a BoxCollider, then a Rigidbody (no extra Collider):")
+Show(ref s, lamp, names)
+print($"Lamp's first Collider: #{s.GetComponent(s.Find(lamp), collider)} (the BoxCollider)")
+// RequiredBy (the editor asks it before removing a component): which component needs this one. The rule names the
+// Collider type exactly, as the C++ compares it, so the crate's Collider is needed and the lamp's BoxCollider is not.
+print($"Crate's Collider is needed by: #{s.RequiredBy(s.Find(crate), s.GetComponent(s.Find(crate), collider))} (its Rigidbody)")
+print($"Lamp's BoxCollider is needed by: #{s.RequiredBy(s.Find(lamp), s.GetComponent(s.Find(lamp), box))} (none)")
+
+// [DisallowMultipleComponent]: a second Light gives back the first one.
+s.SetUnique(light)
+int first = s.AddComponent(s.Find(lamp), light)
+int second = s.AddComponent(s.Find(lamp), light)
+print($"Two Lights asked for: #{first} and #{second} (the same one)")
+
+// Order: the Transform stays first; the rest can be moved and arranged.
+s.MoveComponent(s.Find(lamp), first, -2)
+print("Lamp after moving the Light up two places:")
+Show(ref s, lamp, names)
+int[2] wanted = [s.GetComponent(s.Find(lamp), rigidbody), s.GetComponent(s.Find(lamp), cl.TRANSFORM)]
+s.ReorderComponents(s.Find(lamp), wanted)
+print("Lamp with the Rigidbody asked first (the Transform still leads):")
+Show(ref s, lamp, names)
+print($"Remove the Transform: {s.RemoveComponent(s.Find(lamp), s.GetComponent(s.Find(lamp), cl.TRANSFORM))}")
+
+// Destroyed objects are not found by id any more, and ids are never used again.
+s.StripToTransform(s.Find(crate))
+print("Crate destroyed:")
+Show(ref s, crate, names)
+unsigned long next = s.Create()
+print($"The next new object gets id {next}")

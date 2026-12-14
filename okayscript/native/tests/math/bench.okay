@@ -28,7 +28,7 @@ function main() {
     while (i < 4096) {
         double x = fns.Uniform(cfg.LO, cfg.HI)
         double y = fns.Uniform(cfg.LO, cfg.HI)
-        if (f >= 32) {
+        if (f >= 64) {
             xs[i] = fns.Bits32(x)
             ys[i] = fns.Bits32(y)
         } else {

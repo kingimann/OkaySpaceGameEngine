@@ -1,0 +1,44 @@
+// The browser's side of the hydration test (wasm32): the Board read from the page's state block, each counter's root
+// found by its marks, its button checked against the state and given a click handler that changes the counter's state
+// (hydrate.Live, so Patch sets the bound elements); nothing is drawn again.
+import counter_view as view
+import okay.json
+import okay.web as web
+import okay.web.hydrate as hydrate
+
+view.Board board = view.Board { counters = List<view.Counter>() }
+try {
+    board = try hydrate.State<view.Board>("okay-state")
+} catch (json.ReadError e) {
+    print($"no state: {json.Describe(e).AsStr()}")
+}
+long found = 0
+long agree = 0
+foreach (c in board.counters) {
+    web.Element root = hydrate.Root("counter", c.key.AsStr())
+    if (!root.Exists()) {
+        continue
+    }
+    found++
+    string selector = hydrate.Inside("counter", c.key.AsStr(), ".count")
+    web.Element button = web.Find(selector.AsStr())
+    string shown = button.Text()
+    string want = $"{c.count}"
+    if (shown.AsStr() == want.AsStr()) {
+        agree++
+    }
+    // reactive state: the handler counts on from the state it keeps (hydrate.Live) and Patch sets only the elements
+    // bound to the count (the button's text and its data-count); the label is bound too but does not change
+    hydrate.Live<view.Counter> live = hydrate.Live<view.Counter>("counter", c.key.AsStr(), c.Copy())
+    button.On("click", own () => {
+        view.Counter next = live.Now()
+        next.count = next.count + 1
+        string line = $"{next.key.AsStr()}: {next.count}"
+        unsigned long set = live.Set(next)
+        print($"{line.AsStr()}, {set} set")
+    })
+    hydrate.Done(root)
+}
+print($"state: {board.counters.Length()} counters, first label [{board.counters[0].label.AsStr()}]")
+print($"hydrated {found} of {board.counters.Length()}, the page agrees with the state for {agree}")
+web.Run()

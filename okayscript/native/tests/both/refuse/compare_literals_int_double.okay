@@ -1,0 +1,2 @@
+// `1 == 1.0` compares an int and a double (OS2012, design note 147).
+print(1 == 1.0)

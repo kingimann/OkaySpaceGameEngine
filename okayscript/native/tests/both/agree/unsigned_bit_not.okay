@@ -1,0 +1,1 @@
+unsigned int u = 5; print(~u); unsigned char c = 0; print(~c)

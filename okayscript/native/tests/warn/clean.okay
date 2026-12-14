@@ -1,0 +1,15 @@
+// A program with nothing to warn about prints nothing (design note 117).
+module clean
+import okay.math
+
+function Half(int v) -> int {
+    return v / 2
+}
+
+function main() {
+    int total = 0
+    for (int i = 0; i < 4; i++) {
+        total = total + Half(i)
+    }
+    print(math.Abs(total))
+}

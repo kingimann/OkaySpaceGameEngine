@@ -1,0 +1,52 @@
+module field_view_apart
+
+// design note 112: a method called on one field of a struct may take a view of a sibling field (`r.dec.Open(
+// r.bytes.Items())`): the call changes r.dec only, so the view's bytes cannot move while it runs.
+
+struct Decoder {
+    public long total
+    public List<unsigned char> seen
+    public function Open(ref this, unsigned char[] data) {
+        foreach (b in data) {
+            total += b as long
+            seen.Push(b)
+        }
+    }
+    public function Name(ref this, string_view s) {
+        total += s.length as long
+    }
+}
+
+struct Reader {
+    public List<unsigned char> bytes
+    public Decoder dec
+    public string label
+    public Decoder[2] pair
+}
+
+function Fill(ref Decoder d, unsigned char[] data) {
+    d.Open(data)
+}
+
+function main() {
+    Reader r = Reader { bytes = List<unsigned char>(), dec = Decoder { total = 0, seen = List<unsigned char>() },
+                        label = string("abc"), pair = [Decoder { total = 0, seen = List<unsigned char>() },
+                                                       Decoder { total = 0, seen = List<unsigned char>() }] }
+    r.bytes.Push(3)
+    r.bytes.Push(4)
+    // a method on a field, a view of a sibling field
+    r.dec.Open(r.bytes.Items())
+    print(r.dec.total)
+    print(r.dec.seen.Length())
+    // a string field's view
+    r.dec.Name(r.label.AsStr())
+    print(r.dec.total)
+    // `ref` to a field and a view of another, in a plain function call
+    Fill(ref r.dec, r.bytes.Items())
+    print(r.dec.total)
+    // two items of an array field at different constant indexes
+    r.pair[0].Open(r.pair[1].seen.Items())
+    r.pair[1].Open(r.bytes.Items())
+    r.pair[0].Open(r.pair[1].seen.Items())
+    print(r.pair[0].total)
+}

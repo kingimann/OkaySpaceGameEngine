@@ -1,0 +1,1 @@
+bad/const_generic_default_type.okay:3:30: error OS2020: a `const` type argument is a whole number known while compiling: a literal, a `const`, or arithmetic on them

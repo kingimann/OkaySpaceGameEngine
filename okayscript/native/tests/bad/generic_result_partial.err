@@ -1,0 +1,1 @@
+bad/generic_result_partial.okay:5:10: error OS2053: cannot tell what `B` is for `First`: write First<A, B>(..)

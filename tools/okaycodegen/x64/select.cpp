@@ -44,7 +44,7 @@ void refuse(Image& im, const std::string& why) {
 bool sysvOnlyBuiltin(const std::string& f) {
     return f == "__okay_setjmp" || f == "__okay_longjmp" || f == "syscall" || f == "__okay_sigreturn" ||
            (f.compare(0, 14, "__okay_atomic_") == 0) || f == "__okay_cpuid" || f == "__okay_xgetbv" ||
-           f == "__okay_tp_get" || f == "__okay_thread_start" || f == "__okay_spin_hint";
+           f == "__okay_tp_get" || f == "__okay_tp_get_gs" || f == "__okay_thread_start" || f == "__okay_spin_hint";
 }
 
 int homeOf(int v) {
@@ -120,6 +120,9 @@ const std::vector<unsigned char>* atomicCode(const std::string& f) {
         // __okay_tp_get(): the thread pointer, the first word of the thread's block at fs:0 (64 is the FS segment
         // prefix, ModRM 04 with SIB 25 an absolute disp32 of 0). The block's first word is its own address.
         {"__okay_tp_get", {0x64, 0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00}},
+        // __okay_tp_get_gs(): the same through GS (65), for a program whose C library owns FS (OkayScript's hosted
+        // programs set GS's base with arch_prctl(ARCH_SET_GS)).
+        {"__okay_tp_get_gs", {0x65, 0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00}},
         // __okay_spin_hint(): PAUSE (F3 90), for a loop that waits on a value another thread changes.
         {"__okay_spin_hint", {0xF3, 0x90}},
         // __okay_thread_start(flags rdi, stack top rsi, tid word rdx, entry rcx, argument r8): Linux clone (56) with
@@ -172,6 +175,7 @@ std::string atomicText(const std::string& f) {
         {"__okay_atomic_store4", "mov [rdi], esi"},
         {"__okay_atomic_store8", "mov [rdi], rsi"},
         {"__okay_tp_get", "mov rax, fs:[0]"},
+        {"__okay_tp_get_gs", "mov rax, gs:[0]"},
         {"__okay_spin_hint", "pause"},
         {"__okay_thread_start", "mov [rsi-16], rcx; mov [rsi-8], r8; sub rsi, 16; mov r10, rdx; mov eax, 56; syscall; "
                                 "test rax, rax; jnz 1f; xor ebp, ebp; pop rax; pop rcx; call rax; ud2; 1:"},
@@ -184,6 +188,7 @@ std::string atomicText(const std::string& f) {
 }
 
 int slotDisp(int reg) { return -8 * (reg + 1); }
+
 
 // The constant pool of the function being selected: the 8-byte float constants its instructions read, placed after its
 // return instruction (8-aligned, in .text, which is readable) and read rip-relative (sseRip). Each value once. The
@@ -248,18 +253,15 @@ void loadRcx(Image& im, const Operand& o) {
 }
 
 
-int slotCount(const Function& f) {
-    int n = f.params;
-    for (const Block& b : f.blocks) {
-        for (const Inst& in : b.code) {
-            if (in.dst >= n) n = in.dst + 1;
-            if (in.a.kind == Operand::Kind::Reg && in.a.reg >= n) n = in.a.reg + 1;
-            if (in.b.kind == Operand::Kind::Reg && in.b.reg >= n) n = in.b.reg + 1;
-            for (const Operand& arg : in.args) {
-                if (arg.kind == Operand::Kind::Reg && arg.reg >= n) n = arg.reg + 1;
-            }
-        }
-    }
+// One 8-byte slot per vreg (slotDisp), for every vreg the function names: the register homes' count (assignRegs counts
+// every operand, the float arguments and float parameters too), and never fewer than the parameters. A vreg seen only
+// as a float argument or float parameter once had no slot here, so its spill wrote over the first saved register's
+// place (a float parameter passed on to a call in a function with few other vregs; the Game UI's RingStep).
+int slotCount(const Function& f, const RegHomes& homes) {
+    int n = static_cast<int>(homes.home.size());
+    if (f.params > n) n = f.params;
+    for (int v : f.fpParams)
+        if (v + 1 > n) n = v + 1;
     return n;
 }
 
@@ -335,6 +337,18 @@ void fpWith(Image& im, const char* name, int prefix, int opcode, int reg, const 
         loadXmm(im, o, 1, width);
         sse(im, name, prefix, opcode, reg, 1);
     }
+}
+
+// The scalar SSE forms that write only the low lanes of their destination (CVTSI2SS/SD, CVTSS2SD, CVTSD2SS,
+// SQRTSS/SD) keep the rest of the register, so the CPU makes the result wait on the register's previous value; in a
+// loop that chains each step onto the last (Intel's and AMD's optimisation manuals on partial register writes). XORPS
+// of a register with itself is the zeroing idiom both recognise as having no input. Done for a home only (as for
+// CVTSI2SS/SD), and never when the operand is already in that register, whose value the instruction reads. Only the
+// upper lanes change, which no scalar float operation reads, so results stay bit for bit the same.
+void breakFpDep(Image& im, int acc, const Operand& o) {
+    if (acc == 0) return;
+    if (o.kind == Operand::Kind::Reg && fpHome(o.reg) == acc) return;
+    sse(im, "xorps", 0, 0x57, acc, acc);
 }
 
 // The register a float result is computed in: the result's home, or xmm0 when it has none or when the home is also
@@ -436,6 +450,101 @@ void aluWith(Image& im, Inst::Op op, int acc, const Operand& b) {
     }
     if (mul) imulReg(im, acc, r);
     else aluReg(im, rmOp, acc, r);
+}
+
+// Op::Bit (ir/ir.hpp; OkayScript design note 116): bit counts, byte order, rotates and the overflow tests. Worked out
+// in rax with rcx and rdx as scratch (no value lives in them), then stored. Only instructions every x86-64 processor
+// has (Intel SDM vol. 2: BSF, BSR, BSWAP, ROL, ROR, SETcc, CMOVcc, MUL, IMUL, and the flags ADD, SUB and the multiplies
+// leave). POPCNT, LZCNT and TZCNT came later than the first x86-64 processors (they are CPUID feature bits, SDM vol. 2
+// "CPUID"), and the executables run everywhere, so the count of 1 bits is summed in parallel inside the word instead:
+// pairs, then fours, then bytes, then the byte sums added by one multiply (the "counting bits set, in parallel"
+// method; Warren, Hacker's Delight, chapter 5).
+void emitBit(Image& im, const Inst& in) {
+    const Inst::BitOp k = bitOp(in);
+    auto raw = [&](const char* text, std::initializer_list<int> bytes) {
+        note(im, [&] { return std::string(text); });
+        for (int b : bytes) u8(im, b);
+    };
+    switch (k) {
+    case Inst::BitOp::Popcnt:
+        loadReg(im, Rax, in.a);
+        movReg(im, Rcx, Rax);  // x -= (x >> 1) & 0x55..: each pair of bits holds its count
+        shiftImm(im, Rcx, 5, 1);
+        movImm(im, Rdx, 0x5555555555555555LL);
+        aluReg(im, 0x21, Rcx, Rdx);
+        aluReg(im, 0x29, Rax, Rcx);
+        movReg(im, Rcx, Rax);  // x = (x & 0x33..) + ((x >> 2) & 0x33..): each four bits
+        shiftImm(im, Rcx, 5, 2);
+        movImm(im, Rdx, 0x3333333333333333LL);
+        aluReg(im, 0x21, Rcx, Rdx);
+        aluReg(im, 0x21, Rax, Rdx);
+        aluReg(im, 0x01, Rax, Rcx);
+        movReg(im, Rcx, Rax);  // x = (x + (x >> 4)) & 0x0f..: each byte
+        shiftImm(im, Rcx, 5, 4);
+        aluReg(im, 0x01, Rax, Rcx);
+        movImm(im, Rdx, 0x0f0f0f0f0f0f0f0fLL);
+        aluReg(im, 0x21, Rax, Rdx);
+        movImm(im, Rdx, 0x0101010101010101LL);  // the eight byte counts summed into the top byte
+        imulReg(im, Rax, Rdx);
+        shiftImm(im, Rax, 5, 56);
+        storeReg(im, in.dst, Rax);
+        return;
+    case Inst::BitOp::Clz:
+    case Inst::BitOp::Ctz:
+        // BSR / BSF give the index of the highest / lowest 1 bit and set ZF for 0 (the result is then undefined):
+        // CMOVZ puts in the value that makes the answer 64. 63 - index is index ^ 63 for 0..63, and 127 ^ 63 is 64.
+        loadReg(im, Rax, in.a);
+        movImm(im, Rdx, k == Inst::BitOp::Clz ? 127 : 64);
+        if (k == Inst::BitOp::Clz) raw("bsr rcx, rax", {0x48, 0x0F, 0xBD, modrm(3, Rcx, Rax)});
+        else raw("bsf rcx, rax", {0x48, 0x0F, 0xBC, modrm(3, Rcx, Rax)});
+        cmovReg(im, 0x4, Rcx, Rdx);
+        if (k == Inst::BitOp::Clz) aluImm(im, Rcx, 63, 6);
+        storeReg(im, in.dst, Rcx);
+        return;
+    case Inst::BitOp::Bswap:
+        loadReg(im, Rax, in.a);
+        raw("bswap rax", {0x48, 0x0F, 0xC8});
+        storeReg(im, in.dst, Rax);
+        return;
+    case Inst::BitOp::Rotl:
+    case Inst::BitOp::Rotr: {
+        const int ext = k == Inst::BitOp::Rotl ? 0 : 1;  // ROL /0, ROR /1 (the count is taken mod the width)
+        const bool wide = bitWidth(in) == 8;
+        loadReg(im, Rax, in.a);
+        if (in.b.kind == Operand::Kind::Imm) {
+            if (wide) shiftImm(im, Rax, ext, static_cast<int>(in.b.imm & 63));
+            else raw(ext ? "ror eax, imm" : "rol eax, imm", {0xC1, modrm(3, ext, Rax), static_cast<int>(in.b.imm & 31)});
+        } else {
+            loadRcx(im, in.b);
+            if (wide) shiftCl(im, Rax, ext);
+            else raw(ext ? "ror eax, cl" : "rol eax, cl", {0xD3, modrm(3, ext, Rax)});
+        }
+        if (!wide) raw("mov eax, eax", {0x89, modrm(3, Rax, Rax)});  // the upper half 0, whatever the count was
+        storeReg(im, in.dst, Rax);
+        return;
+    }
+    case Inst::BitOp::AddOv:
+    case Inst::BitOp::SubOv:
+        // the flags of the ADD or SUB itself: OF for signed, CF (a carry out, or a borrow) for unsigned
+        loadReg(im, Rax, in.a);
+        aluWith(im, k == Inst::BitOp::AddOv ? Inst::Op::Add : Inst::Op::Sub, Rax, in.b);
+        setccReg(im, in.uns ? 0x2 : 0x0, Rcx);
+        storeReg(im, in.dst, Rcx);
+        return;
+    case Inst::BitOp::MulOv:
+        // IMUL sets OF when the signed product does not fit 64 bits; MUL (rdx:rax = rax * rcx) when the high half is
+        // not 0
+        loadReg(im, Rax, in.a);
+        if (in.uns) {
+            loadRcx(im, in.b);
+            unaryF7(im, Rcx, 4);
+        } else {
+            aluWith(im, Inst::Op::Mul, Rax, in.b);
+        }
+        setccReg(im, 0x0, Rcx);
+        storeReg(im, in.dst, Rcx);
+        return;
+    }
 }
 
 // The same on the low 32 bits, the upper half of acc zero (fuseLow32).
@@ -610,7 +719,8 @@ int memIndex(Image& im, const Inst& in) {
 // Address folding (x86-64 addressing modes, Intel SDM vol. 2, 2.1.5: base + index * scale + disp32). In straight-line
 // code (a run of blocks, each entered only from the one before), a Load or Store whose address register was set once,
 // earlier in the run, by "a = b + c" (c a constant: a
-// displacement) or "a = b + i" / "a = b + (i << k)" (k up to 3: an index scaled by 1, 2, 4 or 8) reads b and i
+// displacement) or "a = b + i" / "a = b + (i << k)" (k up to 3: an index scaled by 1, 2, 4 or 8) / "a = b + j" with
+// "j = i + c" (an index plus a constant, as in text[i + 1]: i and c as index and displacement) reads b and i
 // itself, when neither changes in between; then the add and shift, read by nothing else, go. Runs on selection's own
 // copy of the function, before registers are assigned (the folded registers are then read at the memory access).
 void foldAddresses(Function& f) {
@@ -718,6 +828,13 @@ void foldAddresses(Function& f) {
                         sh.b.imm <= 3 && unchanged(sh.a.reg, static_cast<std::size_t>(s), p)) {
                         index = sh.a;
                         scale = 1 << sh.b.imm;
+                    } else if (sh.op == Inst::Op::Add && !sh.fp && !sh.low32 && plain(sh.a) && sh.a.reg != add.b.reg &&
+                               sh.b.kind == Operand::Kind::Imm && sh.b.imm >= -(1 << 20) && sh.b.imm <= (1 << 20) &&
+                               unchanged(sh.a.reg, static_cast<std::size_t>(s), p)) {
+                        // an index "i + c" set once, earlier in the run (text[i + 1], out[w + 2]): base + i + c, the
+                        // constant in the displacement
+                        index = sh.a;
+                        disp = sh.b.imm;
                     }
                 }
             } else {
@@ -963,6 +1080,8 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
             }
             movSlotRax(im, in.dst);
         } else {
+            // CVTSS2SD and CVTSD2SS write only the low lanes too: clear a home the source is not in, as above.
+            if (src != dstW) breakFpDep(im, acc, in.a);
             if (src <= 4 && dstW == 8) fpWith(im, "cvtss2sd", 0xF3, 0x5A, acc, in.a, src);
             else if (src == 8 && dstW <= 4) fpWith(im, "cvtsd2ss", 0xF2, 0x5A, acc, in.a, src);
             else loadXmm(im, in.a, acc, src);
@@ -975,6 +1094,7 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
     if (in.fp && in.op == Inst::Op::Sqrt) {
         // SQRTSS (F3 0F 51 /r) or SQRTSD (F2 0F 51 /r), Intel SDM vol. 2.
         const int acc = fpHome(in.dst) >= 0 ? fpHome(in.dst) : 0;
+        breakFpDep(im, acc, in.a);  // SQRTSS/SD keep the upper lanes as well
         fpWith(im, single ? "sqrtss" : "sqrtsd", scalarPrefix, 0x51, acc, in.a, in.extra);
         storeXmm(im, acc, in.dst, in.extra);
         return;
@@ -1221,6 +1341,9 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         storeReg(im, in.dst, in.op == Inst::Op::Div ? Rax : Rdx);
         break;
     }
+    case Inst::Op::Bit:
+        emitBit(im, in);
+        break;
     case Inst::Op::Neg:
     case Inst::Op::Not: {
         int acc = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
@@ -1545,7 +1668,11 @@ void emitMem(Image& im, const Inst& in, int localOff) {
     }
     case Inst::Op::LeaSym: {
         const int d = intRegOf(in.dst) >= 0 ? intRegOf(in.dst) : Rax;
-        leaRip(im, d, in.func);
+        if (in.tls) {
+            leaTls(im, d, in.func);
+        } else {
+            leaRip(im, d, in.func);
+        }
         storeReg(im, in.dst, d);
         break;
     }
@@ -1615,79 +1742,52 @@ int dwarfRegOf(int machine) {
 }
 
 void recordDebug(Image& im, const Function& f, std::size_t start, const std::vector<int>& localOff, const RegHomes& homes) {
-    Image::DebugFunc df;
-    df.name = f.debugName.empty() ? f.name : f.debugName;
-    df.start = start;
-    df.end = im.bytes.size();
-    df.file = f.debugFile;
-    df.line = f.debugLine;
-    dwarfOpBreg(df.frameBase, dwarfRegOf(Rbp), 0);
-    std::set<int> seen;
-    std::map<int, int> localAt;  // the value a Local makes -> its place below rbp
-    std::size_t k = 0;
-    auto see = [&](const Operand& o) {
-        if (o.kind == Operand::Kind::Reg) seen.insert(o.reg);
-    };
-    for (const Block& b : f.blocks)
-        for (const Inst& in : b.code) {
-            if (in.dst >= 0) seen.insert(in.dst);
-            see(in.a);
-            see(in.b);
-            for (const Operand& o : in.args) see(o);
-            for (const Operand& o : in.memArgs) see(o);
-            for (const Operand& o : in.fpArgs) see(o);
-            if (in.op == Inst::Op::Local && k < localOff.size()) localAt[in.dst] = localOff[k++];
-        }
-    for (int i = 0; i < f.params; ++i) seen.insert(i);
-    for (int r : f.fpParams) seen.insert(r);
-    const std::vector<char> vec = vectorRegs(f);
-    const auto ep = im.labels.find(f.name + "_epilogue");
-    const std::size_t epilogueAt = ep != im.labels.end() ? ep->second : im.bytes.size();
-    for (const DebugVar& v : f.debugVars) {
-        Image::DebugVarLoc d;
-        d.name = v.name;
-        d.type = v.type;
-        d.param = v.param;
-        d.line = v.line;
-        const int r = v.reg;
-        const bool vector = r >= 0 && static_cast<std::size_t>(r) < vec.size() && vec[static_cast<std::size_t>(r)];
-        if (r >= 0 && seen.count(r) && !vector) {
-            auto local = localAt.find(r);
-            if (v.indirect && local != localAt.end()) {
-                dwarfOpFbreg(d.loc, local->second);
-            } else if (intRegOf(r) >= 0 || fpHome(r) >= 0) {
-                if (intRegOf(r) >= 0) {
-                    if (v.indirect) dwarfOpBreg(d.loc, dwarfRegOf(intRegOf(r)), 0);
-                    else dwarfOpReg(d.loc, dwarfRegOf(intRegOf(r)));
-                } else if (!v.indirect) {
-                    dwarfOpReg(d.loc, 17 + fpHome(r));
-                }
-                // A home register holds the value only over its live interval (the allocator gives the register to
-                // other values outside it): the location is a list with that one range, from the instruction that
-                // starts the interval (the function's start for a parameter) to the end of the one that ends it.
-                const std::size_t ri = static_cast<std::size_t>(r);
-                const int b = ri < homes.liveBegin.size() ? homes.liveBegin[ri] : -2;
-                const int e = ri < homes.liveEnd.size() ? homes.liveEnd[ri] : -2;
-                if (b < -1 || e < 0 || static_cast<std::size_t>(e) >= im.instStarts.size()) {
-                    d.loc.clear();
-                } else {
-                    const bool param = r < f.params || std::find(f.fpParams.begin(), f.fpParams.end(), r) != f.fpParams.end();
-                    d.from = param || b <= 0 ? start : im.instStarts[static_cast<std::size_t>(b)];
-                    d.to = static_cast<std::size_t>(e) + 1 < im.instStarts.size() ? im.instStarts[static_cast<std::size_t>(e) + 1]
-                                                                              : epilogueAt;
-                    if (d.to <= d.from) d.loc.clear();
-                }
-            } else {
-                dwarfOpFbreg(d.loc, slotDisp(r));
-                if (v.indirect) dwarfOpDeref(d.loc);
-            }
-        }
-        df.vars.push_back(std::move(d));
-    }
-    im.debugFuncs.push_back(std::move(df));
+    DebugFrameMap map;
+    map.frameReg = dwarfRegOf(Rbp);
+    map.intReg = [](int v) { return intRegOf(v) >= 0 ? dwarfRegOf(intRegOf(v)) : -1; };
+    map.fpReg = [](int v) { return fpHome(v) >= 0 ? 17 + fpHome(v) : -1; };
+    map.slot = [](int v) { return slotDisp(v); };
+    recordDebugFunction(im, f, start, localOff, homes, map);
 }
 
 }  // namespace
+
+// d = the address of this thread's copy of the thread-local symbol `sym` (Inst::tls). Encodings from the Intel SDM vol. 2.
+//  - ELF (Linux, and the Windows stand-ins' ELF objects), the initial-exec model of the System V AMD64 psABI's TLS
+//    supplement: mov d, [rip + sym@gottpoff] (REX.W 8B /r, R_X86_64_GOTTPOFF: the linker puts the symbol's offset from
+//    the thread pointer there, or into the instruction when it makes a program); add d, fs:[0] (64 REX.W 03 /r, SIB 25
+//    disp32 0: the thread pointer's first word is its own address on x86-64).
+//  - COFF (Windows objects), the PE/COFF specification's .tls section: mov eax, [rip + _tls_index] (8B 05); mov rcx,
+//    gs:[0x58] (65 48 8B 0C 25 58 00 00 00: the TEB's ThreadLocalStoragePointer); mov rcx, [rcx + rax*8] (48 8B 0C C1:
+//    this module's TLS block); lea d, [rcx + sym@secrel] (REX.W 8D /r, mod 10 base rcx, IMAGE_REL_AMD64_SECREL).
+//    rax and rcx are the selection's scratch.
+void leaTls(Image& im, int d, const std::string& sym) {
+    if (im.coffTls) {
+        note(im, [&] {
+            return "mov eax, [rip+_tls_index]; mov rcx, gs:[0x58]; mov rcx, [rcx+rax*8]; lea " + r64(d) + ", [rcx+" + sym +
+                   "@secrel]";
+        });
+        u8(im, 0x8B);
+        u8(im, 0x05);
+        rel32(im, "_tls_index", FixKind::Pc32);
+        for (unsigned char c : {0x65, 0x48, 0x8B, 0x0C, 0x25, 0x58, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x0C, 0xC1}) u8(im, c);
+        u8(im, static_cast<unsigned>(0x48 | ((d & 8) ? 4 : 0)));
+        u8(im, 0x8D);
+        u8(im, static_cast<unsigned>(modrm(2, d, Rcx)));
+        rel32(im, sym, FixKind::SecRel32);
+        return;
+    }
+    note(im, [&] { return "mov " + r64(d) + ", [rip+" + sym + "@gottpoff]; add " + r64(d) + ", fs:[0]"; });
+    rexW(im, d, Rbp);
+    u8(im, 0x8B);
+    u8(im, static_cast<unsigned>(modrm(0, d, Rbp)));
+    rel32(im, sym, FixKind::TlsIe32);
+    u8(im, 0x64);
+    u8(im, static_cast<unsigned>(0x48 | ((d & 8) ? 4 : 0)));
+    u8(im, 0x03);
+    u8(im, static_cast<unsigned>(modrm(0, d, Rsp)));
+    for (unsigned char c : {0x25, 0x00, 0x00, 0x00, 0x00}) u8(im, c);
+}
 
 void selectFunction(Image& im, const Function& original, Target target) {
     Function f = original;
@@ -1718,7 +1818,7 @@ void selectFunction(Image& im, const Function& original, Target target) {
     curPoolOwner = f.name;
     std::size_t start = im.bytes.size();
     im.labels[f.name] = start;
-    int slots = slotCount(f);
+    int slots = slotCount(f, homes);
     int cursor = slots * 8;
     std::vector<int> localOff;
     for (const Block& b : f.blocks) {

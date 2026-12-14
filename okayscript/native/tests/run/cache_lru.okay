@@ -1,0 +1,76 @@
+module cache_lru
+import okay.cache
+
+// okay.cache (2026-12-12): an LRU cache with a size bound and expiry. Worked by hand:
+// - capacity 3: put a b c gives the order c b a (most recent first); get a gives a c b; put d drops b (the least recently
+//   used) giving d a c; put c again only moves it (c d a, nothing dropped); put e drops a (e c d); get b misses; remove
+//   d gives e c; put f, g drops c: g f e. Hits 2 (a, c), misses 1 (b), evictions 3 (b, a, c).
+// - expiry on a clock we give: an entry put at 0 living 100 ns is there at 99 and gone at 100; putting it again at 50
+//   moves its end to 150; an entry with no time to live never expires; PurgeExpired drops the expired ones.
+function Show(cache.Cache<string, long> c) {
+    string line = string("")
+    foreach (k in c.Keys()) {
+        if (line.Length() > 0) {
+            line.PushByte(32)
+        }
+        line.Append(k.AsStr())
+    }
+    print(line)
+}
+
+function main() {
+    var c = cache.Cache<string, long>(3)
+    c.Put(string("a"), 1)
+    c.Put(string("b"), 2)
+    c.Put(string("c"), 3)
+    Show(c)                                               // c b a
+    print(c.Get(string("a")) ?? -1)                       // 1
+    Show(c)                                               // a c b
+    print(c.Put(string("d"), 4))                          // true: b dropped
+    Show(c)                                               // d a c
+    print(c.Put(string("c"), 30))                         // false: updated
+    Show(c)                                               // c d a
+    print(c.Get(string("c")) ?? -1)                       // 30
+    print(c.Put(string("e"), 5))                          // true: a dropped
+    Show(c)                                               // e c d
+    print(c.Get(string("b")) ?? -1)                       // -1
+    print(c.Remove(string("d")))                          // true
+    print(c.Remove(string("d")))                          // false
+    Show(c)                                               // e c
+    c.Put(string("f"), 6)
+    c.Put(string("g"), 7)
+    Show(c)                                               // g f e
+    print($"hits {c.Hits()} misses {c.Misses()} evictions {c.Evictions()} length {c.Length()} of {c.Capacity()}")
+    print(c.Contains(string("f")))                        // true
+    Show(c)                                               // g f e: Contains does not move it
+    c.Clear()
+    print(c.Length())                                     // 0
+    Show(c)                                               // (empty line)
+    c.Put(string("h"), 8)
+    Show(c)                                               // h
+
+    // expiry, on a clock we give (nanoseconds)
+    var t = cache.Cache<long, string>(10, 100)
+    t.PutAt(1, string("one"), 0, 100)
+    t.PutAt(2, string("two"), 0, 0)                       // no time to live
+    t.PutAt(3, string("three"), 0, 100)
+    print(t.GetAt(1, 99) ?? string("gone"))              // one
+    print(t.GetAt(1, 100) ?? string("gone"))             // gone
+    print(t.ContainsAt(1, 100))                           // false
+    t.PutAt(3, string("three again"), 50, 100)            // ends at 150 now
+    print(t.GetAt(3, 120) ?? string("gone"))             // three again
+    print(t.GetAt(2, 1000000) ?? string("gone"))         // two
+    t.PutAt(4, string("four"), 0, 10)
+    t.PutAt(5, string("five"), 0, 20)
+    print(t.PurgeExpired(149))                            // 2: four and five
+    print(t.Length())                                     // 2
+    print(t.PurgeExpired(150))                            // 1: three
+    print($"expirations {t.Expirations()} hits {t.Hits()} misses {t.Misses()}")  // 4 3 1
+
+    // the real clock: no time to live given, nothing expires
+    var r = cache.Cache<long, long>(2)
+    r.Put(7, 49)
+    print(r.Get(7) ?? -1)                                 // 49
+    print(r.PutFor(8, 64, 1000000000000))                 // false
+    print(r.Get(8) ?? -1)                                 // 64
+}

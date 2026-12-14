@@ -348,6 +348,7 @@ int CmdAgent(const std::vector<std::string>& args, const std::string& project, c
         okay::account::detail::NapMs(5);
     }
     for (; shown < agent.log().size(); ++shown) std::cerr << agent.log()[shown] << "\n";
+    if (!agent.TokenReport().empty()) std::cerr << agent.TokenReport() << "\n";   // where the tokens went
     bool saved = false;
     if (cl.Has("save") && agent.state() == okay::automation::Agent::State::Done) {
         const okay::automation::Result r = okay::automation::Commands().Run(*h.host, "scene.save", Value::Obj());

@@ -1,0 +1,10 @@
+module thread_set_tp_object
+import okay.arch.linux_x64 as sys
+
+// In an object for a C or C++ program the C library owns the thread pointer (design note 96): threads and threadlocal
+// variables work there, but setting the thread pointer by hand is refused.
+public function Run() {
+    unsafe {
+        sys.SetThreadPointer(0)
+    }
+}

@@ -1,0 +1,1 @@
+bad/bit_function_args.okay:7:16: error OS2005: `math.SwapBytes` takes 1 argument, got 2

@@ -1,0 +1,16 @@
+server context: true
+mismatched key: refused: TLS
+missing chain: refused: TLS
+get: 200 secure GET /hello 
+post: 200 secure POST /up data
+streamed: 200000 bytes in parts of at most 4096
+plain http to a TLS server: refused
+untrusted CA: refused: certificate not trusted
+wrong host: refused: wrong host
+by IP address: 200 secure GET /ip 
+the system's store (no test CA in it): refused: certificate not trusted
+server answered 4 requests
+chunked over TLS: 500 bytes in 100 parts, done true
+openssl s_server: 200 hello over TLS from openssl
+
+openssl s_server, untrusted CA: refused: certificate not trusted

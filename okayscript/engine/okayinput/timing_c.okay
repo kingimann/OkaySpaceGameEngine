@@ -1,0 +1,34 @@
+module engine.okayinput.timing_c
+import engine.okayinput.timing as t
+
+// The C interface of timing.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The state
+// structs are the caller's (C layouts: Buffer {float since; bool has}, Coyote {float off; bool used, grounded}).
+//   void okay_input_buffer_press(Buffer* b);   void okay_input_buffer_update(Buffer* b, float dt)
+//   bool okay_input_buffer_pending(Buffer b, float window);   bool okay_input_buffer_consume(Buffer* b, float window)
+//   void okay_input_buffer_clear(Buffer* b)
+//   void okay_input_coyote_update(Coyote* c, bool grounded, float dt);   bool okay_input_coyote_can_use(Coyote c, float window)
+//   void okay_input_coyote_use(Coyote* c)
+// Our own code.
+
+function BufferPress(ref t.Buffer b) { t.BufferPress(ref b) }
+function BufferUpdate(ref t.Buffer b, float dt) { t.BufferUpdate(ref b, dt) }
+function BufferPending(t.Buffer b, float window) -> bool { return t.BufferPending(b, window) }
+function BufferConsume(ref t.Buffer b, float window) -> bool { return t.BufferConsume(ref b, window) }
+function BufferClear(ref t.Buffer b) { t.BufferClear(ref b) }
+function CoyoteUpdate(ref t.Coyote c, bool grounded, float dt) { t.CoyoteUpdate(ref c, grounded, dt) }
+function CoyoteCanUse(t.Coyote c, float window) -> bool { return t.CoyoteCanUse(c, window) }
+function CoyoteUse(ref t.Coyote c) { t.CoyoteUse(ref c) }
+
+export "C" "okay_input_buffer_" {
+    press = BufferPress
+    update = BufferUpdate
+    pending = BufferPending
+    consume = BufferConsume
+    clear = BufferClear
+}
+
+export "C" "okay_input_coyote_" {
+    update = CoyoteUpdate
+    can_use = CoyoteCanUse
+    use = CoyoteUse
+}

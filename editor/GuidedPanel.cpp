@@ -260,7 +260,7 @@ bool ParamWidget(const gd::ParamDef& p, gd::Recipe& r, bool* dragged = nullptr) 
     ImGui::PushID(p.id.c_str());
     bool done = false;
     double& v = r.params[p.id];
-    ImGui::SetNextItemWidth(220);
+    ImGui::SetNextItemWidth(oked::UiPx(220));
     switch (p.kind) {
         case gd::ParamDef::Kind::Float: {
             float f = (float)v;
@@ -314,7 +314,7 @@ bool DetailWidget(const gd::Template& t, gd::Recipe& pending, const gd::Recipe& 
         else { pending.params[gd::kDetailParam] = v; done = true; }
     };
     float pct = cur * 100.0f / 3.0f;
-    ImGui::SetNextItemWidth(220);
+    ImGui::SetNextItemWidth(oked::UiPx(220));
     if (ImGui::SliderFloat("Detail##slider", &pct, 0.0f, 100.0f, "%.0f%%")) pending.params[gd::kDetailParam] = pct * 3.0f / 100.0f;   // preview number only
     if (ImGui::IsItemDeactivatedAfterEdit()) { const float v = (float)pending.Param(gd::kDetailParam, 1); pending.params[gd::kDetailParam] = cur; choose(v); }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("0%% is simple blocky low poly, 100%% is the finest detail (smooth curves, trim, bolts, tread, window frames, fingers). The model is rebuilt when you let go.");
@@ -420,7 +420,7 @@ void DrawPartRow(Host& h, GameObject* go, MeshRenderer* mr, const gd::Template& 
         const std::vector<DesignChoice> choices = DesignsFor(t, *slot, s.stored);
         const std::string cur = s.stored.DesignFor(slot->id, p.id);
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(150);
+        ImGui::SetNextItemWidth(oked::UiPx(150));
         if (ImGui::BeginCombo("##design", DesignName(choices, cur).c_str())) {
             for (const auto& d : choices)
                 if (ImGui::Selectable(d.name.c_str(), d.id == cur)) {
@@ -531,10 +531,10 @@ void DrawCreate(Host& h) {
     ImGui::Spacing();
     ImGui::Checkbox("Solid (exact collider)##guidedcol", &s.collide);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add a Mesh Collider so the new model blocks and can be walked on. You can change it later on this page.");
-    ImGui::SetNextItemWidth(180);
+    ImGui::SetNextItemWidth(oked::UiPx(180));
     ImGui::InputText("Name##objname", s.objName, sizeof(s.objName));
     ImGui::SameLine();
-    if (ImGui::Button("Create##guided", ImVec2(110, 0))) {
+    if (ImGui::Button("Create##guided", ImVec2(oked::UiPx(110), 0))) {
         gd::Recipe r;
         if (s.userStart >= 0 && s.userStart < (int)s.userTemplates.size()) r = s.userTemplates[s.userStart].recipe;
         else r = gd::DefaultRecipe(t, s.startId);
@@ -693,7 +693,7 @@ void DrawCustomise(Host& h, GameObject* go, MeshRenderer* mr) {
                 }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Clear the path and click points on the ground. Each click rebuilds the model.");
             }
-            ImGui::SetNextItemWidth(80);
+            ImGui::SetNextItemWidth(oked::UiPx(80));
             ImGui::DragFloat("Snap to grid##pathsnap", &s.snap, 0.05f, 0.0f, 2.0f, "%.2f");
             if (s.pending.path.size() < 2) {
                 if (ImGui::SmallButton("Draw a path instead of a straight run##path")) {
@@ -707,7 +707,7 @@ void DrawCustomise(Host& h, GameObject* go, MeshRenderer* mr) {
                 for (int i = 0; i < (int)s.pending.path.size(); ++i) {
                     ImGui::PushID(i);
                     float xyz[3] = {s.pending.path[i].x, s.pending.path[i].y, s.pending.path[i].z};
-                    ImGui::SetNextItemWidth(260);
+                    ImGui::SetNextItemWidth(oked::UiPx(260));
                     if (ImGui::DragFloat3("##pt", xyz, 0.05f)) { s.pending.path[i] = {xyz[0], xyz[1], xyz[2]}; dragged = true; }
                     if (ImGui::IsItemDeactivatedAfterEdit()) commit = true;
                     ImGui::SameLine();
@@ -733,7 +733,7 @@ void DrawCustomise(Host& h, GameObject* go, MeshRenderer* mr) {
             ImGui::PushID(slot.id.c_str());
             const std::vector<DesignChoice> choices = DesignsFor(t, slot, s.pending);
             const std::string cur = s.pending.slotDesign.count(slot.id) ? s.pending.slotDesign.at(slot.id) : slot.designs.front().id;
-            ImGui::SetNextItemWidth(180);
+            ImGui::SetNextItemWidth(oked::UiPx(180));
             if (ImGui::BeginCombo(slot.name.c_str(), DesignName(choices, cur).c_str())) {
                 for (const auto& d : choices)
                     if (ImGui::Selectable(d.name.c_str(), d.id == cur)) {
@@ -782,9 +782,9 @@ void DrawCustomise(Host& h, GameObject* go, MeshRenderer* mr) {
     if (ImGui::CollapsingHeader("Variation and check##grp")) {
         static int s_seed = 1;
         static float s_strength = 0.15f;
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(oked::UiPx(110));
         ImGui::InputInt("Seed##rand", &s_seed);
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(oked::UiPx(160));
         ImGui::SliderFloat("How different##rand", &s_strength, 0.02f, 0.6f, "%.2f");
         if (ImGui::Button("Randomise within style")) {
             gd::Recipe next = gd::Randomise(t, s.stored, (uint32_t)s_seed, s_strength);
@@ -869,10 +869,10 @@ void DrawCustomise(Host& h, GameObject* go, MeshRenderer* mr) {
     if (ImGui::CollapsingHeader("My parts and templates##grp")) {
         ImGui::TextWrapped("Make your own part from faces you selected in Fix the surface (a post you reshaped, a new picket) and use it as a design for a kind of part. Or save this whole setup as a template.");
         const std::vector<int> sel = h.selectedFaces ? h.selectedFaces(go) : std::vector<int>();
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(oked::UiPx(160));
         ImGui::InputText("Part name##pn", S().partName, sizeof(S().partName));
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(140);
+        ImGui::SetNextItemWidth(oked::UiPx(140));
         const char* slotName = t.slots[std::min<int>(S().partSlot, (int)t.slots.size() - 1)].name.c_str();
         if (ImGui::BeginCombo("Fits##ps", slotName)) {
             for (int i = 0; i < (int)t.slots.size(); ++i) if (ImGui::Selectable(t.slots[i].name.c_str(), i == S().partSlot)) S().partSlot = i;
@@ -892,7 +892,7 @@ void DrawCustomise(Host& h, GameObject* go, MeshRenderer* mr) {
         }
         ImGui::EndDisabled();
         if (sel.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Select faces first: Fix the surface page, Edit mode (Tab), Face mode, click faces.");
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(oked::UiPx(160));
         ImGui::InputText("Template name##tn", S().saveName, sizeof(S().saveName));
         ImGui::SameLine();
         if (ImGui::Button("Save as template")) {

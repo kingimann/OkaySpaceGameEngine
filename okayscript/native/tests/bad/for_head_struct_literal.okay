@@ -1,0 +1,11 @@
+module bad_for_head
+
+struct P {
+    public int n
+}
+
+function main() {
+    for i in 0..P { n = 2 }.n {
+        print(i)
+    }
+}

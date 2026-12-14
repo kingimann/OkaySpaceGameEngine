@@ -1,0 +1,15 @@
+module b
+
+interface Ranked<T: Ordered> {
+    function At(this, unsigned long i) -> T
+}
+
+struct Point {
+    public int x
+}
+
+function Use(Ranked<Point> r) {
+}
+
+function main() {
+}

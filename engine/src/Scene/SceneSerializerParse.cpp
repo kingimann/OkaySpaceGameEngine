@@ -232,6 +232,7 @@
 #include <algorithm>
 #include <vector>
 #include "SceneSerializerInternal.hpp"
+#include "okay/Modeling/Multires.hpp"
 
 namespace okay {
 namespace sceneser {
@@ -467,6 +468,9 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
             else { g.Clear(); }
             if (!g.Baked()) g.Clear();
             if (clear) scene.renderSettings.probes = g;
+        } else if (token == "probegridgpu") {
+            int on = 0; in >> on;
+            if (clear) scene.renderSettings.probes.realtime = on != 0;
         } else if (token == "lightunits") {
             int on = 1; in >> on;
             if (clear) scene.renderSettings.autoBrightness = (on != 0);
@@ -488,6 +492,17 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                 rs.skyMode = v.skyMode; rs.skySunDisc = v.skySunDisc; rs.skySunHalo = v.skySunHalo; rs.skyHaze = v.skyHaze;
                 rs.cloudCover = v.cloudCover; rs.cloudDensity = v.cloudDensity; rs.cloudSpeed = v.cloudSpeed; rs.cloudScale = v.cloudScale;
             }
+        } else if (token == "skyair") {
+            int on = 1;
+            Scene::RenderSettings v;
+            in >> on >> v.skySunStrength >> v.skyGroundAlbedo.r >> v.skyGroundAlbedo.g >> v.skyGroundAlbedo.b;
+            if (clear) {
+                auto& rs = scene.renderSettings;
+                rs.skyAtmosphere = on != 0;
+                rs.skySunStrength = std::max(v.skySunStrength, 0.0f);
+                rs.skyGroundAlbedo = Color{std::clamp(v.skyGroundAlbedo.r, 0.0f, 1.0f), std::clamp(v.skyGroundAlbedo.g, 0.0f, 1.0f),
+                                           std::clamp(v.skyGroundAlbedo.b, 0.0f, 1.0f), 1.0f};
+            }
         } else if (token == "post") {
             Scene::RenderSettings::PostSettings p;
             int bloom = 0, grading = 0, fxaa = 0, ssao = 0, dof = 0;
@@ -498,6 +513,20 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
             p.bloom = bloom != 0; p.grading = grading != 0; p.fxaa = fxaa != 0; p.ssao = ssao != 0; p.dof = dof != 0;
             if (p.tonemap < 0 || p.tonemap > 2) p.tonemap = Scene::RenderSettings::PostSettings::TonemapACES;
             if (clear) scene.renderSettings.post = p;
+        } else if (token == "postcam") {
+            KvIn k(in);
+            if (clear) {
+                auto& p = scene.renderSettings.post;
+                k.b("ae", p.autoExposure); k.f("aeEv", p.exposureCompensation); k.f("aeSpeed", p.adaptationSpeed);
+                k.str("lut", p.gradingLut); k.f("lutStr", p.lutStrength); k.f("fstop", p.dofFStop); k.f("focal", p.dofFocalLength);
+                k.f("sensor", p.dofSensorHeight); k.b("mblur", p.motionBlur); k.f("shutter", p.motionBlurShutter);
+                k.f("grain", p.filmGrain); k.f("grainSize", p.grainSize); k.b("flare", p.lensFlare); k.f("flareStr", p.lensFlareStrength);
+                auto fin = [](float& v, float lo, float hi, float def) { v = std::isfinite(v) ? std::min(hi, std::max(lo, v)) : def; };
+                fin(p.exposureCompensation, -10.0f, 10.0f, 0.0f); fin(p.adaptationSpeed, 0.0f, 100.0f, 1.5f);
+                fin(p.lutStrength, 0.0f, 1.0f, 1.0f); fin(p.dofFStop, 0.0f, 128.0f, 0.0f); fin(p.dofFocalLength, 1.0f, 2000.0f, 50.0f);
+                fin(p.dofSensorHeight, 1.0f, 200.0f, 24.0f); fin(p.motionBlurShutter, 0.0f, 1.0f, 0.5f);
+                fin(p.filmGrain, 0.0f, 1.0f, 0.0f); fin(p.grainSize, 0.5f, 8.0f, 1.0f); fin(p.lensFlareStrength, 0.0f, 4.0f, 1.0f);
+            }
         } else if (token == "postq") {
             float soft = 0.0f, power = 1.0f;
             in >> soft >> power;
@@ -571,6 +600,9 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                 else if (field == "uiorder") { in >> go->uiDrawOrder; }
                 else if (field == "srcscene") { go->sourceScene = ReadQuoted(in); }
                 else if (field == "prefab") { go->prefabSource = ReadQuoted(in); }
+                else if (field == "modelrecipe") { go->modelRecipe = ReadQuoted(in); }
+                else if (field == "modelcurve") { go->modelCurve = ReadQuoted(in); }
+                else if (field == "modelconstraints") { go->modelConstraints = ReadQuoted(in); }
                 else if (field == "parent") { int p = -1; in >> p; if (p >= 0) parentLinks.push_back({idx, p}); }
                 else if (field == "transform") {
                     Vec3 p, s; Quat q;
@@ -810,6 +842,29 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         int sl = 0; in >> sl;
                         mr->mesh.triSlot.push_back(sl < 0 ? 0 : (sl > 255 ? 255 : sl));
                     }
+                } else if (field == "meshparts") {
+                    // Per-triangle part id (-1 = none); ignored later if the count doesn't match.
+                    auto* mr = LastOf(go->GetComponents<MeshRenderer>());
+                    if (!mr) mr = go->AddComponent<MeshRenderer>();
+                    int pc = 0; in >> pc;
+                    if (!in || !countOk(pc, 1)) return bad("meshparts: bad count");
+                    mr->mesh.triPart.clear();
+                    mr->mesh.triPart.reserve(pc > 0 ? pc : 0);
+                    for (int i = 0; i < pc && in; ++i) {
+                        int p = -1; in >> p;
+                        mr->mesh.triPart.push_back(p < -1 ? -1 : (p > (1 << 20) ? -1 : p));
+                    }
+                } else if (field == "meshpartname") {
+                    // One part's name: its number, then the rest of the line.
+                    auto* mr = LastOf(go->GetComponents<MeshRenderer>());
+                    if (!mr) mr = go->AddComponent<MeshRenderer>();
+                    int idx = -1; in >> idx;
+                    std::string rest; std::getline(in, rest);
+                    if (!in && !in.eof()) return bad("meshpartname: bad line");
+                    if (idx < 0 || idx > (1 << 16)) return bad("meshpartname: bad part number");
+                    const std::size_t at = rest.find_first_not_of(' ');
+                    if ((int)mr->mesh.partNames.size() <= idx) mr->mesh.partNames.resize((std::size_t)idx + 1);
+                    mr->mesh.partNames[(std::size_t)idx] = at == std::string::npos ? std::string() : rest.substr(at);
                 } else if (field == "meshbevelw") {
                     auto* mr = LastOf(go->GetComponents<MeshRenderer>());
                     if (!mr) mr = go->AddComponent<MeshRenderer>();
@@ -817,6 +872,21 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     if (!in || bn < 0 || !countOk(bn, 6)) return bad("meshbevelw: bad count");
                     mr->mesh.bevelWeights.clear();
                     for (int i = 0; i < bn && in; ++i) { EdgeCrease c; in >> c.a >> c.b >> c.w; if (c.a >= 0 && c.b >= 0 && std::isfinite(c.w) && c.w > 0.0f) { c.w = std::min(c.w, 1.0f); mr->mesh.bevelWeights.push_back(c); } }
+                } else if (field == "meshmask") {
+                    auto* mr = LastOf(go->GetComponents<MeshRenderer>());
+                    if (!mr) mr = go->AddComponent<MeshRenderer>();
+                    int mn = 0; in >> mn;
+                    if (!in || mn < 0 || !countOk(mn, 1)) return bad("meshmask: bad count");
+                    mr->mesh.sculptMask.assign((std::size_t)mn, 0.0f);
+                    for (int i = 0; i < mn && in; ++i) { float v = 0; in >> v; mr->mesh.sculptMask[(std::size_t)i] = std::isfinite(v) ? std::min(std::max(v, 0.0f), 1.0f) : 0.0f; }
+                } else if (field == "meshmultires") {
+                    auto* mr = LastOf(go->GetComponents<MeshRenderer>());
+                    if (!mr) mr = go->AddComponent<MeshRenderer>();
+                    std::string rest; std::getline(in, rest);
+                    auto stack = std::make_shared<modeling::Multires>();
+                    std::string why;
+                    if (!modeling::MultiresFromText(rest, *stack, &why)) return bad("meshmultires: " + why);
+                    mr->mesh.multires = std::move(stack);
                 } else if (field == "meshcreases") {
                     auto* mr = LastOf(go->GetComponents<MeshRenderer>());
                     if (!mr) mr = go->AddComponent<MeshRenderer>();
@@ -1345,6 +1415,55 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         int p = in.peek();
                         if (std::isdigit(p) || p == '-' || p == '.') in >> mr->metallic;
                     }
+                } else if (field == "rough") {
+                    if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
+                        float r = -1.0f;
+                        in >> r;
+                        mr->roughness = (std::isfinite(r) && r >= 0.0f) ? std::min(r, 1.0f) : -1.0f;
+                    }
+                } else if (field == "matx") {
+                    if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
+                        KvIn k(in);
+                        k.f("coat", mr->clearCoat); k.f("coatRough", mr->clearCoatRoughness); k.col("sheen", mr->sheenColor);
+                        k.f("sheenRough", mr->sheenRoughness); k.f("sss", mr->subsurface); k.col("sssCol", mr->subsurfaceColor);
+                        k.f("sssRad", mr->subsurfaceRadius);   // round 13: held to 0..0.5 m (a NaN: the default)
+                        mr->subsurfaceRadius = std::isfinite(mr->subsurfaceRadius) ? std::min(0.5f, std::max(0.0f, mr->subsurfaceRadius)) : 0.01f;
+                        k.f("thick", mr->thickness); k.f("aniso", mr->anisotropy); k.f("anisoRot", mr->anisotropyRotation);
+                        k.f("emisStr", mr->emissiveStrength);
+                        k.f("nits", mr->emissiveNits);
+                        k.f("trans", mr->transmission); k.f("ior", mr->ior); k.col("attCol", mr->attenuationColor);
+                        k.f("attDist", mr->attenuationDistance);
+                        k.str("coatMap", mr->clearCoatMap); k.str("coatRoughMap", mr->clearCoatRoughnessMap);
+                        k.str("sheenMap", mr->sheenColorMap); k.str("sheenRoughMap", mr->sheenRoughnessMap);
+                        k.str("anisoMap", mr->anisotropyMap);
+                        if (!std::isfinite(mr->transmission)) mr->transmission = 0.0f;
+                        mr->transmission = std::min(1.0f, std::max(0.0f, mr->transmission));
+                        if (!std::isfinite(mr->ior) || mr->ior < 1.0f) mr->ior = 1.5f;
+                        if (!std::isfinite(mr->attenuationDistance) || mr->attenuationDistance < 0.0f) mr->attenuationDistance = 0.0f;
+                        auto clamp01 = [](float& v) { v = std::isfinite(v) ? std::min(1.0f, std::max(0.0f, v)) : 0.0f; };
+                        clamp01(mr->clearCoat); clamp01(mr->clearCoatRoughness); clamp01(mr->sheenRoughness); clamp01(mr->subsurface);
+                        mr->anisotropy = std::isfinite(mr->anisotropy) ? std::min(1.0f, std::max(-1.0f, mr->anisotropy)) : 0.0f;
+                        if (!std::isfinite(mr->thickness) || mr->thickness < 0.0f) mr->thickness = 0.1f;
+                        if (!std::isfinite(mr->anisotropyRotation)) mr->anisotropyRotation = 0.0f;
+                        if (!std::isfinite(mr->emissiveStrength) || mr->emissiveStrength < 0.0f) mr->emissiveStrength = 1.0f;
+                        if (!std::isfinite(mr->emissiveNits) || mr->emissiveNits < 0.0f) mr->emissiveNits = 0.0f;
+                    }
+                } else if (field == "relief") {   // round 11: the height picture (parallax occlusion mapping)
+                    if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
+                        KvIn k(in);
+                        float shadows = 1.0f, clip = 0.0f;
+                        k.str("map", mr->heightMap); k.f("scale", mr->heightScale); k.f("shadows", shadows); k.f("clip", clip);
+                        if (!std::isfinite(mr->heightScale)) mr->heightScale = 0.05f;
+                        mr->heightScale = std::min(0.5f, std::max(0.0f, mr->heightScale));
+                        mr->heightShadows = !(shadows == 0.0f);
+                        mr->heightClipEdges = clip > 0.5f;
+                    }
+                } else if (field == "cutout") {   // round 12: a cut-out material (MeshRenderer::alphaCutoff)
+                    if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
+                        KvIn k(in);
+                        k.f("level", mr->alphaCutoff);
+                        mr->alphaCutoff = std::isfinite(mr->alphaCutoff) ? std::min(1.0f, std::max(0.0f, mr->alphaCutoff)) : 0.0f;
+                    }
                 } else if (field == "specmap") {
                     if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
                         in >> std::ws;
@@ -1430,7 +1549,8 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     k.f("w", m.width); k.i("seg", m.segments); k.f("ang", m.angle);
                     k.str("tgt", m.target); k.i("op", m.boolOp); k.f("vox", m.voxel); k.f("cell", m.cellSize);
                     k.f("str", m.strength); k.f("freq", m.frequency); k.i("seed", m.seed); k.b("bw", m.useBevelWeights);
-                    if (m.type == MeshModifier::Type::CurveArray) {
+                    if (m.type >= MeshModifier::Type::Weld) { k.f("dist", m.distance); k.i("it", m.iterations); k.f("fac", m.factor); k.i("mode", m.mode); k.str("parts", m.parts); }
+                    if (m.type == MeshModifier::Type::CurveArray || m.type == MeshModifier::Type::Lattice) {
                         k.b("align", m.align);
                         std::string pts; k.str("path", pts);
                         std::stringstream ps(pts); std::string one;
@@ -1456,6 +1576,14 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         li->unit = unit == 1 ? Light::Unit::RealWorld : Light::Unit::Simple;
                         in >> std::ws;
                         if (in.peek() == '"') li->cookie = ReadQuoted(in);
+                    }
+                } else if (field == "lightsize") {
+                    if (auto* li = LastOf(go->GetComponents<Light>())) {
+                        float r = 0.0f, len = 0.0f;
+                        in >> r >> len;
+                        // (a hand-edited file: no negative, endless or not-a-number size)
+                        li->sourceRadius = std::isfinite(r) ? std::min(std::max(r, 0.0f), 100.0f) : 0.0f;
+                        li->sourceLength = std::isfinite(len) ? std::min(std::max(len, 0.0f), 1000.0f) : 0.0f;
                     }
                 } else if (field == "groundshadow") {
                     if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
@@ -5115,11 +5243,33 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                             }
                         }
                     }
-                } else if (field == "particlesterrain") {
+                } else if (field == "particlesterrain" || field == "particlesseen") {   // (round 16: collideSeen)
                     auto* ps = LastOf(go->GetComponents<ParticleSystem>());   // the one the `particles` record above made
                     if (!ps) ps = go->AddComponent<ParticleSystem>();
                     int on = 0; in >> on;
-                    ps->collideTerrain = (on != 0);
+                    (field == "particlesterrain" ? ps->collideTerrain : ps->collideSeen) = (on != 0);
+                } else if (field == "particleslight") {
+                    auto* ps = LastOf(go->GetComponents<ParticleSystem>());   // the one the `particles` record above made
+                    if (!ps) ps = go->AddComponent<ParticleSystem>();
+                    float lit = 1.0f, soft = 0.3f; int sh = 1;
+                    in >> lit >> sh >> soft;
+                    ps->lighting = std::isfinite(lit) ? std::min(std::max(lit, 0.0f), 1.0f) : 1.0f;
+                    ps->receiveShadows = (sh != 0);
+                    ps->softness = std::isfinite(soft) ? std::min(std::max(soft, 0.0f), 100.0f) : 0.3f;
+                } else if (field == "particlessheet") {   // round 15: a flipbook (ParticleSystem::sheetColumns ..)
+                    auto* ps = LastOf(go->GetComponents<ParticleSystem>());   // the one the `particles` record above made
+                    if (!ps) ps = go->AddComponent<ParticleSystem>();
+                    int cols = 1, rows = 1, blend = 1; float cyc = 1.0f;
+                    in >> cols >> rows >> cyc >> blend;
+                    ps->sheetColumns = std::min(std::max(cols, 1), 64);
+                    ps->sheetRows = std::min(std::max(rows, 1), 64);
+                    ps->sheetCycles = std::isfinite(cyc) && cyc > 0.0f ? std::min(cyc, 1000.0f) : 1.0f;
+                    ps->sheetBlend = (blend != 0);
+                } else if (field == "particlesshadow") {   // round 12: ParticleSystem::castShadows
+                    auto* ps = LastOf(go->GetComponents<ParticleSystem>());   // the one the `particles` record above made
+                    if (!ps) ps = go->AddComponent<ParticleSystem>();
+                    int on = 1; in >> on;
+                    ps->castShadows = (on != 0);
                 } else if (field == "particleswind") {
                     auto* ps = LastOf(go->GetComponents<ParticleSystem>());   // the one the `particles` record above made
                     if (!ps) ps = go->AddComponent<ParticleSystem>();
@@ -5390,6 +5540,10 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     k.f("spacing", sm->spacing);
                     k.f("msx", sm->meshScale.x); k.f("msy", sm->meshScale.y); k.f("msz", sm->meshScale.z);
                     k.b("fit", sm->stretchToFit); k.b("collider", sm->generateCollider);
+                    // Only its settings are saved, so the mesh line before it made a placeholder: build the real
+                    // geometry now when the curve is on this object and already read (a road from world.road), so
+                    // the scene reads back to the same text and draws the road at once, not a cube.
+                    if (sm->spline.empty() && go->GetComponent<Spline>() && go->GetComponent<MeshRenderer>()) sm->Rebuild();
                 } else if (field == "splineinstancer") {
                     auto* si = go->AddComponent<SplineInstancer>();
                     KvIn k(in);

@@ -1,1 +1,0 @@
-bad/thread_threads_object.okay:9:19: error OS2087: threads are not done yet in an object for a C or C++ program (--emit obj): the host's C library owns the thread pointer there

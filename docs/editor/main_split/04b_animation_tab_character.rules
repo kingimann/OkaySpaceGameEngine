@@ -1,0 +1,77 @@
+# Move 4, part 2 of the editor/main.cpp split (docs/engine/modularization_plan.md Part B): section 33's first half, the
+# live built-in animation preview, the timeline widgets the Animation tab's editors share (the Timeline window uses them
+# too), the Character clip editor (DrawCharacterAnim and its drafts), the embedded 3D preview (DrawAnimPreview) and the
+# clip sampler (ApplyClipToTransform) -> editor/AnimationTabCharacter.cpp, declared in editor/AnimationTab.hpp.
+# The Animation window's Export / Import clip picker answers (g_animExportPick, g_animImportPick) moved with it.
+# Check it with (the parent of the move 4b commit):
+#   python3 scripts/check_pure_move.py --base <move 4b commit>~1 --head <move 4b commit> --source editor/main.cpp \
+#       --dest editor/AnimationTab.hpp --dest editor/AnimationTabCharacter.cpp \
+#       --rules docs/editor/main_split/04b_animation_tab_character.rules
+# MainShared.hpp is not a --dest because lines leave it (the checker fails any removal from a destination). Its change,
+# checked by hand (git diff): the declarations that part 1 and earlier moves put there for this code (the timeline
+# widgets, the previews, DrawAnimPreview, DrawCharacterAnim, ApplyClipToTransform, the onion-skin lines,
+# AddAnimationsFromFilesUI) moved unchanged to AnimationTab.hpp (they are the `add:` lines in the last group below);
+# it gained the declarations of g_view3DTex and Render3DTexture (main.cpp), which the 3D preview uses.
+# AnimatorWindow.cpp and TimelineWindow.cpp include AnimationTab.hpp for the declarations that left MainShared.hpp.
+
+# Names main.cpp uses (main's preview tick, the Inspector's "Edit" clip button): `static` dropped, declared in AnimationTab.hpp.
+change: static EditorState* g_previewEd = nullptr;   // the editor whose scene the preview lives in (set in main) ==> EditorState* g_previewEd = nullptr;   // the editor whose scene the preview lives in (set in main)
+change: static bool CharacterInScene(Character* ch) { ==> bool CharacterInScene(Character* ch) {
+change: static int        g_livePrevAnim = 1; ==> int        g_livePrevAnim = 1;
+change: static float      g_livePrevT    = 0.0f; ==> float      g_livePrevT    = 0.0f;
+change: static float      g_livePrevSpeed = 1.0f; ==> float      g_livePrevSpeed = 1.0f;
+change: static std::string g_livePrevClip;          // a clip (the Character's or the default library's) instead of g_livePrevAnim ==> std::string g_livePrevClip;          // a clip (the Character's or the default library's) instead of g_livePrevAnim
+change: static std::vector<LivePrevBase> g_livePrevBase;   // retargeted rig bind snapshot ==> std::vector<LivePrevBase> g_livePrevBase;   // retargeted rig bind snapshot
+change: static const AnimClip* BodyClip(Character* ch, const std::string& name) { ==> const AnimClip* BodyClip(Character* ch, const std::string& name) {
+change: static std::unordered_map<std::string, AnimDraft> g_animDrafts; ==> std::unordered_map<std::string, AnimDraft> g_animDrafts;
+change: static std::string AnimDraftKey(GameObject* go) { ==> std::string AnimDraftKey(GameObject* go) {
+change: static void PushAnimDraftUndo(EditorState& ed, const std::string& key, const AnimDraft& before) { ==> void PushAnimDraftUndo(EditorState& ed, const std::string& key, const AnimDraft& before) {
+# Two types main.cpp needs whole (struct AnimDraft, struct LivePrevBase) moved into AnimationTab.hpp, with the engine
+# names spelt out (the header has no `using namespace`).
+change: struct LivePrevBase { GameObject* go; Vec3 p; Quat r; Vec3 s; }; ==> struct LivePrevBase { okay::GameObject* go; okay::Vec3 p; okay::Quat r; okay::Vec3 s; };
+change: AnimClip clip; ==> okay::AnimClip clip;
+change: std::vector<Vec3> pose;      // the pose being authored at the playhead ==> std::vector<okay::Vec3> pose;      // the pose being authored at the playhead
+change: Vec3  root{0, 0, 0};         // the body offset being authored (rig units; keyed onto the root track) ==> okay::Vec3  root{0, 0, 0};         // the body offset being authored (rig units; keyed onto the root track)
+change: std::vector<Vec3> previewed; int previewFrame = -1;   // the pose last sent to the rig: a part the gizmo turned since differs ==> std::vector<okay::Vec3> previewed; int previewFrame = -1;   // the pose last sent to the rig: a part the gizmo turned since differs
+
+# AnimationTab.hpp: the declarations of those names (the definitions moved unchanged).
+add: ^extern okay::editor::EditorState\* g_previewEd;$
+add: ^bool CharacterInScene\(okay::Character\* ch\);$
+add: ^extern int g_livePrevAnim;$
+add: ^extern float g_livePrevT;$
+add: ^extern float g_livePrevSpeed;$
+add: ^extern std::string g_livePrevClip;$
+add: ^extern std::vector<LivePrevBase> g_livePrevBase;$
+add: ^const okay::AnimClip\* BodyClip\(okay::Character\* ch, const std::string& name\);$
+add: ^extern std::unordered_map<std::string, AnimDraft> g_animDrafts;$
+add: ^std::string AnimDraftKey\(okay::GameObject\* go\);$
+add: ^void PushAnimDraftUndo\(okay::editor::EditorState& ed, const std::string& key, const AnimDraft& before\);$
+add: ^namespace okay \{ class Character; class AnimationClip; class Transform; class GameObject; \}$
+
+# The declarations that moved from MainShared.hpp to AnimationTab.hpp unchanged (see the second check above).
+add: ^bool AnimGlyphButton\(const char\* id, int kind, const char\* tip, bool active, ImU32 activeCol = 0\);$
+add: ^int AnimTransport\(bool playing\);$
+add: ^struct AnimTimeView \{ float start = 0\.0f, len = 0\.0f; \};$
+add: ^void AnimTimeViewFit\(AnimTimeView& v, float clipLen\);$
+add: ^void AnimTimeViewInput\(AnimTimeView& v, float pxPerSec, float mouseT\);$
+add: ^void AnimDrawRuler\(ImDrawList\* dl, ImVec2 o, float W, float h, float gridBottom,$
+add: ^ +const AnimTimeView& v, float pad, float clipLen, int fps\);$
+add: ^void AnimDrawPlayhead\(ImDrawList\* dl, float x, float top, float bottom, bool recording\);$
+add: ^void AnimDrawDiamond\(ImDrawList\* dl, ImVec2 c, float r, ImU32 col, bool filled, bool hot, bool selected, bool atHead\);$
+add: ^void AddAnimationsFromFilesUI\(okay::editor::EditorState& ed, okay::GameObject\* modelRoot, std::function<void\(\)> onDone = \{\}\);$
+add: ^extern okay::Character\* g_animPreview;$
+add: ^extern okay::Character\* g_livePrevCh;$
+add: ^void StopAnimPreview\(\);$
+add: ^void StopLivePreview\(okay::editor::EditorState& ed\);$
+add: ^void DrawAnimPreview\(okay::editor::EditorState& ed, okay::GameObject\* go,$
+add: ^ +const std::function<void\(\)>& pose = \{\}, const std::function<void\(\)>& restore = \{\},$
+add: ^ +bool poseUnchanged = false, ImVec2 size = ImVec2\(0, 0\)\);$
+add: ^void DrawCharacterAnim\(okay::editor::EditorState& ed, okay::GameObject\* go, okay::Character\* ch, int focusBone = -1\);$
+add: ^void ApplyClipToTransform\(const okay::AnimationClip& clip, okay::Transform\* tr, float time, bool loop\);$
+add: ^struct AnimSceneLine \{ okay::Vec3 a, b; ImU32 col; float th; \};$
+add: ^extern std::vector<AnimSceneLine> g_animSceneLines;$
+
+# main.cpp: Render3DTexture (the embedded 3D preview renders through it) is declared in MainShared.hpp, so its two
+# default arguments move from the definition to that declaration (C++ allows them in one place only).
+drop: ^ +int w, int h, int slot = 0, const GameObject\* ignore = nullptr\) \{$
+add: ^ +int w, int h, int slot, const GameObject\* ignore\) \{$

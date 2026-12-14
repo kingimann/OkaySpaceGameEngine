@@ -1,0 +1,8 @@
+module bad
+
+import okay.math as math
+
+function main() {
+    int x = 1
+    print(math.SwapBytes(x, 2))
+}

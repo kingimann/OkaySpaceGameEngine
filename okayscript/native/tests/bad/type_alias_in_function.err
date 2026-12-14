@@ -1,0 +1,1 @@
+bad/type_alias_in_function.okay:4:5: error OS2261: a type alias is declared in the module, outside functions

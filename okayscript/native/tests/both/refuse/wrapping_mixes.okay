@@ -1,0 +1,4 @@
+// `+%` of a long and a float (OS2012, design note 146).
+long a = 1
+float f = 2
+print(a +% f)

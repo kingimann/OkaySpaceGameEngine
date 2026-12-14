@@ -28,7 +28,11 @@ Contents
 
 ## Integers
 
-Status: **Implemented** (linux-x64, linux-arm64, windows-x64).
+Status: **Implemented** (linux-x64, linux-arm64, windows-x64). Since 2026-12-08 the command-line script runner
+(`okayscript script`) has these types too, with the same ranges, overflow panics, division and printing as a compiled
+program ([Scripts and Programs](Scripts-and-Programs#the-same-text-the-same-numbers)); game scripts in the engine still
+keep every number as a 32-bit float. The script runner does not yet refuse a mix the compiler refuses (`int` with
+`unsigned int`): it takes the wider type.
 
 | Type | Bytes | Smallest | Largest |
 |---|---|---|---|
@@ -139,11 +143,10 @@ normal build, use the wrapping operators `a +% b`, `a -% b` and `a *% b` (and `+
 native compiler, all three targets, expressiveness round E1). They take whole numbers with the same rules as `+`
 (the narrower side widens; a float is OS2012) and cut the result to the type's width (two's complement). They replace
 `math.WrappingAdd`, `WrappingSub` and `WrappingMul`, which are refused with OS2109; `scripts/okayscript_migrate_types.py`
-rewrites old calls. The script VM does not have them.
+rewrites old calls. The script VM (`okayscript script`) has them since 2026-12-10, with the same results (design note
+142); in the engine's game scripts they are `+`, `-` and `*` on its 32-bit floats.
 
 ```okayscript run
-import okay.math
-
 unsigned int h = 4000000000
 print(h +% 500000000)
 print(h *% 3)
@@ -153,6 +156,133 @@ print(h *% 3)
 205032704
 3410065408
 ```
+
+### Checked and saturating arithmetic
+
+Status: **Implemented** in the native compiler, all three targets (design note 116, 2026-12-09); in `okayscript script`
+too, with the same answers: the Checked and Saturating functions since design note 230, the Overflows tests,
+`MinValue<T>()`, `MaxValue<T>()` and `Narrow<To>(x)` since design note 240 (2026-12-12). Since design note 241 a script
+also reads a type argument of two words (`MaxValue<unsigned char>()`), and a call whose T only literals decide takes
+the type its value goes to, as natively: `long x = math.SaturatingAdd(2147483647, 5)` adds two longs, and with nowhere
+to go (`print(math.SaturatingAdd(9223372036854775807, 5))`) a literal past int is OS2003 on both sides.
+
+When a result that does not fit is something the program must handle, not a bug to stop on, okay.math has functions
+that neither panic nor wrap, in any build, for every integer type:
+
+- `math.CheckedAdd(a, b)`, `CheckedSub`, `CheckedMul`, `CheckedDiv` give a `T?`: the result, or `None` when it is no
+  value of the type (`CheckedDiv`: a zero divisor, or the smallest signed value divided by -1).
+- `math.SaturatingAdd(a, b)`, `SaturatingSub`, `SaturatingMul` give the result, or the nearest value the type has.
+- `math.AddOverflows(a, b)`, `SubOverflows`, `MulOverflows`, `DivOverflows` give only the `bool`.
+- `math.MinValue<T>()` and `math.MaxValue<T>()` are the type's limits, as constants.
+- `math.Narrow<To>(x)` converts to a smaller or differently signed integer type and gives `None` when `x` is not a
+  value of it (`x as To` keeps the low bits and says nothing).
+
+Both operands have one type (a literal takes the other side's). The tests cost a few instructions and no loop: for
+64-bit operands the compiler reads the CPU's overflow or carry flag after the operation (x86-64 and ARM64); narrower
+types are worked out exactly in 64 bits and compared.
+
+```okayscript run
+import okay.math
+
+function Show(int? v) {
+    match (v) {
+        Has(x) => print(x)
+        None => print("none")
+    }
+}
+
+int big = 2000000000
+Show(math.CheckedAdd(big, big))
+Show(math.CheckedAdd(big, 5))
+Show(math.CheckedDiv(big, 0))
+print(math.SaturatingAdd(big, big))
+print(math.SaturatingSub(-big, big))
+print(math.MulOverflows(big, 2))
+
+unsigned char level = 250
+print(math.SaturatingAdd(level, 10))
+print(math.MaxValue<short>())
+
+int wide = 300
+match (math.Narrow<unsigned char>(wide)) {
+    Has(b) => print(b)
+    None => print("300 is not an unsigned char")
+}
+print(math.Narrow<unsigned char>(200) ?? 0)
+```
+
+```output
+none
+2000000005
+none
+2147483647
+-2147483648
+true
+255
+32767
+300 is not an unsigned char
+200
+```
+
+A float is refused (OS2002, or OS2124 for the generic functions); `math.Narrow` is for whole numbers (a float to a
+whole number is `x as T`, which stops at the type's limits).
+
+### Bit functions
+
+Status: **Implemented** in the native compiler, all three targets (design note 116, 2026-12-09); the script VM does
+not have them.
+
+Besides the operators `& | ^ ~ << >>`, okay.math has the bit operations that are one instruction on a CPU, for
+every integer type, in the value's own width:
+
+| Call | Gives |
+|---|---|
+| `math.CountOnes(x)` | how many bits are 1, an `int` |
+| `math.LeadingZeros(x)` | the 0 bits above the highest 1 bit, an `int` (the width for 0: 8, 16, 32 or 64) |
+| `math.TrailingZeros(x)` | the 0 bits below the lowest 1 bit, an `int` (the width for 0) |
+| `math.RotateLeft(x, n)`, `math.RotateRight(x, n)` | the bits turned round by `n` places; what leaves one end comes in at the other. `n` is taken modulo the width, so a negative `n` turns the other way |
+| `math.SwapBytes(x)` | the bytes in the opposite order (a 4-byte big-endian number read on a little-endian machine) |
+
+On ARM64 each is one or two instructions (`clz`, `rbit`, `rev`, `ror`, and `cnt` for the count of ones). On x86-64
+the rotates and the byte swap are one instruction, the zero counts are `bsr`/`bsf` with a fix for 0, and the count
+of ones is about twenty plain instructions with no loop: the `popcnt` instruction is not in every x86-64 processor,
+and a compiled program must run on all of them. With constant arguments the result is worked out while compiling.
+
+```okayscript run
+import okay.math
+
+unsigned int flags = 0x00F0
+print(math.CountOnes(flags))
+print(math.LeadingZeros(flags))
+print(math.TrailingZeros(flags))
+print(math.RotateLeft(flags, 28))
+print(math.RotateRight(flags, 4))
+
+unsigned char b = 0x81
+print(math.RotateLeft(b, 1))
+print(math.LeadingZeros(b))
+
+unsigned int big = 0x11223344
+print(math.SwapBytes(big) == 0x44332211)
+
+long none = 0
+print(math.TrailingZeros(none))
+const assert(math.CountOnes(255) == 8, "worked out while compiling")
+```
+
+```output
+4
+24
+4
+15
+15
+3
+0
+true
+64
+```
+
+A float or a `bool` is refused (OS2002).
 
 ## Mixing integer types
 
@@ -184,7 +314,8 @@ Fix: `var c = a + (b as int)` or `var c = (a as unsigned int) + b`.
 
 ## Floats
 
-Status: **Implemented**.
+Status: **Implemented**. `okayscript script` has `double` and `float` with these rules and this printing since
+2026-12-08; game scripts in the engine keep 32-bit floats.
 
 `float` (4 bytes, IEEE 754 binary32) and `double` (8 bytes, IEEE 754 binary64) are the floating point types, the same
 on every target. There is no `long double` (OS2100: write `double`). A literal with a `.` or an exponent is a `double`
@@ -243,7 +374,8 @@ integer cannot become a `bool` with `as` (OS2016).
 
 ## char
 
-Status: **Implemented**.
+Status: **Implemented**. In `okayscript script` a `char` is a code point too (since 2026-12-08); in game scripts in
+the engine it is text of one character.
 
 `char` is one Unicode scalar value: a code point from `U+0000` to `U+10FFFF`, not a surrogate (`U+D800` to `U+DFFF`).
 It is stored in 4 bytes as an unsigned number (its value is never negative), on every target. Text (`string_view`,
@@ -290,9 +422,9 @@ Status: **Implemented**.
 | Operation | Result |
 |---|---|
 | `s.length` or `s.Length()` | the length in **bytes**, an `unsigned long` |
-| `s[i]` | the byte at `i`, an `unsigned char`; bounds checked (panic) |
+| `s[i]` | the byte at `i`, an `unsigned char`; bounds checked (panic); the same in `okayscript script` since 2026-12-12 (it gave a one-character text there) |
 | `s[a..b]`, `s[..b]`, `s[a..]` | a `string_view` of bytes `a` to `b - 1`; bounds checked, and must not cut a UTF-8 character (panic `string slice not on a character boundary`) |
-| `s == t`, `s != t` | byte-for-byte equality (`<` and `>` are refused: OS2012) |
+| `s == t`, `s != t`, `<`, `<=`, `>`, `>=` | byte by byte (equality, and byte order, which for UTF-8 is code point order); a `string` on either side compares the same way, as its view (`name == "key"`, design note 101) |
 | `s.StartsWith(t)`, `s.EndsWith(t)` | `bool` (round E5; before: `startsWith`, `endsWith`) |
 | `s.Find(t)` | the byte index of the first `t` in `s`, or `-1`; a `long` (round E5; before: `find`). More text tools: [okay.text](Standard-Library-Reference#okaytext-prelude) |
 | `foreach (c in s)` | each `char` (UTF-8 decoded); `foreach (i, c in s)` also gives the byte offset |
@@ -377,7 +509,7 @@ that name is now refused with OS2100.)
 | `Length()` | length in bytes |
 | `AsStr()` | a `string_view` view of the text |
 | `Slice(from, to)` | a `string_view` view of bytes `from` to `to - 1` |
-| `Equals(string)`, `Hash()` | so a `string` can be a `Map` key |
+| `Equals(string)`, `Hash()` | so a `string` can be a `Map` key; `a == b` on two strings calls Equals, and a `string` with a `string_view` (`s == "x"`, `view != s`, `s < "m"`) compares the bytes (design note 101) |
 | `Clear()`, `Reserve(n)` | empties it; makes room for `n` bytes |
 
 `text.ParseI64(s, ref out)` and `text.ParseF64(s, ref out)` (with `import okay.text`) turn text into numbers and
@@ -445,7 +577,9 @@ not found
 ### Shorter optionals
 
 Status: **Implemented** in the native compiler (linux-x64, linux-arm64, windows-x64), expressiveness round E1
-(2026-12-05). The script VM does not have these forms.
+(2026-12-05), and in the script VM (`okayscript script`) since 2026-12-10: `T?` variables, parameters, fields and
+results, `None`, `Optional<T>.None` and `.Has(x)`, `??`, `?.`, `is None` and `is Has(v)`, and `match` (design note 138).
+The VM finds a `T?` used where its item is wanted while running; the engine's game scripts read `None` as `null`.
 
 - A `T` where a `T?` is wanted becomes `Has(it)`: `return i`, `T? x = v`, an argument, a field. A value that needs
   cleanup moves in, as it would into `Optional<T>.Has(v)`.
@@ -501,6 +635,33 @@ function main() {
 3
 12
 -1
+true
+```
+
+The same forms in a script file, run by the script VM:
+
+```okayscript vm
+function Half(long n) -> long? {
+    if (n % 2 == 0) {
+        return n / 2
+    }
+    return None
+}
+
+long? best = Half(10)
+print(best)
+print(Half(3) ?? -1)
+if (best is Has(b) && b > 2) {
+    print(b)
+}
+best = None
+print(best is None)
+```
+
+```output
+Has(5)
+-1
+5
 true
 ```
 
@@ -639,8 +800,14 @@ café
 line 2, column 18: expected a value (an object, an array, a string, a number, true, false or null)
 ```
 
-Not done yet: passing a `dynamic` to the script VM and back; `d.name` for `d["name"]`; `foreach` giving a map's keys
-directly; pretty-printed JSON (design note 62.3).
+**In scripts:** `okayscript script` has `dynamic` too since 2026-12-12 (design note 236): the same kinds, `as`, `[ ]`,
+operators, `foreach`, methods, `print` and `ParseJson` with the same lines, columns and messages, and a map keeps the
+order its keys were added in. Since design note 241 it checks a dynamic's ownership as natively: one walked by a
+`foreach` is not changed (OS2006) or moved (OS2057) inside the loop, an item or a field is not moved out (OS2058;
+`.Copy()` makes a new one), text before a dynamic in an order comparison is refused (`"a" < d`, OS2012), `"x" + d` is a
+dynamic, and a `List<dynamic>`'s items and a `Map<K, dynamic>`'s values are dynamics.
+
+Not done yet: `d.name` for `d["name"]`; `foreach` giving a map's keys directly; pretty-printed JSON (design note 62.3).
 
 ## Vectors (SIMD)
 
@@ -657,7 +824,8 @@ x86-64 processor has SSE2); on ARM64, NEON.
   another vector type). A vector made only of constants can be a module variable.
 - **Storing:** `v.Store(arrayOrSlice, i)`. `Load` and `Store` check the bounds and panic outside them.
 - **Operators:** `+ - *` on every type, `/` on float lanes, `& | ^` on integer lanes, `<<` and `>>` by a whole number
-  (checked: at most the lane size minus one), unary `-`. `==` and `!=` compare whole vectors and give a `bool`.
+  (checked: at most the lane size minus one), unary `-`, and `~` on integer lanes (every bit turned around, the same
+  as `Not()`; design note 112). `==` and `!=` compare whole vectors and give a `bool`.
 - **Lanes:** `v[i]` reads or writes one lane.
 - **Masks:** `a.Equal(b)`, `NotEqual`, `Less`, `LessOrEqual`, `Greater`, `GreaterOrEqual` give a vector of integer
   lanes of the same size, all ones where it holds; `mask.Select(x, y)` takes `x`'s lane where the mask is set and `y`'s
@@ -702,9 +870,97 @@ false
 ```
 
 Not done yet: conversions between `unsigned long` lanes and floats, from floats to `unsigned int`/`unsigned long` lanes and between `f32x4` and
-`f64x2`; `~` on a vector (`Not()` does it); array literals as vector values; SSE4.1 and AVX (only SSE2 is used, so the
+`f64x2`; array literals as vector values; SSE4.1 and AVX (only SSE2 is used, so the
 code runs on every x86-64 processor). Some operations SSE2 lacks (8-bit and 64-bit multiplies, 64-bit compares,
 min and max) go one lane at a time on x86-64 and are slower there.
+
+## Type aliases
+
+Status: **Implemented** in the native compiler (design note 116, 2026-12-09) and in the script VM (`okayscript script`,
+design note 150, 2026-12-10). The VM swaps each use of an alias for the type it names before it reads the file, so the
+same aliases work and the same mistakes are refused, at the same line, on both sides. The VM cannot use an alias of a
+type it does not have itself (a function type, `T?`).
+
+`type Name = Existing` gives a type another name. It goes in the module, outside functions, and may be `public`. The
+alias **is** the type it names, not a new one: values pass between the two with no conversion, and the alias has
+everything the type has (its struct literal, constructor, enum cases, methods, `extend`). Error messages show the
+type's own name. An alias may be used before the line that declares it.
+
+With type parameters, an alias names a family of types: `type Many<T> = c.List<T>` makes `Many<int>` the type
+`c.List<int>`. The parameters take no constraints (the type the alias names checks them).
+
+```okayscript run
+import okay.collections as c
+
+struct Vec2 {
+    public int x
+    public int y
+}
+
+type Id = unsigned long
+type Point = Vec2
+type Handler = (int) => int
+type Row = int[3]
+type Many<T> = c.List<T>
+
+function Next(unsigned long n) -> Id {
+    return n + 1
+}
+
+function Twice(int v) -> int {
+    return v * 2
+}
+
+Id a = Next(40)
+unsigned long plain = a            // the same type: no `as`
+print(plain)
+
+Point p = Point { x = 3, y = 4 }   // the struct literal under the alias's name
+Vec2 q = p
+print(q.x + q.y)
+
+Handler h = Twice
+print(h(21))
+
+Row r = [1, 2, 3]
+print(r[2])
+
+Many<Id> ids = Many<Id>()
+ids.Push(a)
+print(ids.Length())
+```
+
+```output
+41
+7
+42
+3
+1
+```
+
+An alias that names itself, straight or through other aliases, is OS2261; so is an alias with the name of a type of
+the language (`type int = long`), and one written inside a function. Two declarations of one name in a module are
+OS2004. Using another module's alias needs `public` there (OS2030).
+
+```okayscript error=OS2261
+module cycle
+
+type A = B
+type B = A
+
+function main() {
+    A x = 1
+}
+```
+
+```text
+cycle.okay:4:10: error OS2261: the type alias `A` names itself (A -> B -> A): an alias is another name for a type that exists without it
+    type B = A
+             ^
+```
+
+Not there: an alias that makes a new, separate type (a `Meters` that does not mix with `Feet`); use a struct with
+one field for that.
 
 ## Sizes
 
@@ -726,7 +982,10 @@ Status: **Implemented**. These sizes are the same on every target (linux-x64, li
 | `T[]` (slice) | 16 | a pointer and a length |
 
 Signed integers are two's complement. `SizeOf<T>()` gives the size of a type in bytes, as an `unsigned long` known
-while compiling.
+while compiling. `AlignOf<T>()` (2026-12-10, design note 150) gives its alignment: the number of bytes its address is
+always a multiple of (a whole number or float is aligned to its size, a struct to its largest field, or more with
+`@align(n)`, an array to its item). Both are constants, so either may be an array size directly. The script VM has
+neither (it does not lay values out in memory).
 
 ```okayscript run
 print(SizeOf<signed char>())
@@ -758,6 +1017,24 @@ print(SizeOf<(int) => int>())
 16
 ```
 
+```okayscript run
+struct Mixed {
+    public unsigned char tag
+    public double value
+}
+
+print(AlignOf<Mixed>())          // its largest field is a double
+print(SizeOf<Mixed>())           // 1, then 7 bytes of padding, then 8
+unsigned char[SizeOf<Mixed>() * 2] bytes
+print(bytes.length)
+```
+
+```output
+8
+16
+32
+```
+
 ## Variables
 
 Status: **Implemented**.
@@ -772,7 +1049,7 @@ var name = value    a variable whose type is the value's type
   ...) are cleaned up there, newest first ([Memory Management](Memory-Management)).
 - A variable's type never changes: `var x = 1` then `x = "s"` is OS2002.
 - A name can be declared only once in a function: an inner block cannot declare a name the outer one already has
-  (OS2004). There is no shadowing.
+  (OS2004). There is no shadowing. `okayscript script` checks the same since 2026-12-10, before the script runs.
 - A variable declared in a `for` loop's first part lives only inside the loop; using it after the loop is OS2001.
 - Parameters are read-only unless they are `ref` (OS2006 when assigned); `foreach` names are read-only too.
 
@@ -799,6 +1076,8 @@ Status: **Implemented**.
 
 A variable declared without a value must be set on **every** path before it is read. The compiler follows `if`,
 `else`, loops, `break`, `continue`, `return`, `switch`, `match` and `try` blocks to prove it; otherwise OS2007.
+`okayscript script` checks the same since 2026-12-10 (design note 145), before the script runs; a `long? x` with no value
+is not None there either: it must be set before it is read.
 
 ```okayscript error=OS2007
 module beforeset
@@ -825,8 +1104,9 @@ Fix: give it a value when it is declared (`int x = 0`), or add an `else` that se
 
 Status: **Implemented**.
 
-`const NAME = value` and `const T NAME = value`, at module level or inside a function. The value is worked out while
-compiling: literals, other constants, arithmetic, `SizeOf<T>()`, and (round E3, module level) a call of the program's
+`const NAME = value` and `const T NAME = value`, at module level or inside a function. A constant is a whole number,
+a float, a `bool`, a `char` or (2026-12-10, design note 150) a `string_view`. The value is worked out while
+compiling: literals, other constants, arithmetic, `SizeOf<T>()`, `AlignOf<T>()`, and (round E3, module level) a call of the program's
 functions, run while compiling as a module variable's starting value is ([below](#starting-values-computed-while-compiling)):
 `const long K = Table(5)` is a constant like any other, so it can be an array size. A constant cannot be assigned
 (OS2022) or lent with `ref` (OS2022), and a name cannot hide a module constant (OS2004).
@@ -853,6 +1133,201 @@ print(limit)
 3
 4096
 300
+```
+
+A text constant, `const string_view NAME = "text"` (or `const NAME = "text"`), is a literal or another text constant;
+each use reads as the literal itself, so it works wherever a literal does (a module variable's starting value, a call
+run while compiling, another module through `public`). It is not a number, so it is no array size (OS2020), and a
+call or a variable is not known while compiling (OS2020). `const string` is OS2002: a `string` owns its text, and a
+constant owns nothing. Text constants work the same way in the script VM.
+
+```okayscript run
+const string_view TITLE = "Okay Quest"
+const GREETING = "hello"
+
+function Rank() -> string_view {
+    const string_view R = "Captain"
+    return R
+}
+
+print(TITLE)
+print(GREETING)
+print(Rank())
+print(TITLE.Length())
+```
+
+```output
+Okay Quest
+hello
+Captain
+10
+```
+
+### Constant arrays
+
+Status: **Implemented** (2026-12-06, design note 82), native compiler, linux-x64, linux-arm64 and windows-x64; inside
+functions since 2026-12-10 (design note 155); in the script VM (`okayscript script`) since 2026-12-10 too, the same
+refusals at the same line; not in the engine's game scripts.
+
+`const T[N] NAME = value` and `const T[] NAME = [a, b, c]` declare, in the module or inside a function, an array the program only reads: a
+lookup table, a list of names, a CRC table. With `T[]` the length is the number of items in the literal; with `T[N]`
+the value may be a literal or a call run while compiling ([below](#starting-values-computed-while-compiling)). The
+items are numbers, `bool`, `char`, `string_view` or structs of them, as for a module variable's starting value.
+
+- Read it: `NAME[i]` (checked against the length like any array), `NAME.length`, `foreach (x in NAME)`, and as a
+  value: `var t = NAME` makes a copy that can change. `public const` makes it readable from other modules
+  (`tables.NAMES[2]`).
+- Lent as a **read-only slice**: a parameter written `const T[] xs` takes it, and `NAME[a..b]` is a `const T[]`
+  (2026-12-12, design note 210; [Arrays and Collections](Arrays-and-Collections#read-only-slices-const-t)). Threads may
+  read a constant array at once (the race check, OS2084, leaves it out: nothing changes it).
+- Not allowed (OS2022, "is a constant array"): changing an item (`=`, `+=`, `++`), assigning the whole array, `ref` to
+  an item, `&NAME[i]`, and lending it where a plain slice `T[]` is wanted (a plain slice can change its items). Copy it
+  into a variable first.
+- `const T[] NAME = []` and `const T[] NAME = F()` are OS2020 (the length comes from a literal with at least one item;
+  write `T[N]` for a call).
+- Inside a function (2026-12-10, design note 155) it is the same module data, seen from its declaration to the end of
+  its block; its value may use constants, literals and calls, not a variable of the function (OS2020), and a block
+  declares a name once (OS2004). Before, it was OS2011.
+- The script VM refuses the same changes (OS2022) while reading the file, makes `var t = NAME` a copy, and refuses a
+  constant whose value reads a variable (OS2112 at the top level, OS2020 in a function) or is a list, map or object
+  (OS2002). Its other arrays are still shared where natively they are copied.
+
+```okayscript run
+const int[] kPrimes = [2, 3, 5, 7, 11]
+const string_view[3] kNames = ["red", "green", "blue"]
+
+long sum = 0
+foreach (p in kPrimes) {
+    sum += p
+}
+print(sum)
+print(kPrimes.length)
+print(kNames[1])
+var copy = kPrimes
+copy[0] = 1
+print(copy[0] + kPrimes[0])
+```
+
+```output
+28
+5
+green
+3
+```
+
+```okayscript error=OS2022
+const int[] kTable = [1, 2, 3]
+
+kTable[0] = 9
+```
+
+```okayscript run
+function Digit(int i) -> char {
+    const char[] kHex = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
+    return kHex[i]
+}
+
+print(Digit(11))
+```
+
+```output
+b
+```
+
+### Checks while compiling: const assert
+
+Status: **Implemented** in the native compiler (design note 116, 2026-12-09) and the script VM (design note 155,
+2026-12-10).
+
+`const assert(condition, "message")` is checked while the program is compiled. When the condition is false the
+compile stops with OS2262 and the message; when it is true nothing of it is left in the program. The condition is a
+`bool` known while compiling: constants, `SizeOf<T>()`, and calls of functions the compiler can run itself (the same
+ones a constant's value may call). The message is a text in quotes and may be left out.
+
+It may stand in the module (beside the constants and types it checks), in a function, and in a generic function or a
+method of a generic struct, where it is checked for every type the generic is used with.
+
+```okayscript run
+struct Header {
+    public unsigned int magic
+    public unsigned short version
+    public unsigned short flags
+}
+
+const int LIMIT = 64
+
+const assert(SizeOf<Header>() == 8, "Header is 8 bytes in the file format")
+const assert(IsPowerOfTwo(LIMIT), "LIMIT must be a power of two")
+
+function IsPowerOfTwo(int n) -> bool {
+    return n > 0 && (n & (n - 1)) == 0
+}
+
+// any type of at most one machine word
+function Small<T>(T v) -> T {
+    const assert(SizeOf<T>() <= 8, "Small takes values of at most 8 bytes")
+    return v
+}
+
+print(Small(5))
+print(Small(2.5))
+```
+
+```output
+5
+2.5
+```
+
+```okayscript error=OS2262
+module sizes
+
+struct Big {
+    public long a
+    public long b
+}
+
+function Small<T>(T v) -> T {
+    const assert(SizeOf<T>() <= 8, "Small takes values of at most 8 bytes")
+    return v
+}
+
+function main() {
+    Big b = Big { a = 1, b = 2 }
+    Big c = Small(b)
+    print(c.a)
+}
+```
+
+```text
+sizes.okay:9:18: error OS2262: const assert failed: Small takes values of at most 8 bytes (in Small<Big>)
+        const assert(SizeOf<T>() <= 8, "Small takes values of at most 8 bytes")
+                     ^
+```
+
+A condition that reads a variable is OS2262 too ("`n` is a variable"): for a check when the program runs, write
+`if` and `panic`. A condition that is not a `bool` is OS2012. In a generic function with constraints, the body is
+also checked once without real types; a `const assert` is only worked out for real ones.
+
+The script VM (`okayscript script`) has no compile step: it makes every check that reads only constants, literals
+and calls before the program's statements run (after its top-level constants), so a failing one stops the program
+before it prints anything, with the same message at the same line; one in a function that reads a constant of that
+function, or in a generic function, is made where it stands, when it runs. `SizeOf` is not in the VM. A panic
+inside a check is a panic there (natively OS2020).
+
+```okayscript vm
+const int LIMIT = 64
+
+function IsPowerOfTwo(int n) -> bool {
+    return n > 0 && (n & (n - 1)) == 0
+}
+
+const assert(LIMIT % 8 == 0, "LIMIT must be a multiple of 8")
+const assert(IsPowerOfTwo(LIMIT), "LIMIT must be a power of two")
+print(LIMIT / 8)
+```
+
+```output
+8
 ```
 
 ## Module variables
@@ -986,8 +1461,26 @@ against its block, at most 256 MiB). The checks of a debug build apply. These ar
 they happen (a mistake inside the library is shown at the call in the program's code, with the library's place after
 the message): reading another module variable, functions that throw, lambdas, interface values, classes, the OS
 (printing, files), a panic (the message is the one the program would print), more than 20,000,000 steps, and a result
-that holds memory made while compiling (a text, a pointer, a List: the program's data cannot point at it). Only a
-whole call is run: `five() + 1` is still OS2020.
+that holds memory made while compiling (a text, a pointer, a List: the program's data cannot point at it). The
+okay.math built-ins `math.Sqrt` and `math.Floor` run too (2026-12-10, design note 152; the rest of okay.math is
+OkayScript code and always did), with the same bits as the compiled code. A module variable's starting value is
+one whole call (`five() + 1` is OS2020 there); a `const` may be any value made of calls, constants and literals
+(`const long K = Five() + 1`, `const double HALF = math.Sqrt(2.0) / 2.0`; 2026-12-10).
+
+```okayscript run
+import okay.math
+
+const double HALF_ROOT2 = math.Sqrt(2.0) / 2.0
+const long STEPS = math.Floor(10.0 / 3.0) as long + 1
+long[STEPS] slots
+print(HALF_ROOT2)
+print(slots.length)
+```
+
+```output
+0.7071067811865476
+4
+```
 
 ```okayscript error=OS2020
 module forever

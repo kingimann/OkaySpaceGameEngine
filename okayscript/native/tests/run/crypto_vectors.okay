@@ -1,0 +1,135 @@
+module crypto_vectors
+import okay.crypto as crypto
+import okay.base64 as base64
+
+// okay.crypto (design note 166) against published test vectors (data from the specifications; nothing here was worked
+// out by another program):
+//   SHA-256, SHA-512 and SHA-1 of "abc": FIPS 180-4's examples (NIST "Example Algorithms", SHA256.pdf, SHA512.pdf,
+//   SHA1.pdf); BLAKE2b-512 of "abc": RFC 7693 Appendix A; HMAC: RFC 4231 test cases 1 and 2; PBKDF2-HMAC-SHA-256:
+//   RFC 7914 section 11 (P "passwd", S "salt", c 1, 64 bytes); the WebSocket accept value: RFC 6455 section 1.3;
+//   Ed25519: RFC 8032 section 7.1 TEST 1 and TEST 2; X25519: RFC 7748 section 6.1.
+// Then Argon2id, XChaCha20-Poly1305, Equal and Wipe by their properties, and each error. Needs libsodium and libcrypto
+// installed (linux-x64 only: crypto_vectors.targets; the program is hosted, crypto_vectors.hosted).
+
+function Hex(string_view s) -> string { return HexEncode(s) }
+function Bytes(string_view hex) -> string {
+    string out = string("")
+    HexDecode(hex, ref out)
+    return out
+}
+
+function main() throws crypto.CryptoError {
+    print(Hex(try crypto.Sha256("abc")))
+    print(Hex(try crypto.Sha512("abc")))
+    print(Hex(try crypto.Sha1("abc")))
+    print(Hex(try crypto.Blake2b("abc", 64)))
+    print(Hex(try crypto.Sha256("")))
+    string k1 = Bytes("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    print(Hex(try crypto.HmacSha256(k1, "Hi There")))
+    print(Hex(try crypto.HmacSha512("Jefe", "what do ya want for nothing?")))
+    print(Hex(try crypto.Pbkdf2Sha256("passwd", "salt", 1, 64)))
+    string accept = try crypto.Sha1("dGhlIHNhbXBsZSBub25jZQ==258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    print(base64.EncodeText(accept))
+
+    // Ed25519, RFC 8032 TEST 1 (empty message) and TEST 2 (one byte 0x72)
+    crypto.SignKeys a = try crypto.SignKeyPairFromSeed(Bytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"))   // lint-allow: secret (RFC 8032 7.1 TEST 1 public test vector)
+    print(Hex(a.publicKey))
+    string sig = try crypto.Sign(a.secretKey, "")
+    print(Hex(sig))
+    print(try crypto.Verify(a.publicKey, "", sig))                // true
+    print(try crypto.Verify(a.publicKey, "x", sig))               // false
+    crypto.SignKeys b = try crypto.SignKeyPairFromSeed(Bytes("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"))   // lint-allow: secret (RFC 8032 7.1 TEST 2 public test vector)
+    print(Hex(try crypto.Sign(b.secretKey, Bytes("72"))))
+    crypto.SignKeys fresh = try crypto.SignKeyPair()
+    string s2 = try crypto.Sign(fresh.secretKey, "a message")
+    print(try crypto.Verify(fresh.publicKey, "a message", s2))    // true
+    print(try crypto.Verify(a.publicKey, "a message", s2))        // false
+
+    // X25519, RFC 7748 6.1
+    crypto.ExchangeKeys alice = try crypto.ExchangeKeyPairFromSecret(Bytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"))   // lint-allow: secret (RFC 7748 6.1 public test vector)
+    crypto.ExchangeKeys bob = try crypto.ExchangeKeyPairFromSecret(Bytes("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"))   // lint-allow: secret (RFC 7748 6.1 public test vector)
+    print(Hex(alice.publicKey))
+    print(Hex(bob.publicKey))
+    print(Hex(try crypto.SharedSecret(alice.secretKey, bob.publicKey)))
+    print(Hex(try crypto.SharedSecret(bob.secretKey, alice.publicKey)))
+    crypto.ExchangeKeys c = try crypto.ExchangeKeyPair()
+    crypto.ExchangeKeys d = try crypto.ExchangeKeyPair()
+    print((try crypto.SharedSecret(c.secretKey, d.publicKey)).Equals(try crypto.SharedSecret(d.secretKey, c.publicKey)))  // true
+
+    // Argon2id password strings
+    string stored = try crypto.PasswordHash("correct horse")
+    print(stored.Slice(0, 31))                            // $argon2id$v=19$m=65536,t=2,p=1$
+    print(try crypto.PasswordVerify(stored, "correct horse"))    // true
+    print(try crypto.PasswordVerify(stored, "correct horsf"))    // false
+    print(try crypto.PasswordVerify("not a hash", "x"))          // false
+    print(try crypto.PasswordNeedsRehash(stored))                // false
+    print((try crypto.PasswordHash("correct horse")).Equals(stored))  // false (a new salt each time)
+    string salt = Bytes("000102030405060708090a0b0c0d0e0f")
+    print((try crypto.DeriveKey("pw", salt)).Equals(try crypto.DeriveKey("pw", salt)))  // true
+    print((try crypto.DeriveKey("pw", salt)).Length())           // 32
+
+    // XChaCha20-Poly1305
+    string key = try crypto.NewKey()
+    string nonce = try crypto.NewNonce()
+    string box = try crypto.Encrypt(key, nonce, "attack at dawn", "header")
+    print(box.Length())                                          // 30
+    print(try crypto.Decrypt(key, nonce, box, "header"))         // attack at dawn
+    try {
+        print(try crypto.Decrypt(key, nonce, box, "other"))
+    } catch (crypto.CryptoError e) {
+        print(crypto.ErrorText(e))                               // the message is not authentic
+    }
+    string flipped = string("")
+    unsafe {
+        flipped.AppendBytes(box.AsStr().Data(), box.Length())
+        flipped.AsStr().Data()[3] = flipped.AsStr().Data()[3] ^ 1
+    }
+    try {
+        print(try crypto.Decrypt(key, nonce, flipped, "header"))
+    } catch (crypto.CryptoError e) {
+        print(crypto.ErrorText(e))                               // the message is not authentic
+    }
+    string sealed = try crypto.Seal(key, "sealed text")
+    print(sealed.Length())                                       // 51
+    print(try crypto.Open(key, sealed))                          // sealed text
+    try {
+        print(try crypto.Open(try crypto.NewKey(), sealed))
+    } catch (crypto.CryptoError e) {
+        print(crypto.ErrorText(e))                               // the message is not authentic
+    }
+
+    // helpers, random, errors
+    print(try crypto.Equal("abc", "abc"))                        // true
+    print(try crypto.Equal("abc", "abd"))                        // false
+    print(try crypto.Equal("abc", "ab"))                         // false
+    string secret = string("hunter2")
+    crypto.Wipe(ref secret)
+    print(secret.Length())                                       // 0
+    print((try crypto.RandomBytes(40)).Length())                 // 40
+    print((try crypto.RandomBytes(16)).Equals(try crypto.RandomBytes(16)))  // false
+    bool inRange = true
+    for (int i = 0; i < 1000; i++) {
+        if (try crypto.RandomBelow(6) >= 6) {
+            inRange = false
+        }
+    }
+    print(inRange)                                               // true
+    try {
+        print(Hex(try crypto.Encrypt("short", nonce, "x")))
+    } catch (crypto.CryptoError e) {
+        match (e) {
+            BadInput(why) => print(why)                          // the key must be 32 bytes, not 5
+            _ => print("?")
+        }
+    }
+    try {
+        print(try crypto.RandomBelow(0))
+    } catch (crypto.CryptoError e) {
+        print(crypto.ErrorText(e))                               // wrong input for this operation
+    }
+    try {
+        print(Hex(try crypto.Blake2b("x", 8)))
+    } catch (crypto.CryptoError e) {
+        print(crypto.ErrorText(e))                               // wrong input for this operation
+    }
+}

@@ -1,0 +1,1 @@
+bad/controls_dialog_result_ignored.okay:7:5: error OS2090: `FileDialog.Start` can fail with WindowError, and the error cannot be ignored: write `try Start(..)` to pass it on, or `Start(..) catch value` to use a value instead

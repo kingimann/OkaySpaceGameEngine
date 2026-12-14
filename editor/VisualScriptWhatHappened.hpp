@@ -35,14 +35,14 @@ inline std::string VsWhatHappened(const std::string& type, const std::string& ar
     if (type == "GlMoveSideways") out = "Moved " + abs(0) + " steps " + (sign(0) ? "left" : "right");
     else if (type == "GlMoveForward") out = "Moved " + abs(0) + " steps " + (sign(0) ? "back" : "forward");
     else if (type == "GlJump") out = "Jumped";
-    else if (type == "Translate") out = "Moved by " + num(0) + ", " + num(1) + ", " + num(2);
+    else if (type == "MoveByXYZ") out = "Moved by " + num(0) + ", " + num(1) + ", " + num(2);
     else if (type == "SetPosition" || type == "Teleport") out = "Jumped to " + num(0) + ", " + num(1) + ", " + num(2);
     else if (type == "Rotate") out = "Turned " + num(0) + " degrees";
     else if (type == "MoveTowards") out = "Moved toward " + (arg.empty() ? std::string("the target") : arg);
     else if (type == "Chase") out = "Chased the target";
     else if (type == "ScoreAdd") out = "Added " + num(0) + " to the score";
     else if (type == "Collect") out = "Collected " + num(0);
-    else if (type == "SetActive") out = VsLooksFalse(in.empty() ? std::string("1") : in[0]) ? "Hid it" : "Showed it";
+    else if (type == "SetOn") out = VsLooksFalse(in.empty() ? std::string("1") : in[0]) ? "Hid it" : "Showed it";
     else if (type == "SetText") out = "Showed the text \"" + (in.empty() ? std::string() : in[0]) + "\"";
     else if (type == "Print") out = "Wrote \"" + (in.size() > 1 && !in[1].empty() ? VsShortNumber(in[1]) : (in.empty() ? std::string() : in[0])) + "\"";
     else if (type == "PlaySound") out = "Played a sound";

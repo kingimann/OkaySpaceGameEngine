@@ -1,0 +1,1 @@
+okay/collections.okay:420:27: error OS2010: P has no method `Hash` (in Map<P, bool>.Set, used at okay/collections.okay:1398:13)

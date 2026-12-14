@@ -1,0 +1,8 @@
+// One function name twice: there is no overloading (OS2004, design note 147).
+function F(long a) -> long {
+    return a
+}
+function F(long a, long b) -> long {
+    return a + b
+}
+print(F(1))

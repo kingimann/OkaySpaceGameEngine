@@ -332,11 +332,11 @@ private:
 // ---- Chat and invite events ----------------------------------------------------------------------------------------
 /// The Notifications tab row of a game invite: one row per invite record when the card has one (the record poll, the
 /// chat message's pop-up and the in-app "X invited you" card all use it), else one per chat message.
-inline std::string InviteTabKey(long messageId, long inviteId) {
+inline std::string InviteTabKey(std::int64_t messageId, std::int64_t inviteId) {
     return inviteId > 0 ? "invite:r" + std::to_string(inviteId) : "invite:" + std::to_string(messageId);
 }
 /// The once-only key of an invite record: the record poll and the chat message's pop-up never both show it.
-inline std::string InviteOnceKey(long inviteId) { return inviteId > 0 ? "invite:" + std::to_string(inviteId) : std::string(); }
+inline std::string InviteOnceKey(std::int64_t inviteId) { return inviteId > 0 ? "invite:" + std::to_string(inviteId) : std::string(); }
 /// An okay::chat::Event as a notification. `preview` is the message as the chat list shows it (a photo says "Photo");
 /// `groupTitle` names the group of a GroupMessage ("" = "a group").
 inline Event FromChatEvent(const okay::chat::Event& e, const std::string& preview = std::string(), const std::string& groupTitle = std::string()) {

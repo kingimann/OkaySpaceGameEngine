@@ -1,0 +1,2 @@
+Map<string_view, int> m = {"a": 1}
+print(m["b"])

@@ -1,0 +1,6 @@
+// An arm after one that takes every value is never reached (OS2051, design note 138).
+var n = 4
+match (n) {
+    _ => print(1)
+    1 => print(2)
+}

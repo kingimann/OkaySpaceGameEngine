@@ -1,0 +1,1 @@
+bad/hex_escape_char_high.okay:4:14: error OS1001: `\xE9` is above \x7F: a character literal holds one Unicode character, which is written \u{E9}

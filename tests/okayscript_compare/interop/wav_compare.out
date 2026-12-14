@@ -1,0 +1,5 @@
+ima tables: 97 compared, 0 differ
+to s16: 362416 compared, 0 differ
+wav files: 30000 compared (12410 decoded, 17590 refused; 36313284 samples, 7538 warnings), 0 differ
+  decoded by encoding: PCM 3560, float 2173, A-law 1077, mu-law 1112, MS ADPCM 1569, IMA ADPCM 2919
+identical

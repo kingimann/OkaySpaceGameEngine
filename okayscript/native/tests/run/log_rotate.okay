@@ -1,0 +1,57 @@
+module log_rotate
+import okay.fs
+import okay.log
+import okay.os
+
+// design note 181: okay.log's ToFile, rotated by size. Each line "INFO line NN\n" is 13 bytes and the file rotates
+// before it would pass 40 bytes, so it holds three lines; with two old files kept, ten lines leave line 10 in the file,
+// 7 to 9 in file.1 and 4 to 6 in file.2, and lines 1 to 3 are gone (worked out by hand). A file that cannot be written
+// sends the line to standard error after a note (the .err file).
+
+function Show(string_view path) {
+    if (!fs.Exists(path)) {
+        print("(none)")
+        return
+    }
+    try {
+        string text = try fs.ReadAll(path)
+        print(text.AsStr())
+    } catch (os.IoError e) {
+        print("unexpected")
+    }
+}
+
+function main() {
+    try {
+        string dir = try fs.MakeTempDir("okay_log_rotate")
+        string file = fs.Join(dir.AsStr(), "game.log")
+        var lg = log.Logger()
+        lg.ToFile(file.AsStr(), 40, 2)
+        for i in 1..11 {
+            string n = if (i < 10) $"0{i}" else $"{i}"
+            lg.Info($"line {n.AsStr()}")
+        }
+        lg.Debug("below the level: not written")
+        Show(file.AsStr())
+        string f1 = $"{file.AsStr()}.1"
+        Show(f1.AsStr())
+        string f2 = $"{file.AsStr()}.2"
+        Show(f2.AsStr())
+        string f3 = $"{file.AsStr()}.3"
+        Show(f3.AsStr())
+        // no rotation: everything stays in one file
+        string plain = fs.Join(dir.AsStr(), "plain.log")
+        var all = log.Logger(log.Level.Warning)
+        all.ToFile(plain.AsStr())
+        all.Warning("one")
+        all.Error("two")
+        Show(plain.AsStr())
+        try fs.RemoveAll(dir.AsStr())
+    } catch (os.IoError e) {
+        print("unexpected")
+    }
+    var lost = log.Logger()
+    lost.ToFile("/no-such-folder-okay/x.log")
+    lost.Info("kept on standard error")
+    print("done")
+}

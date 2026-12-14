@@ -1,0 +1,160 @@
+module db_sqlite_btree
+// okay.db.sqlite.file's B-trees alone: 1,200 rows put in shuffled order into a table tree (some with records of 3,000
+// bytes, which go on overflow pages) and 1,200 keys into an index tree, read back in order and byte for byte; half of
+// them deleted; the index walked in order and a key prefix sought; a rollback; the file opened again. Expected output
+// worked out by hand (k42: the keys k{i % 500} of the even i up to 1200: i = 42, 542, 1042).
+import okay.db
+import okay.db.sqlite.file
+import okay.fs
+import okay.os
+
+// a simple deterministic shuffle
+function Next(ref unsigned long s) -> unsigned long {
+    s = s *% 6364136223846793005 +% 1442695040888963407
+    return s >> 33
+}
+
+function Row(long i) -> string {
+    List<db.Value> v = List<db.Value>()
+    v.Push(db.Int(i))
+    string t = string("")
+    long reps = (i % 7) * 40
+    if (i % 97 == 0) {
+        reps = 3000   // big: overflow pages
+    }
+    for (long k = 0; k < reps; k++) {
+        t.Append("x")
+    }
+    v.Push(db.Value.Text(t))
+    v.Push(db.Real((i as double) / 4.0))
+    return file.EncodeRecord(v)
+}
+
+function Check(ref file.File f, unsigned long root, long want) -> bool throws db.DbError {
+    file.Cursor c = file.OpenCursor(root)
+    try c.First(ref f)
+    long n = 0
+    long last = -1
+    while (c.valid) {
+        long id = try c.Rowid(ref f)
+        if (id <= last) {
+            print($"order broken at {id}")
+            return false
+        }
+        string rec = try c.Record(ref f)
+        List<db.Value> v = try file.DecodeRecord(rec.AsStr())
+        string expect = Row(id)
+        if (expect != rec) {
+            print($"row {id} differs")
+            return false
+        }
+        last = id
+        n++
+        try c.Next(ref f)
+    }
+    if (n != want) {
+        print($"count {n} want {want}")
+        return false
+    }
+    return true
+}
+
+function main() -> int {
+    try {
+        string base = string("")
+        if (!os.Env("OKAY_TEST_DIR", ref base)) {
+            base = fs.TempDir()
+        }
+        string path = fs.Join(base.AsStr(), "okay_btree_test.db")
+        if (fs.Exists(path.AsStr())) {
+            try {
+                try fs.Remove(path.AsStr())
+            } catch (os.IoError e) {
+            }
+        }
+        file.File f = file.File { pager = try file.Open(path.AsStr()) }
+        f.pager.Begin()
+        unsigned long root = try f.CreateTree(false)
+        unsigned long index = try f.CreateTree(true)
+        unsigned long s = 7
+        List<long> ids = List<long>()
+        for (long i = 1; i <= 1200; i++) {
+            ids.Push(i)
+        }
+        for (unsigned long i = ids.Length() - 1; i > 0; i--) {
+            unsigned long j = Next(ref s) % (i + 1)
+            ids.Swap(i, j)
+        }
+        for (unsigned long i = 0; i < ids.Length(); i++) {
+            string r = Row(ids[i])
+            try f.TableInsert(root, ids[i], r.AsStr())
+            List<db.Value> key = List<db.Value>()
+            key.Push(db.Value.Text($"k{ids[i] % 500}"))
+            key.Push(db.Int(ids[i]))
+            try f.IndexInsert(index, key)
+        }
+        print(try Check(ref f, root, 1200))
+        try f.pager.Commit()
+        // delete the odd rows
+        f.pager.Begin()
+        for (long i = 1; i <= 1200; i = i + 2) {
+            if (!(try f.TableDelete(root, i))) {
+                print($"missing {i}")
+            }
+            List<db.Value> key = List<db.Value>()
+            key.Push(db.Value.Text($"k{i % 500}"))
+            key.Push(db.Int(i))
+            if (!(try f.IndexDelete(index, key))) {
+                print($"missing key {i}")
+            }
+        }
+        print(try Check(ref f, root, 600))
+        try f.pager.Commit()
+        // the index in order, and a seek
+        file.Cursor c = file.OpenCursor(index)
+        try c.First(ref f)
+        long n = 0
+        List<db.Value> prev = List<db.Value>()
+        bool ordered = true
+        while (c.valid) {
+            string rec = try c.Record(ref f)
+            List<db.Value> k = try file.DecodeRecord(rec.AsStr())
+            if (prev.Length() > 0 && file.CompareKeys(prev, k, false) >= 0) {
+                ordered = false
+            }
+            prev = k
+            n++
+            try c.Next(ref f)
+        }
+        print($"index {n} {ordered}")
+        List<db.Value> want = List<db.Value>()
+        want.Push(db.Text("k42"))
+        try c.Seek(ref f, want)
+        long hits = 0
+        while (c.valid) {
+            string rec = try c.Record(ref f)
+            List<db.Value> k = try file.DecodeRecord(rec.AsStr())
+            if (file.CompareKeys(k, want, true) != 0) {
+                break
+            }
+            hits++
+            try c.Next(ref f)
+        }
+        print($"k42 {hits}")
+        // a rollback leaves the rows as they were
+        f.pager.Begin()
+        for (long i = 2; i <= 1200; i = i + 2) {
+            try f.TableDelete(root, i)
+        }
+        print(try Check(ref f, root, 0))
+        f.pager.Rollback()
+        print(try Check(ref f, root, 600))
+        // reopen the file
+        file.File g = file.File { pager = try file.Open(path.AsStr()) }
+        print(try Check(ref g, root, 600))
+        print($"{root} {index}")
+    } catch (db.DbError e) {
+        print(db.Describe(e))
+    }
+    return 0
+}

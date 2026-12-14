@@ -1,0 +1,9 @@
+module b
+
+function Show(long v) {
+    print(v)
+}
+
+function Start() {
+    Show(3)
+}

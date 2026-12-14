@@ -99,7 +99,7 @@ const std::unordered_set<std::string>& KnownObjectKeys() {
     "mrmap", "emissivemap", "customshader",
     "meshseams", "meshshade", "meshshadows", "meshuv", "meshvar", "minimap", "minimapblip",
     "mod", "modelanim", "modelanimair", "modelanimblend", "modelanimcubic", "modelanimdir", "modelanimdrive",
-    "modelanimevents", "modelanimlegs", "modelanimroot", "modelanimsmooth", "modelanimstance", "modelanimstride", "modstack",
+    "modelanimevents", "modelanimlegs", "modelanimroot", "modelanimsmooth", "modelanimstance", "modelanimstride", "modelrecipe", "modstack",
     "mover", "music", "navagent", "navlink", "navmod", "navobstacle", "navsurface", "netinventory", "netobject",
     "netprefab", "netsync", "nettransform", "netvalidator", "network", "normalmap", "npc",
     "npcstance", "npcwp", "npspawner", "objholding", "outline", "override", "p25ctrl",
@@ -131,7 +131,7 @@ const std::unordered_set<std::string>& KnownObjectKeys() {
 const std::vector<std::string>& GlobalOrder() {
     static const std::vector<std::string> order = {
         "name", "uifont", "gravity", "layermatrix", "gravity3", "rendersettings", "fog", "vignette", "tonemap",
-        "sky", "skystars", "ambientmode", "fogmode", "skyproc", "post", "weather"};
+        "sky", "skystars", "ambientmode", "fogmode", "skyproc", "skyair", "post", "weather"};
     return order;
 }
 
@@ -144,8 +144,8 @@ int GlobalRank(const std::string& key) {
 // The writer's order for an object's bookkeeping records; everything else ranks last.
 int ObjectRank(const std::string& key) {
     static const char* order[] = {"guid", "active", "tag", "static", "locked", "layer", "uiorder",
-                                  "srcscene", "prefab", "override", "parent", "sibling"};
-    for (int i = 0; i < 12; ++i) if (key == order[i]) return i;
+                                  "srcscene", "prefab", "modelrecipe", "override", "parent", "sibling"};
+    for (int i = 0; i < 13; ++i) if (key == order[i]) return i;
     return 100;
 }
 
@@ -155,7 +155,7 @@ int ObjectRank(const std::string& key) {
 bool IsNumericRecord(const std::string& key) {
     static const std::unordered_set<std::string> keys = {
         "gravity", "gravity3", "layermatrix", "rendersettings", "fog", "vignette", "tonemap", "sky", "skystars",
-        "ambientmode", "fogmode", "skyproc", "post", "weather",
+        "ambientmode", "fogmode", "skyproc", "skyair", "post", "weather",
         "active", "static", "locked", "layer", "uiorder", "parent", "sibling",
         "transform", "sprite", "camera", "light", "rigidbody2d", "rigidbody3d",
         "boxcollider2d", "circlecollider2d", "boxcollider3d", "spherecollider3d",

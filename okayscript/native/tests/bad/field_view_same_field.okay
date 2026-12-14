@@ -1,0 +1,23 @@
+module bad
+
+struct Decoder {
+    public long total
+    public List<unsigned char> buf
+    public function Open(ref this, unsigned char[] data) {
+        foreach (b in data) {
+            total += b as long
+        }
+    }
+}
+
+struct Reader {
+    public List<unsigned char> bytes
+    public Decoder dec
+    public Decoder[2] pair
+}
+
+function main() {
+    Reader r = Reader { bytes = List<unsigned char>(), dec = Decoder { total = 0, buf = List<unsigned char>() },
+                        pair = [Decoder { total = 0, buf = List<unsigned char>() }, Decoder { total = 0, buf = List<unsigned char>() }] }
+    r.dec.Open(r.dec.buf.Items())
+}

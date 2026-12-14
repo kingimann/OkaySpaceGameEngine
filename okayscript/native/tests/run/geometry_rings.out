@@ -1,0 +1,12 @@
+square from 3 pieces: 1 rings, unclosed []
+  [(0.0, 4.0), (4.0, 4.0), (4.0, 2.0), (4.0, 0.0), (0.0, 0.0), (0.0, 4.0)] area -16.0
+unclosable: 1 rings, unclosed [0, 1, 2]
+  [(5.0, 5.0), (6.0, 5.0), (6.0, 6.0), (5.0, 6.0), (5.0, 5.0)] area 1.0
+two corners only: 0 rings, unclosed [0, 1]
+nothing: 0 rings, unclosed []
+4 polygons, unclosed outer [], unclosed inner [3], orphans [[(50.0, -10.0), (52.0, -10.0), (52.0, -8.0), (50.0, -8.0), (50.0, -10.0)]]
+  exterior box [20.0, 0.0, 30.0, 10.0] area 100.0, holes: -4.0, polygon area 96.0 Valid
+  exterior box [0.0, 20.0, 100.0, 100.0] area 8000.0, holes:, polygon area 8000.0 Valid
+  exterior box [40.0, 40.0, 60.0, 60.0] area 400.0, holes: -25.0, polygon area 375.0 Valid
+  exterior box [0.0, 0.0, 10.0, 10.0] area 100.0, holes: -1.5 -4.0, polygon area 94.5 Valid
+no outers: 0 polygons, 5 orphans

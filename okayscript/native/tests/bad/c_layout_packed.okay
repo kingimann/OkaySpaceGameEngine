@@ -1,0 +1,11 @@
+module b
+
+@c_layout
+@packed
+struct P {
+    unsigned char a
+    int b
+}
+
+function main() {
+}

@@ -1,0 +1,11 @@
+module controls_dialog_result_ignored
+import okay.window
+import okay.window.controls
+
+// okay.window.controls: Start can fail (the system's dialog on Windows), so it needs `try`
+function Ask(ref window.Display d, window.Window w, ref controls.FileDialog dlg) throws window.WindowError {
+    dlg.Start(ref d, w, controls.DialogMode.Open, ".", "")
+}
+
+function main() {
+}

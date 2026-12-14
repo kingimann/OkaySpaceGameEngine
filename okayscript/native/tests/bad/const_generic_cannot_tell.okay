@@ -1,0 +1,9 @@
+module b
+
+function Count<const unsigned long N>() -> unsigned long {
+    return N
+}
+
+function main() {
+    print(Count())
+}

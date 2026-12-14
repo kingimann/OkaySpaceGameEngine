@@ -1,0 +1,164 @@
+module engine.ui.frame_transform
+import okay.math
+
+// A UI widget's turn and scale (engine/src/UI/UIFrameTransform.cpp and engine/include/okay/UI/UIFrameTransform.hpp) in
+// OkayScript (docs/status/okayscript_migration.md, row "Game UI"; design note 99): a frame's rotation and scale around
+// its pivot as a 2D affine map, the map from a widget's own pixels to the screen through every turned or scaled UI
+// ancestor, its inverse (a screen point into the widget, for clicks), its four screen corners, and whether anything on
+// the way up is turned at all. A comparative port: the same IEEE 754 single-precision operations in the same order, so
+// the same bits; tests/okayscript_compare/interop/ui_frame_compare.cpp checks it. The C++ stays the engine's code.
+//
+// The C++ walks GameObjects: each widget's resolved screen rect (GetUIScreenRect), its UIFrame (rotation, scale,
+// pivot) and its UI parent (OwningUIParent). Here those facts come in as a slice of `Frame` records, one per widget,
+// with the parent as an index; resolving the rects themselves (UIElement.hpp's layout) stays C++. The C++ calls the C
+// library's cosf and sinf; this calls okay.math's (correctly rounded). Its C interface is frame_transform_c.okay.
+//
+// Written from our own C++, itself written from the textbook 2D affine maps (a 2x3 matrix: composition, inverse by the
+// determinant). No outside source. Our own code.
+
+public struct Vec2 {
+    public float x
+    public float y
+}
+
+// What the C++ reads from one widget (48 bytes).
+public struct Frame {
+    public int parent       // index of the owning UI parent, -1 for none
+    public bool hasRect     // GetUIScreenRect succeeded
+    public float ox
+    public float oy         // the resolved rect's top-left (screen pixels, before turn and scale)
+    public float sw
+    public float sh         // and size
+    public bool hasFrame    // a UIFrame component: rotation, scale and pivot below
+    public float rotation   // degrees, clockwise on screen
+    public float scaleX
+    public float scaleY
+    public float pivotX
+    public float pivotY     // fractions of the size
+}
+
+// UIFrameAffine: screen = (a x + b y + tx, c x + d y + ty) (24 bytes).
+public struct Affine {
+    public float a
+    public float b
+    public float tx
+    public float c
+    public float d
+    public float ty
+
+    public function Apply(this, Vec2 p) -> Vec2 { return Vec2 { x = a * p.x + b * p.y + tx, y = c * p.x + d * p.y + ty } }
+}
+
+public function Identity() -> Affine { return Affine { a = 1.0, b = 0.0, tx = 0.0, c = 0.0, d = 1.0, ty = 0.0 } }
+
+public function Mul(Affine p, Affine l) -> Affine {
+    return Affine { a = p.a * l.a + p.b * l.c,
+        b = p.a * l.b + p.b * l.d,
+        tx = p.a * l.tx + p.b * l.ty + p.tx,
+        c = p.c * l.a + p.d * l.c,
+        d = p.c * l.b + p.d * l.d,
+        ty = p.c * l.tx + p.d * l.ty + p.ty }
+}
+
+public function Translate(float x, float y) -> Affine { return Affine { a = 1.0, b = 0.0, tx = x, c = 0.0, d = 1.0, ty = y } }
+
+// Scale in the frame's own axes, then turn. Positive degrees are clockwise on screen, because Y grows downward.
+public function RotateScaleAround(Vec2 pivot, float degrees, Vec2 scale) -> Affine {
+    const float DEG = 0.017453292519943295
+    float rad = degrees * DEG
+    float co = math.Cos(rad)
+    float si = math.Sin(rad)
+    float a = co * scale.x
+    float b = -si * scale.y
+    float c = si * scale.x
+    float d = co * scale.y
+    return Affine { a = a, b = b, tx = pivot.x - (a * pivot.x + b * pivot.y),
+        c = c, d = d, ty = pivot.y - (c * pivot.x + d * pivot.y) }
+}
+
+// The inverse; false when the map is singular (|det| at most 1e-8) or not finite. `out` is written as the C++ does.
+public function Invert(Affine m, ref Affine out) -> bool {
+    float det = m.a * m.d - m.b * m.c
+    if (!(math.Abs(det) > 1.0e-8) || !math.IsFinite(det)) { return false }
+    float inv = 1.0 / det
+    float ia = m.d * inv
+    float ib = -m.b * inv
+    float ic = -m.c * inv
+    float id = m.a * inv
+    out.a = ia
+    out.b = ib
+    out.tx = -(ia * m.tx + ib * m.ty)
+    out.c = ic
+    out.d = id
+    out.ty = -(ic * m.tx + id * m.ty)
+    return math.IsFinite(out.a) && math.IsFinite(out.tx) && math.IsFinite(out.ty)
+}
+
+function Valid(Frame[] f, int i) -> bool { return i >= 0 && (i as unsigned long) < f.length }
+
+// LocalToScreen: widget-local pixels (origin at the unscaled top-left) to screen pixels.
+function LocalToScreen(Frame[] f, int i, int depth) -> Affine {
+    if (!Valid(f, i) || depth > 64) { return Identity() }
+    Frame g = f[i as unsigned long]
+    if (!g.hasRect) { return Identity() }
+    float deg = 0.0
+    Vec2 scale = Vec2 { x = 1.0, y = 1.0 }
+    Vec2 pivot = Vec2 { x = 0.0, y = 0.0 }
+    if (g.hasFrame) {
+        if (math.IsFinite(g.rotation)) { deg = g.rotation }
+        if (math.IsFinite(g.scaleX) && math.IsFinite(g.scaleY)) { scale = Vec2 { x = g.scaleX, y = g.scaleY } }
+        if (math.IsFinite(g.pivotX) && math.IsFinite(g.pivotY)) { pivot = Vec2 { x = g.pivotX, y = g.pivotY } }
+    }
+    bool hasParent = Valid(f, g.parent) && f[g.parent as unsigned long].hasRect
+    Vec2 origin = Vec2 { x = g.ox, y = g.oy }
+    if (hasParent) {
+        Frame p = f[g.parent as unsigned long]
+        origin = Vec2 { x = g.ox - p.ox, y = g.oy - p.oy }
+    }
+    Affine spin = RotateScaleAround(Vec2 { x = g.sw * pivot.x, y = g.sh * pivot.y }, deg, scale)
+    Affine toParent = Mul(Translate(origin.x, origin.y), spin)
+    if (!hasParent) { return toParent }
+    return Mul(LocalToScreen(f, g.parent, depth + 1), toParent)
+}
+
+// UIFrameTransformed: widget `i` or a UI ancestor (64 at most) has a frame turned or scaled away from 1, 1.
+public function Transformed(Frame[] f, int i0) -> bool {
+    int i = i0
+    for (int n = 0; Valid(f, i) && n < 64; n++) {
+        Frame g = f[i as unsigned long]
+        if (g.hasFrame && (g.rotation != 0.0 || g.scaleX != 1.0 || g.scaleY != 1.0)) { return true }
+        i = g.parent
+    }
+    return false
+}
+
+// UIFrameLayoutToScreen: layout space to screen (the identity when nothing on the way up is transformed).
+public function LayoutToScreen(Frame[] f, int i, ref Affine out) -> bool {
+    out = Identity()
+    if (!Valid(f, i) || !f[i as unsigned long].hasRect) { return false }
+    if (!Transformed(f, i)) { return true }
+    Frame g = f[i as unsigned long]
+    out = Mul(LocalToScreen(f, i, 0), Translate(-g.ox, -g.oy))
+    return true
+}
+
+// UIFramePointToLocal: a screen point into the widget's own unscaled rect.
+public function PointToLocal(Frame[] f, int i, Vec2 screen, ref Vec2 local) -> bool {
+    if (!Valid(f, i) || !f[i as unsigned long].hasRect) { return false }
+    Affine inv = Identity()
+    if (!Invert(LocalToScreen(f, i, 0), ref inv)) { return false }
+    local = inv.Apply(screen)
+    return math.IsFinite(local.x) && math.IsFinite(local.y)
+}
+
+// UIFrameCorners: top-left, top-right, bottom-right, bottom-left on screen.
+public function Corners(Frame[] f, int i, Vec2[] out) -> bool {
+    if (!Valid(f, i) || out.length < 4 || !f[i as unsigned long].hasRect) { return false }
+    Frame g = f[i as unsigned long]
+    Affine m = LocalToScreen(f, i, 0)
+    out[0] = m.Apply(Vec2 { x = 0.0, y = 0.0 })
+    out[1] = m.Apply(Vec2 { x = g.sw, y = 0.0 })
+    out[2] = m.Apply(Vec2 { x = g.sw, y = g.sh })
+    out[3] = m.Apply(Vec2 { x = 0.0, y = g.sh })
+    return true
+}

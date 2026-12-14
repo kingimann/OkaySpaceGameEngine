@@ -1,0 +1,17 @@
+// A method that throws, called as a statement of its own (OS2090, S-99).
+enum E {
+    Fail,
+}
+
+struct Door {
+    public bool shut
+    public function Open(ref this) throws E {
+        if (!shut) {
+            throw E.Fail
+        }
+        shut = false
+    }
+}
+
+var d = Door { shut = true }
+d.Open()

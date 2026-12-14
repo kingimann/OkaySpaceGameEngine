@@ -116,7 +116,7 @@ in: Shapes & Looks
 about: Draws a 3D shape or model on this object, with its colour and surface.
 example: Use it to make a red cube, a stone wall or a shiny car body.
 also: Mesh Renderer | Mesh Renderer (3D) | MeshRenderer | Mesh | Look
-basic: meshPath color texture metallic castShadows
+basic: meshPath color texture metallic roughness castShadows
 field meshPath: Model File | The 3D model to draw. Empty shows the built-in shape.
 field color: Colour | The main colour of the surface.
 field texture: Picture | A picture wrapped around the shape.
@@ -124,6 +124,33 @@ field metallic: Metal | 0 looks like plastic or wood, 1 looks like polished meta
 field castShadows: Casts Shadows | The shape throws a shadow on things behind it.
 field emissive: Glow | Makes the surface give off its own light colour.
 field specular: Shine | How bright the shiny highlight is.
+field clearCoat: Clear Coat | A clear glossy layer on top, like car paint or varnish.
+field clearCoatRoughness: Clear Coat Roughness | How rough the clear layer is: 0 is a mirror.
+field sheenColor: Sheen | The soft bright edge of cloth and velvet. Black is none.
+field sheenRoughness: Sheen Spread | How widely the sheen spreads over the surface.
+field subsurface: Subsurface | Light that soaks into skin, wax or leaves and comes out further on.
+field subsurfaceColor: Subsurface Colour | The colour light takes inside the material.
+field subsurfaceRadius: Light Spread | How far light travels under the surface before it comes out again, in metres (skin: about 0.01). The light is softened across the surface by this much.
+field thickness: Thickness | How thick the object is in metres where light passes through it.
+field anisotropy: Brushed Highlights | Stretches highlights along one direction, as on brushed metal or hair.
+field anisotropyRotation: Brushed Direction | The direction of the stretch, in degrees from the texture's u.
+field emissiveStrength: Glow Strength | Multiplies the glow colour. Above 1 it glows past white and blooms.
+field transmission: See-Through | How much light passes through the surface, as in glass or water. 0 is solid, 1 is clear.
+field ior: Light Bending (IOR) | Index of refraction: how much light bends passing through. Glass is 1.5, water 1.33.
+field attenuationColor: Tint Inside | The colour light takes inside tinted glass. Thicker parts take more of it.
+field attenuationDistance: Tint Distance | Metres of material after which light has the tint colour. 0 means no tint.
+field clearCoatMap: Clear Coat Map | A picture of where the clear layer is (its red channel).
+field clearCoatRoughnessMap: Clear Coat Roughness Map | A picture of the clear layer's roughness (its green channel).
+field sheenColorMap: Sheen Map | A picture of the sheen's colour.
+field sheenRoughnessMap: Sheen Spread Map | A picture of how widely the sheen spreads (its alpha channel).
+field anisotropyMap: Brushed Map | A picture of the brushed direction (red and green) and strength (blue).
+field heightMap: Height Picture | A grey picture of the surface's height: white is the top, black the deepest part. The flat surface then shows real depth as the camera moves (parallax occlusion mapping).
+field heightScale: Depth | How deep the black parts of the Height Picture lie, as a share of one repeat of the texture. 0.05 is a twentieth of its width.
+field heightShadows: Depth Shadows | The high parts of the Height Picture shade the low parts from the sun.
+field heightClipEdges: Cut Off At Edges | Cuts the surface off where the depth runs past the texture's edge, so the edge of a panel shows its real outline. Leave off where the texture wraps around the object.
+field alphaCutoff: Cut-Out Level | Parts of the colour picture less opaque than this are cut away: they are not drawn, cast no shadow and hide nothing (leaves, fences, grass). The rest is solid. 0 leaves it off, and the picture's see-through parts blend as before.
+field emissiveNits: Glow Brightness (nits) | The glow in real-world units: nits are candela per square metre (a phone screen is about 500), on the same scale as lights in lux and lumens. 0 leaves it off.
+field roughness: Roughness | 0 is a mirror, 1 is fully rough (no sharp reflection). -1 takes it from the highlight size (shininess).
 field normalMap: Bump Picture | A special picture that makes a flat surface look bumpy (a normal map).
 field shader: Style | How the surface is drawn: lit, cartoon, flat colour and more (the shader).
 
@@ -151,12 +178,29 @@ field startSize: Size | How big each particle starts.
 field startColor: Colour | The colour each particle starts with.
 field startVelocity: Speed and Direction | Which way and how fast the particles fly out.
 field loop: Keep Going | Start again when finished, so the effect never stops.
+field castShadows: Casts Shadows | The particles block part of the sun's and the lamps' light, so smoke and dust cast a soft, partial shadow (a puff lets through what it does not cover).
+field sheetColumns: Flipbook Columns | The picture is a grid of animation frames: how many across (1 = not a flipbook).
+field sheetRows: Flipbook Rows | How many frames down the picture's grid; the frames play left to right, top to bottom.
+field sheetCycles: Flipbook Cycles | How many times each particle plays the frames over its life.
+field sheetBlend: Smooth Flipbook | Mix each frame into the next as the particle ages, so the animation does not step.
+field collideSeen: Collide with What the Camera Sees | With Collision on, particles also bounce off any surface the camera saw in the last frame or two (walls, props, characters); off the screen or hidden behind something, they pass through.
 
 part LODGroup = Detail by Distance
 in: Tools & Advanced
 about: Swaps in simpler models when the object is far away, so the game runs faster.
 example: Use it to draw a simple tree far away and a detailed one up close.
 also: LOD Group | LODGroup | Level of Detail
+
+part ReflectionProbe = Reflection Probe
+in: Lights & Camera
+about: Makes shiny surfaces in an area reflect that area (a room, a hall) instead of the sky.
+example: Use it in a room so a polished floor shows the walls and the lamps.
+also: Reflection Probe | ReflectionProbe | Reflection Capture | Cubemap Probe
+field size: Area Size | The box it covers, in metres, centred on the object.
+field blendDistance: Blend Edge | How far inside the box it fades to the sky.
+field resolution: Detail | Texels per side of each of its six pictures (64 to 256).
+field intensity: Brightness | How bright the reflection is.
+field boxProjection: Room Fit | Reflect the walls where they really are (rooms). Off for open spaces.
 
 part Occluder = View Blocker
 in: Tools & Advanced
@@ -225,7 +269,7 @@ also: Spline Mesh | SplineMesh
 
 part Decal = Sticker
 in: Shapes & Looks
-about: Paints a picture onto the surfaces inside its box, like a sticker. Press Project again after moving them.
+about: Paints a picture onto the surfaces inside its box, like a sticker. It can add bumps or change the shine.
 example: Use it to add a crack, a puddle or a painted sign on a wall.
 also: Decal Projector | Decal
 

@@ -5,7 +5,6 @@
 #include "ConsolePanel.hpp"
 #include "MainShared.hpp"
 #include "VisualScriptModel.hpp"   // the open graphs (okay::editor::vsed)
-#include "okay/Testing/ObjectPath.hpp"
 #include "ProjectDiagRunner.hpp"   // the project-wide check on a worker
 
 #include <chrono>
@@ -25,42 +24,6 @@ namespace {
 okay::editor::EditorState* g_bound = nullptr;
 std::string g_shotPath;
 int g_shotArm = 0;
-
-std::uint64_t Mix(std::uint64_t h, const std::string& s) {
-    for (unsigned char c : s) h = h * 131u + c;
-    return h;
-}
-
-std::uint64_t SceneFingerprint(const Scene& scene) {
-    std::uint64_t h = scene.StructureVersion() * 0x9E3779B185EBCA87ull ^ (scene.ComponentVersion() << 1);
-    for (const auto& up : scene.Objects()) {
-        if (!up) continue;
-        h = Mix(h, up->Guid());
-        h = Mix(h, up->name);
-        h = h * 131u + (up->active ? 1u : 0u);
-        for (const auto& c : up->Components()) {
-            if (!c) continue;
-            h = Mix(h, testing::ComponentTypeName(*c));
-            if (auto* sr = dynamic_cast<SpriteRenderer*>(c.get())) h = Mix(h, sr->texture);
-            if (auto* mr = dynamic_cast<MeshRenderer*>(c.get())) h = Mix(h, mr->meshPath);
-            if (auto* sc = dynamic_cast<ScriptComponent*>(c.get())) {
-                h = Mix(h, sc->Path());
-                h = h * 131u + (std::uint64_t)sc->Source().size();
-                if (!sc->Source().empty()) h = Mix(h, sc->Source().substr(0, 48));
-            }
-            if (auto* vs = dynamic_cast<VisualScriptComponent*>(c.get())) {
-                h = Mix(h, vs->Path());
-                h = h * 131u + (std::uint64_t)vs->Source().size();
-                if (!vs->Source().empty()) h = Mix(h, vs->Source().substr(0, 48));
-            }
-            if (auto* ft = dynamic_cast<FollowTarget2D*>(c.get())) h = Mix(h, ft->target);
-            if (auto* cam = dynamic_cast<Camera*>(c.get())) h = h * 131u + (cam->main ? 3u : 1u);
-            if (auto* sm = dynamic_cast<AnimStateMachine*>(c.get())) h = h * 131u + (std::uint64_t)sm->states.size();
-            if (auto* nav = dynamic_cast<NavMeshSurface*>(c.get())) h = Mix(h, nav->navPath);
-        }
-    }
-    return h;
-}
 
 void RequestShot(const std::string& path, int arm) {
     std::error_code ec;
@@ -141,16 +104,16 @@ std::string TipFor(const std::vector<Diagnostic>& rows) {
     return tip;
 }
 
-void DrawMarker(ImVec2 c, bool error, const std::string& tip) {
+void DrawMarker(ImVec2 c, bool error, const std::string& tip, float scale = 1.0f) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImU32 col = error ? IM_COL32(230, 78, 70, 255) : IM_COL32(230, 176, 64, 255);
-    dl->AddCircleFilled(c, 6.5f, col, 14);
-    dl->AddCircle(c, 6.5f, IM_COL32(28, 22, 18, 230), 14, 1.2f);
+    dl->AddCircleFilled(c, 6.5f * scale, col, 14);
+    dl->AddCircle(c, 6.5f * scale, IM_COL32(28, 22, 18, 230), 14, 1.2f * scale);
     const ImVec2 ts = ImGui::CalcTextSize("!");
     dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), IM_COL32(32, 22, 16, 255), "!");
     const ImVec2 m = ImGui::GetIO().MousePos;
     if (tip.empty()) return;
-    if (std::fabs(m.x - c.x) <= 9.0f && std::fabs(m.y - c.y) <= 9.0f && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))
+    if (std::fabs(m.x - c.x) <= 9.0f * scale && std::fabs(m.y - c.y) <= 9.0f * scale && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))
         ImGui::SetTooltip("%s", tip.c_str());
 }
 
@@ -228,7 +191,8 @@ void TickProjectDiagnostics(okay::editor::EditorState& ed) {
     // (editor/ProjectDiagRunner.hpp): it took the frame for a second on every scene change.
     static ProjectDiagRunner s_run;
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    if (s_run.Tick(ed.scene(), SceneFingerprint(ed.scene()), ed.projectDir(), now))
+    const Scene& scene = ed.scene();
+    if (s_run.Tick(scene, [&scene] { return ProjectDiagRunner::SceneHash(scene); }, ed.projectDir(), now))
         EditorDiagnostics().ReplaceOwner("project", s_run.Items());
 }
 
@@ -272,14 +236,14 @@ int ComponentDiagLevel(const GameObject* go, const char* label, std::string* tip
     return error ? 2 : 1;
 }
 
-void DrawObjectDiagMarker(const GameObject* go, ImVec2 rowMin, ImVec2 rowMax) {
+void DrawObjectDiagMarker(const GameObject* go, ImVec2 rowMin, ImVec2 rowMax, float fromRight, float scale) {
     if (!go) return;
     const std::vector<Diagnostic> rows = EditorDiagnostics().ForObject(go->Guid());
     if (rows.empty()) return;
     bool error = false;
     for (const Diagnostic& d : rows) if (d.severity == DiagSeverity::Error) error = true;
     const float mid = (rowMin.y + rowMax.y) * 0.5f;
-    DrawMarker(ImVec2(rowMax.x - 48.0f, mid), error, TipFor(rows));
+    DrawMarker(ImVec2(rowMax.x - fromRight, mid), error, TipFor(rows), scale);
 }
 
 void DrawComponentDiagMarker(const GameObject* go, const char* label, ImVec2 headerMin, ImVec2 headerMax) {

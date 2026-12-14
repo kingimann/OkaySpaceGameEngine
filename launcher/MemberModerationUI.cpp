@@ -1,6 +1,7 @@
 // Member moderation for servers and group chats (MemberModerationUI.hpp): kick / ban / unban / admin role from a
 // members list, the confirm dialog and the "Banned" list; requests run off-thread. Moved out of launcher/main.cpp
 // unchanged (docs/engine/modularization_plan.md, Part C section 13, batch L7).
+#include <cstdint>
 #include "LauncherShared.hpp"
 #include "NavIcons.hpp"   // SlateCombo, the launcher's dropdown
 #include "MemberModerationUI.hpp"
@@ -13,10 +14,10 @@ namespace okl {
 // One set of helpers for both members lists (shared/MemberModeration.hpp holds the
 // rules and request building; docs/sql/member_moderation.sql enforces them). Calls run
 // off-thread; the outcome comes back as a toast that says what the server answered.
-struct ModJob { int kind = 0; mm::Scope scope = mm::Scope::Server; long cid = 0; mm::Request req; std::string what; };   // kind 0 action, 1 banned list
-struct ModResult { int kind = 0; mm::Scope scope = mm::Scope::Server; long cid = 0; mm::Outcome out; std::vector<mm::BanEntry> bans; };
+struct ModJob { int kind = 0; mm::Scope scope = mm::Scope::Server; std::int64_t cid = 0; mm::Request req; std::string what; };   // kind 0 action, 1 banned list
+struct ModResult { int kind = 0; mm::Scope scope = mm::Scope::Server; std::int64_t cid = 0; mm::Outcome out; std::vector<mm::BanEntry> bans; };
 struct ModBanList {
-    long cid = 0; bool loaded = false, inflight = false; std::uint32_t nextAt = 0;
+    std::int64_t cid = 0; bool loaded = false, inflight = false; std::uint32_t nextAt = 0;
     std::vector<mm::BanEntry> list; std::string problem;   // problem: why the list could not load ("" = fine)
 };
 static okay::thr::Mutex* g_modMu = nullptr;
@@ -34,7 +35,7 @@ static int ModWorker(void* p) {
             auto resp = a.Api(j->req.path, "GET");
             r.out = mm::MapResponse(resp.ok, resp.reached, resp.status, resp.body, "List");
             if (r.out.ok()) {
-                r.bans = mm::ParseBans(resp.body, (long)std::time(nullptr));
+                r.bans = mm::ParseBans(resp.body, (std::int64_t)std::time(nullptr));
                 std::string ids; for (const auto& b : r.bans) { if (!ids.empty()) ids += ","; ids += b.uid; }
                 if (!ids.empty()) {
                     auto p2 = a.Api("/rest/v1/profiles?select=id,username,display_name&id=in.(" + ids + ")", "GET");
@@ -57,12 +58,12 @@ static void ModStart(ModJob* j) {
     if (okay::thr::Thread* t = okay::thr::CreateThread(ModWorker, "okay-modmember", j)) okay::thr::DetachThread(t);
     else delete j;
 }
-static void ModAction(mm::Scope sc, long cid, const mm::Request& req, const std::string& what) {
+static void ModAction(mm::Scope sc, std::int64_t cid, const mm::Request& req, const std::string& what) {
     if (!req.valid()) { Toast("That request isn't valid.", 2); return; }
     auto* j = new ModJob; j->kind = 0; j->scope = sc; j->cid = cid; j->req = req; j->what = what;
     ModStart(j);
 }
-static void ModFetchBans(mm::Scope sc, long cid) {
+static void ModFetchBans(mm::Scope sc, std::int64_t cid) {
     ModBanList& b = g_modBans[ModIdx(sc)];
     if (b.inflight) return;
     b.inflight = true; b.nextAt = okay::platform::TicksMs32() + 20000;
@@ -96,7 +97,7 @@ bool ModDrain(mm::Scope sc) {
     return changed;
 }
 // Banned list follows the open server / group: reset when it changes.
-static ModBanList& ModBansFor(mm::Scope sc, long cid) {
+static ModBanList& ModBansFor(mm::Scope sc, std::int64_t cid) {
     ModBanList& b = g_modBans[ModIdx(sc)];
     if (b.cid != cid) { b = ModBanList(); b.cid = cid; }
     return b;
@@ -104,7 +105,7 @@ static ModBanList& ModBansFor(mm::Scope sc, long cid) {
 
 struct ModDialogState {
     bool openReq = false; int action = 0;   // 0 remove, 1 ban
-    mm::Scope scope = mm::Scope::Server; long cid = 0; std::string uid, name;
+    mm::Scope scope = mm::Scope::Server; std::int64_t cid = 0; std::string uid, name;
     char reason[320] = ""; int dur = 1;     // index into mm::Durations() (default: 1 day)
 };
 static ModDialogState g_modDlg;
@@ -113,7 +114,7 @@ bool ModHasActions(mm::Role actor, mm::Role target, bool isSelf) {
     return mm::CanModerate(actor, target, isSelf) || mm::CanSetRole(actor, target, isSelf);
 }
 // The menu body for one member. Call inside a BeginPopup; every item shown works.
-void ModMenuItems(mm::Scope sc, long cid, mm::Role actor, const std::string& uid, const std::string& name, mm::Role target, bool isSelf) {
+void ModMenuItems(mm::Scope sc, std::int64_t cid, mm::Role actor, const std::string& uid, const std::string& name, mm::Role target, bool isSelf) {
     const char* noun = mm::ScopeNoun(sc);
     if (mm::CanSetRole(actor, target, isSelf)) {
         const bool toAdmin = target != mm::Role::Admin;
@@ -179,7 +180,7 @@ void ModDialog() {
     ImGui::EndPopup();
 }
 // "Banned" list for owners and admins, with Unban. Fetches itself (and says plainly when it can't).
-void ModDrawBanned(mm::Scope sc, long cid, mm::Role actor) {
+void ModDrawBanned(mm::Scope sc, std::int64_t cid, mm::Role actor) {
     if (!mm::CanSeeBans(actor) || cid <= 0) return;
     ModBanList& b = ModBansFor(sc, cid);
     if (!b.inflight && okay::platform::TicksMs32() >= b.nextAt) ModFetchBans(sc, cid);
@@ -196,8 +197,8 @@ void ModDrawBanned(mm::Scope sc, long cid, mm::Role actor) {
         ImGui::TextUnformatted(nm.c_str());
         std::string sub = e.reason.empty() ? std::string("No reason given") : e.reason;
         if (e.until == 0) sub += "  \xC2\xB7  permanent";
-        else { const long left = std::max(0L, e.until - (long)std::time(nullptr));
-               sub += "  \xC2\xB7  ends in " + (left < 3600 ? std::to_string(std::max(1L, left / 60)) + "m"
+        else { const std::int64_t left = std::max<std::int64_t>(0, e.until - (std::int64_t)std::time(nullptr));
+               sub += "  \xC2\xB7  ends in " + (left < 3600 ? std::to_string(std::max<std::int64_t>(1, left / 60)) + "m"
                                                  : left < 86400 ? std::to_string(left / 3600) + "h" : std::to_string(left / 86400) + "d"); }
         ImGui::SameLine(ImGui::GetContentRegionMax().x - 56);
         if (ImGui::SmallButton("Unban")) ModAction(sc, cid, mm::UnbanRequest(sc, cid, e.uid), "Unbanned " + nm);

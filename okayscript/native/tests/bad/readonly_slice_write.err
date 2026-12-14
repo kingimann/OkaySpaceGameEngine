@@ -1,0 +1,1 @@
+bad/readonly_slice_write.okay:5:5: error OS2019: the items of a `const long[]` cannot be changed: it is a read-only slice (take `long[]` to change them)

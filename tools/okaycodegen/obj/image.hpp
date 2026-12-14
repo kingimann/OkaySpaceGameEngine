@@ -20,9 +20,15 @@ namespace okaycodegen {
 // a symbol, A64Branch19 a B.cond or CBZ/CBNZ to a label of the image, A64AdrpHi21 an ADRP of a
 // symbol's page, A64AddLo12 an ADD of the symbol's offset in its page, A64Ldst8/16/32/64 a load or
 // store through that offset (scaled by the access size). Abs64 is shared.
+// Thread-local data (Global::tls, Inst::tls): TlsIe32 the 32-bit rip-relative operand of a load of the symbol's offset
+// from the thread pointer (R_X86_64_GOTTPOFF, initial exec); SecRel32 a 32-bit offset of the symbol from the start of the
+// program's .tls section (IMAGE_REL_AMD64_SECREL); A64TlsIeHi21 and A64TlsIeLo12 the ADRP and the 64-bit LDR of the
+// symbol's GOT entry that holds that offset (R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21, TLSIE_LD64_GOTTPREL_LO12_NC). They are
+// written only into objects.
 enum class FixKind {
-    Rel32, Plt32, Pc32, Abs64,
-    A64Jump26, A64Call26, A64Branch19, A64AdrpHi21, A64AddLo12, A64Ldst8, A64Ldst16, A64Ldst32, A64Ldst64
+    Rel32, Plt32, Pc32, Abs64, TlsIe32, SecRel32,
+    A64Jump26, A64Call26, A64Branch19, A64AdrpHi21, A64AddLo12, A64Ldst8, A64Ldst16, A64Ldst32, A64Ldst64,
+    A64TlsIeHi21, A64TlsIeLo12
 };
 
 // The machine an Image holds code for; the ELF writers (obj/elf.hpp) set e_machine and the
@@ -51,6 +57,13 @@ struct Image {
     std::size_t roEnd = 0;
     std::size_t dataStart = 0;
     std::size_t dataEnd = 0;
+    // The thread-local items (Global::tls), after the writable data: their starting values, [tlsStart, tlsEnd). Their
+    // symbols have Pub::sec 4. An object writer makes them .tdata (ELF) or .tls$ (COFF).
+    std::size_t tlsStart = 0;
+    std::size_t tlsEnd = 0;
+    // How the x86-64 selector reaches a thread-local symbol: the ELF initial-exec sequence (fs) or, for a Windows COFF
+    // object, _tls_index and the TLS array at gs:[0x58] (set before selecting).
+    bool coffTls = false;
     struct Pub {
         std::string name;
         std::size_t off = 0;
@@ -127,7 +140,8 @@ struct Image {
     // Debug information for outside debuggers (obj/debug_info.hpp, written into executables with .debug_line): each
     // function's code range, its frame base and where each of its named variables lives, as DWARF 5 location
     // expressions the target's selector writes (section 2.5, 2.6; empty: no location, a debugger shows "optimized out");
-    // and the types they name (Module::debugTypes). Only the x86-64 selector records them today. No bytes change.
+    // and the types they name (Module::debugTypes). The x86-64 and AArch64 selectors record them (recordDebugFunction,
+    // obj/debug_info.hpp); the PE writer turns them into a PDB (obj/pdb.hpp). No bytes change.
     struct DebugVarLoc {
         std::string name;
         int type = -1;
@@ -143,11 +157,16 @@ struct Image {
         int line = 0;
         std::vector<unsigned char> frameBase;
         std::vector<DebugVarLoc> vars;
+        int result = -1;  // Function::debugResult
     };
     std::vector<DebugFunc> debugFuncs;
     std::vector<DebugType> debugTypes;
     // Where each instruction of the function selectBlocks last selected starts in the code (in block order).
     std::vector<std::size_t> instStarts;
+    // A hosted executable (ExecutableOptions::needed, obj/elf.hpp): each C function the code calls that the program does
+    // not define, with the offset of its 8-byte slot in `bytes` that the system's loader fills with its address (a GOT
+    // entry, R_X86_64_GLOB_DAT); the code calls it through a stub that jumps through the slot.
+    std::vector<std::pair<std::string, std::size_t>> imports;
 };
 
 // Bytes, little-endian.
@@ -232,8 +251,9 @@ void layoutData(Image& im, const Module& m);
 // The first step of every executable's start code: false, with "missing main" in `error`, when the code has no main;
 // else the label "_start" at the end of the code so far (its offset in `entry`), the __okay_init_* functions to call
 // before main (in name order) and the __okay_fini_* functions to call after it (in the reverse order).
+// `mainName` is the function the start code calls (a freestanding program's entry, ExecutableOptions::entry).
 bool beginStart(Image& im, std::string& error, std::size_t& entry, std::vector<std::string>& inits,
-                std::vector<std::string>& finis);
+                std::vector<std::string>& finis, const std::string& mainName = "main");
 
 // ---- The trace table (a stack trace with function names and source lines while a program runs; every target)
 // A module global named kTraceGlobal ("__okay_trace": read-only data, 8-byte aligned, with an 8-byte relocation at

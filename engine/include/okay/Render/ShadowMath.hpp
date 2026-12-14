@@ -95,6 +95,41 @@ inline float PenumbraTexels(float gapWorld, float texelWorld, float softness, fl
     return r > maxTexels ? maxTexels : r;
 }
 
+/// The light's size for soft shadows whose softness follows the gap between the caster and the receiver (OkayRenderer's
+/// soft shadows and its ray-traced shadows use the same two numbers). The sun: the half angle of its disc in radians, from
+/// its Soft Edges 0..1 (0: about the real sun's 0.27 degrees, 1: about 2.6 degrees, an overcast-like spread). A spot,
+/// point or area light: the radius of its glowing ball in metres (2 cm .. 32 cm).
+inline float SunHalfAngle(float softness) {
+    softness = softness < 0.0f ? 0.0f : (softness > 1.0f ? 1.0f : softness);
+    return 0.0047f + 0.04f * softness;
+}
+inline float LightSourceRadius(float softness) {
+    softness = softness < 0.0f ? 0.0f : (softness > 1.0f ? 1.0f : softness);
+    return 0.02f + 0.3f * softness;
+}
+
+/// The width of the half-lit band (the penumbra) at a receiver, by similar triangles (R. Fernando, "Percentage-Closer Soft
+/// Shadows", SIGGRAPH 2005 sketch): a light of diameter `lightSize` at `receiverDist` from the receiver, a blocker
+/// `gap` in front of the receiver (toward the light): w = lightSize * gap / (receiverDist - gap). For the sun (far away)
+/// the same triangles give w = 2 tan(half angle) * gap: SunPenumbraWidth.
+inline float PenumbraWidth(float lightSize, float receiverDist, float gap) {
+    if (!(gap > 0.0f)) return 0.0f;
+    const float blocker = receiverDist - gap;
+    return blocker > 1e-6f ? lightSize * gap / blocker : 1e30f;
+}
+inline float SunPenumbraWidth(float halfAngle, float gap) { return gap > 0.0f ? 2.0f * std::tan(halfAngle) * gap : 0.0f; }
+
+/// The share of a round light's disc of radius `radius` that is hidden behind a straight edge whose line passes `x` from the
+/// disc's centre (positive: the centre is uncovered). A soft shadow's edge across its penumbra has this profile; its
+/// 10 % to 90 % width is 2 x 0.687 radius (about 0.69 of the penumbra's full width), worked out from this formula.
+inline float DiscCoveredShare(float x, float radius) {
+    if (!(radius > 0.0f)) return x > 0.0f ? 0.0f : 1.0f;
+    const float u = x / radius;
+    if (u >= 1.0f) return 0.0f;
+    if (u <= -1.0f) return 1.0f;
+    return (std::acos(u) - u * std::sqrt(1.0f - u * u)) / 3.14159265f;
+}
+
 /// The k-th of n filter taps on a disc of radius 1 (golden-angle spiral: even coverage for any n, no random numbers,
 /// so renders are repeatable). Sets x, y.
 inline void DiscTap(int k, int n, float& x, float& y) {

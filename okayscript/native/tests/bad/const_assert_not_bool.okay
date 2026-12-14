@@ -1,0 +1,8 @@
+module bad
+
+const int LIMIT = 8
+
+const assert(LIMIT, "LIMIT is set")
+
+function main() {
+}

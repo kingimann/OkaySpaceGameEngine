@@ -1,0 +1,131 @@
+module engine.platform.http_cache_c
+import okay.mem
+import engine.platform.c_fields as cf
+import engine.platform.http_cache as hc
+import engine.okayinput.text_bytes as tb
+
+// The C interface of http_cache.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. A cache is
+// a handle (okay_platform_http_cache_new(maxBytes, defaultMaxAgeSec), _free(h)); okay_platform_http_cache_call(h, op,
+// in, out) -> the answer's whole length, the fields framed by engine.platform.c_fields. Ops: 1 Get(key, url, maxAgeSec,
+// now, reached, status, rawHead, etag, lastModified, body, error) -> reached, ok, status, body, fromCache, revalidated,
+// stale, error, fetched, ifNoneMatch, ifModifiedSince 2 Remove(key) -> gone 3 Clear 4 State -> list of (key, record
+// text) by key, total bytes, count; without a cache: 10 WriteMeta(url, etag, lastModified, stored, used, seq, maxAge,
+// size) 11 ParseMeta(text) -> any, the record read written again 12 ReadCacheControl(head) -> noStore, noCache, maxAge.
+// platform_chat_compare.cpp writes the C++ results the same way. Our own code.
+
+struct CacheHandle {
+    internal hc.Cache c
+}
+function New(unsigned long maxBytes, int defaultMaxAgeSec) -> unsigned long {
+    unsafe {
+        ptr<CacheHandle> p = mem.Alloc(SizeOf<CacheHandle>()) as ptr<CacheHandle>
+        *p = CacheHandle { c = hc.NewCache(maxBytes, defaultMaxAgeSec) }
+        return p as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<CacheHandle> p = h as ptr<CacheHandle>
+        CacheHandle gone = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<CacheHandle>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<CacheHandle> { return h as ptr<CacheHandle> }
+
+function Less(string_view a, string_view b) -> bool {
+    unsigned long n = if (a.length < b.length) a.length else b.length
+    for (unsigned long i = 0; i < n; i++) {
+        if (a[i] != b[i]) { return a[i] < b[i] }
+    }
+    return a.length < b.length
+}
+function State(hc.Cache c, ref string o) {
+    List<unsigned long> order = List<unsigned long>()
+    for (unsigned long i = 0; i < c.entries.Length(); i++) {
+        unsigned long k = order.Length()
+        order.Push(i)
+        while (k > 0 && Less(c.entries[order[k]].key, c.entries[order[k - 1]].key)) {
+            unsigned long t = order[k - 1]
+            order.At(k - 1) = order[k]
+            order.At(k) = t
+            k--
+        }
+    }
+    string all = string()
+    for (unsigned long i = 0; i < order.Length(); i++) {
+        ref var s = c.entries.Get(order[i])
+        cf.Put(ref all, s.key)
+        cf.Put(ref all, hc.WriteMeta(s.meta))
+    }
+    cf.Put(ref o, all)
+    cf.PutU(ref o, hc.TotalBytes(c))
+    cf.PutU(ref o, c.entries.Length())
+}
+
+function Call(unsigned long h, int op, unsigned char[] input, unsigned char[] outBuf) -> unsigned long {
+    string inText = tb.FromC(input)
+    List<string> a = cf.Split(inText)
+    string o = string()
+    switch (op) {
+        case 1: {
+            hc.NetAnswer net = hc.NetAnswer { reached = cf.ArgB(a, 4), status = cf.ArgI(a, 5), rawHead = string(cf.Arg(a, 6)),
+                                              etag = string(cf.Arg(a, 7)), lastModified = string(cf.Arg(a, 8)), body = string(cf.Arg(a, 9)),
+                                              error = string(cf.Arg(a, 10)) }
+            hc.Answer r = hc.Answer { reached = false, ok = false, status = 0, body = string(), fromCache = false, revalidated = false,
+                                      stale = false, error = string(), fetched = false, ifNoneMatch = string(), ifModifiedSince = string() }
+            unsafe { r = hc.Get(ref (*P(h)).c, cf.Arg(a, 0), cf.Arg(a, 1), cf.ArgI(a, 2) as int, cf.ArgI(a, 3), net) }
+            cf.PutB(ref o, r.reached)
+            cf.PutB(ref o, r.ok)
+            cf.PutI(ref o, r.status)
+            cf.Put(ref o, r.body)
+            cf.PutB(ref o, r.fromCache)
+            cf.PutB(ref o, r.revalidated)
+            cf.PutB(ref o, r.stale)
+            cf.Put(ref o, r.error)
+            cf.PutB(ref o, r.fetched)
+            cf.Put(ref o, r.ifNoneMatch)
+            cf.Put(ref o, r.ifModifiedSince)
+        }
+        case 2: {
+            bool gone = false
+            unsafe { gone = hc.Drop(ref (*P(h)).c, cf.Arg(a, 0)) }
+            cf.PutB(ref o, gone)
+        }
+        case 3: {
+            unsafe {
+                while ((*P(h)).c.entries.Length() > 0) {
+                    string k = (*P(h)).c.entries[0].key.Copy()
+                    hc.Drop(ref (*P(h)).c, k)
+                }
+            }
+        }
+        case 4: { unsafe { State((*P(h)).c, ref o) } }
+        case 10: {
+            hc.Entry e = hc.Entry { url = string(cf.Arg(a, 0)), etag = string(cf.Arg(a, 1)), lastModified = string(cf.Arg(a, 2)),
+                                    stored = cf.ArgI(a, 3), used = cf.ArgI(a, 4), seq = cf.ArgI(a, 5), maxAge = cf.ArgI(a, 6) as int,
+                                    size = cf.ArgU(a, 7) }
+            cf.Put(ref o, hc.WriteMeta(e))
+        }
+        case 11: {
+            hc.Entry e = hc.NewEntry()
+            bool any = hc.ParseMeta(cf.Arg(a, 0), ref e)
+            cf.PutB(ref o, any)
+            cf.Put(ref o, hc.WriteMeta(e))
+        }
+        case 12: {
+            hc.CacheControl cc = hc.ReadCacheControl(cf.Arg(a, 0))
+            cf.PutB(ref o, cc.noStore)
+            cf.PutB(ref o, cc.noCache)
+            cf.PutI(ref o, cc.maxAge as long)
+        }
+        default: {}
+    }
+    return tb.ToC(o, outBuf)
+}
+
+export "C" "okay_platform_http_cache_" {
+    new = New
+    free = Free
+    call = Call
+}

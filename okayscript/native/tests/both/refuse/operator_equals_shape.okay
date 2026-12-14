@@ -1,0 +1,9 @@
+// OS2065 on both sides (design note 197): an operator method of the wrong shape
+struct P {
+    public int x
+    function Equals(this, P o) -> int { return x - o.x }
+}
+function main() {
+    P a = P { x = 1 }
+    print(a == a)
+}

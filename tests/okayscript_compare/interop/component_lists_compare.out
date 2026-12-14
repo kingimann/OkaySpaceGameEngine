@@ -1,0 +1,4 @@
+component lists: 300 objects, 18000 steps, 266 rules declared, 3250 components made, 0 differ
+at the end: 200 ids live, 1559 components on live objects
+reached: 2657 adds made (293 more added first by rules), 267 adds that gave back one there already, 469 removed, 251 moved, 472 reordered, 92 RequiredBy answers that block
+identical

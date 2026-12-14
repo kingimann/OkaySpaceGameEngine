@@ -1,0 +1,1 @@
+bad/const_generic_constraint.okay:3:23: error OS2056: `N` is a `const` type parameter, a number: it takes no constraint (a constraint is an interface that a type argument implements)

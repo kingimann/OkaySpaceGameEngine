@@ -1,0 +1,10 @@
+// design note 157 (C-18): `os` and `arch` are values too (text), as `when` tests them
+print(os)
+print(arch)
+string where = $"{os}-{arch}"
+print(where)
+if (os == "windows") {
+    print("backslash paths")
+} else {
+    print("slash paths")
+}

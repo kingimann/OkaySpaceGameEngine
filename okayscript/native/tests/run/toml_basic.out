@@ -1,0 +1,124 @@
+-- the specification's first example
+{"title":"TOML Example","owner":{"name":"Tom Preston-Werner","dob":"1979-05-27T07:32:00-08:00"},"database":{"enabled":true,"ports":[8000,8001,8002],"data":[["delta","phi"],[3.14]],"temp_targets":{"cpu":79.5,"case":72.0}},"servers":{"alpha":{"ip":"10.0.0.1","role":"frontend"},"beta":{"ip":"10.0.0.2","role":"backend"}}}
+-- keys
+{"key":"value","bare_key":"value","bare-key":"value","1234":"value"}
+{"127.0.0.1":"value","character encoding":"value","ʎǝʞ":"value","key2":"value","quoted \"value\"":"value","":"blank"}
+{"name":"Orange","physical":{"color":"orange","shape":"round"},"site":{"google.com":true},"fruit":{"name":"banana","color":"yellow","flavor":"banana"}}
+{"3":{"14159":"pi"}}
+{"apple":{"type":"fruit","skin":"thin"},"orange":{"type":"fruit","skin":"thick"}}
+-- strings
+{"str":"I'm a string. \"You can quote me\". Name\tJosé\nLocation\tSF."}
+{"e":"\b\f\r \\ 😀 €"}
+{"str1":"Roses are red\nViolets are blue"}
+{"str2":"The quick brown fox jumps over the lazy dog.","str3":"The quick brown fox jumps over the lazy dog."}
+{"str4":"Here are two quotation marks: \"\". Simple enough.","str5":"Here are three quotation marks: \"\"\".","str7":"\"This,\" she said, \"is just a pointless statement.\""}
+{"winpath":"C:\\Users\\nodejs\\templates","quoted":"Tom \"Dubs\" Preston-Werner","regex":"<\\i\\c*\\s*>"}
+{"regex2":"I [dw]on't need \\d{2} apples","lines":"The first newline is\ntrimmed in raw strings.\n   All other whitespace\n   is preserved.\n"}
+{"quot15":"Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"","apos15":"Here are fifteen apostrophes: '''''''''''''''","str":"'That,' she said, 'is still pointless.'"}
+{"crlf":"a\nb"}
+-- integers
+{"int1":99,"int2":42,"int3":0,"int4":-17,"int5":1000,"int6":5349221,"int7":5349221,"int8":12345}
+{"hex1":3735928559,"hex2":3735928559,"hex3":3735928559,"oct1":342391,"oct2":493,"bin1":214}
+{"max":9223372036854775807,"min":-9223372036854775808,"hexmax":9223372036854775807,"zero":0,"negzero":0}
+-- floats
+{"flt1":1.0,"flt2":3.1415,"flt3":-0.01,"flt4":5e22,"flt5":1000000.0,"flt6":-0.02,"flt7":6.626e-34,"flt8":224617.445991228}
+{"sf1":null,"sf2":null,"sf3":null,"z1":-0.0,"z2":0.0,"tiny":5e-324}
+inf inf -inf nan true
+-- booleans, dates and times
+{"bool1":true,"bool2":false}
+{"odt1":"1979-05-27T07:32:00Z","odt2":"1979-05-27T00:32:00-07:00","odt3":"1979-05-27T00:32:00.999999-07:00","odt4":"1979-05-27 07:32:00Z"}
+{"ldt1":"1979-05-27T07:32:00","ldt2":"1979-05-27T00:32:00.999999","ld1":"1979-05-27","lt1":"07:32:00","lt2":"00:32:00.999999","leap":"2024-02-29"}
+-- arrays
+{"integers":[1,2,3],"colors":["red","yellow","green"],"nested_arrays_of_ints":[[1,2],[3,4,5]],"nested_mixed_array":[[1,2],["a","b","c"]],"string_array":["all","strings","are the same","type"]}
+{"numbers":[0.1,0.2,0.5,1,2,5],"contributors":["Foo Bar <foo@example.com>",{"name":"Baz Qux","email":"bazqux@example.com","url":"https://example.com/bazqux"}]}
+{"integers2":[1,2,3],"integers3":[1,2],"empty":[]}
+-- tables
+{"table-1":{"key1":"some string","key2":123},"table-2":{"key1":"another string","key2":456}}
+{"dog":{"tater.man":{"type":{"name":"pug"}}}}
+{"a":{"b":{"c":{}}},"d":{"e":{"f":{}}},"g":{"h":{"i":{}}},"j":{"ʞ":{"l":{}}}}
+{"x":{"y":{"z":{"w":{}}}}}
+{"name":"Fido","breed":"pug","owner":{"name":"Regina Dogman","member_since":"1999-08-04"}}
+{"fruit":{"apple":{"color":"red","taste":{"sweet":true}}}}
+{"fruit":{"apple":{"color":"red","taste":{"sweet":true},"texture":{"smooth":true}}}}
+{"fruit":{"apple":{},"orange":{}},"animal":{}}
+-- inline tables
+{"name":{"first":"Tom","last":"Preston-Werner"},"point":{"x":1,"y":2},"animal":{"type":{"name":"pug"}},"empty":{}}
+-- arrays of tables
+{"products":[{"name":"Hammer","sku":738594937},{},{"name":"Nail","sku":284758393,"color":"gray"}]}
+{"fruits":[{"name":"apple","physical":{"color":"red","shape":"round"},"varieties":[{"name":"red delicious"},{"name":"granny smith"}]},{"name":"banana","varieties":[{"name":"plantain"}]}]}
+{"points":[{"x":1,"y":2,"z":3},{"x":7,"y":8,"z":9},{"x":2,"y":4,"z":8}]}
+-- the document's form
+{}
+{}
+{"a":1}
+{"a":1,"b":2}
+{"a":1}
+-- invalid: keys and tables defined twice
+line 2, column 1: the key is defined twice
+line 2, column 1: the key is defined twice
+line 2, column 1: a dotted key goes through a value that is not a table
+line 4, column 1: the table is defined twice
+line 4, column 1: a [header] names a key that holds a value, not a table
+line 5, column 1: the table was made by dotted keys; a [header] cannot define it again
+line 5, column 1: the table was made by dotted keys; a [header] cannot define it again
+line 5, column 3: dotted keys cannot add to a table that a [header] made
+line 3, column 1: an inline table or an array written as a value cannot be added to
+line 3, column 1: the key is defined twice
+line 1, column 14: the key is defined twice
+line 3, column 1: an inline table or an array written as a value cannot be added to
+line 5, column 1: [[array]] names a table, not an array of tables
+line 8, column 1: [table] names an array of tables
+line 9, column 1: [[array]] names a table, not an array of tables
+line 2, column 1: a [header] names a key that holds a value, not a table
+-- invalid: keys and lines
+line 1, column 7: expected a value
+line 1, column 15: expected the end of the line
+line 1, column 1: expected a key
+line 1, column 1: a key cannot be a multi-line string
+line 1, column 4: expected '=' after a key
+line 1, column 5: expected the end of the line
+line 1, column 3: expected a key
+line 1, column 3: expected ']' after the key
+line 1, column 4: expected ']]' after the key
+line 1, column 6: a CR must be followed by LF
+line 1, column 14: a control character in a comment
+-- invalid: strings
+line 1, column 7: an unknown escape
+line 1, column 14: a string is not closed on its line
+line 1, column 10: a string is not closed on its line
+line 1, column 12: an escape names no Unicode scalar value (a surrogate, or above U+10FFFF)
+line 1, column 10: a \u escape needs 4 hex digits and \U 8
+line 2, column 1: a multi-line string is not closed
+line 1, column 8: too many quotes at the end of a multi-line string
+line 1, column 19: a control character in a string
+-- invalid: numbers, dates
+line 1, column 5: an integer cannot start with 0 (write 0x, 0o or 0b for another base)
+line 1, column 5: not a number: an integer is digits, with underscores only between two of them
+line 1, column 5: not a number: an integer is digits, with underscores only between two of them
+line 1, column 5: not a number: an integer is digits, with underscores only between two of them
+line 1, column 5: an integer has a digit its base does not have, or an underscore not between two digits
+line 1, column 5: not a number: an integer is digits, with underscores only between two of them
+line 1, column 5: an integer has a digit its base does not have, or an underscore not between two digits
+line 1, column 5: an integer has a digit its base does not have, or an underscore not between two digits
+line 1, column 5: an integer is out of a long's range
+line 1, column 5: an integer is out of a long's range
+line 1, column 5: not a number: a float needs digits before its point or exponent, and no leading zero
+line 1, column 5: not a number: a float's point needs digits after it
+line 1, column 5: not a number: a float's point needs digits after it
+line 1, column 5: not a number: an exponent needs digits
+line 1, column 5: not a number: a float needs digits before its point or exponent, and no leading zero
+line 1, column 5: a float too large for a double
+line 1, column 5: not a number: a float needs digits before its point or exponent, and no leading zero
+line 1, column 5: not a number: an integer is digits, with underscores only between two of them
+line 1, column 5: not a number: an integer is digits, with underscores only between two of them
+line 1, column 5: not a date or time of TOML's forms (YYYY-MM-DD, HH:MM:SS, both, an offset)
+line 1, column 5: not a number: an integer is digits, with underscores only between two of them
+line 1, column 5: not a date or time of TOML's forms (YYYY-MM-DD, HH:MM:SS, both, an offset)
+line 1, column 5: not a date or time of TOML's forms (YYYY-MM-DD, HH:MM:SS, both, an offset)
+line 1, column 8: expected ',' or ']' in an array
+line 1, column 8: expected a value
+line 1, column 13: expected a key
+line 1, column 14: expected a key
+line 1, column 5: expected a value
+line 1, column 5: not a number: a float needs digits before its point or exponent, and no leading zero
+0

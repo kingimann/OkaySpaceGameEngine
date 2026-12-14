@@ -1,0 +1,7 @@
+module bad
+
+function main() {
+    for y in 0..3 {
+        continue rows
+    }
+}

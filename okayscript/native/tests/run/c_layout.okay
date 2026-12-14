@@ -1,0 +1,54 @@
+module c_layout
+
+// `@c_layout` (design note 122): the struct is laid out as C lays out the same fields (System V and Windows x64 rules:
+// in the order written, each at its alignment, the size a multiple of the largest alignment), and the compiler checks
+// that every field has a C type. The sizes below are what a C compiler gives the same struct.
+@c_layout
+struct Header {
+    public unsigned char kind     // offset 0
+    public int length             // 4 (3 bytes of padding before it)
+    public unsigned short flags   // 8
+    public double scale           // 16
+    public bool done              // 24; size 32
+}
+
+enum Color : unsigned char {
+    Red,
+    Green
+}
+
+@c_layout
+struct Pixel {
+    Color color            // a plain enum is its number type: 1 byte
+    float[3] rgb           // 4
+    ptr<Header> owner      // 16; size 24
+}
+
+@c_layout
+struct Wrapper {
+    Header inner           // another @c_layout struct: 32 bytes
+    char letter            // a 32-bit code point: 32
+    extern "C" (int) => int callback  // a C function pointer: 40; size 48
+}
+
+@c_layout
+@align(16)
+struct Aligned {
+    float x                // size 16, as C's `_Alignas(16)` on the first field
+}
+
+@c_layout
+struct Small {
+    unsigned char a
+    unsigned char b        // size 2, alignment 1
+}
+
+function main() {
+    print(SizeOf<Header>())   // 32
+    print(SizeOf<Pixel>())    // 24
+    print(SizeOf<Wrapper>())  // 48
+    print(SizeOf<Aligned>())  // 16
+    print(SizeOf<Small>())    // 2
+    Header h = Header { kind = 1, length = 2, flags = 3, scale = 0.5, done = true }
+    print(h.scale)            // 0.5
+}

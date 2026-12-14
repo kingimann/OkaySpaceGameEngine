@@ -1,0 +1,46 @@
+import okay.toml
+
+// okay.toml on both sides (design note 182): values read by their keys, and the ReadError of a broken document
+string_view doc = """
+title = "Space é game"
+[window]
+size = [1280, 720]
+fullscreen = false
+scale = 1.5
+[player.stats]
+hp = 0x64
+speed = 3e2
+name = 'lit\eral'
+born = 1979-05-27T07:32:00Z
+[[enemy]]
+kind = "bat"
+[[enemy]]
+kind = "rat"
+loot = { gold = 5, gems = [1, 2] }
+"""
+try {
+    var cfg = try toml.Read(doc)
+    print(cfg["title"] as string_view)
+    print($"{cfg["window"]["size"][0] as long} {cfg["window"]["size"][1] as long}")
+    print(cfg["window"]["fullscreen"] as bool)
+    print(cfg["window"]["scale"] as double)
+    print(cfg["player"]["stats"]["hp"] as long)
+    print(cfg["player"]["stats"]["speed"] as double)
+    print(cfg["player"]["stats"]["name"] as string_view)
+    print(cfg["player"]["stats"]["born"] as string_view)
+    print(cfg["enemy"].Count())
+    print(cfg["enemy"][1]["kind"] as string_view)
+    print(cfg["enemy"][1]["loot"]["gold"] as long)
+    print(cfg["enemy"][1]["loot"]["gems"][1] as long)
+} catch (toml.ReadError e) {
+    print(toml.Describe(e))
+}
+string_view[8] bad = ["a = 1\na = 2", "[t]\n[t]", "x = 012", "y = 1__0", "s = \"open", "d = 2023-02-30", "[a]\nb.c = 1\n[a.b]", "e = { f = 1, }"]
+foreach (b in bad) {
+    try {
+        var cfg = try toml.Read(b)
+        print(cfg.Count())
+    } catch (toml.ReadError e) {
+        print(toml.Describe(e))
+    }
+}

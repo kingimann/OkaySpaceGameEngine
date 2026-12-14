@@ -1,0 +1,3 @@
+// A constant array holds at least one item (OS2020)
+const int[] E = []
+print(E)

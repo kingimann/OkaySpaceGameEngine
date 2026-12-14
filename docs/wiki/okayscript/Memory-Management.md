@@ -429,7 +429,10 @@ main.okay:11:21: error OS2049: `x` is lent to be changed twice in this call
 
 One exception keeps code short: a number, `bool`, `char` or pointer read from the lent value as another argument is
 allowed, because it is copied before the call (`list.Push(list.Length())`). An aggregate (a struct, an array, a
-`string`) read that way is refused.
+`string`) read that way is refused, unless it is a new struct, array or tuple literal that only reads: its parts are
+copied into it before the call, so `s.items.Push(Item { n = s.count, at = s.here })` is allowed. Such a literal may read
+names, fields, array items and List items (`xs[i]`, `xs.At(i)`, `xs.Get(i)`); with any other call in it, it is refused,
+because that call could change the lent value first.
 
 ## ref results
 
@@ -503,9 +506,15 @@ new block, and when it ends they are freed, so the compiler checks **the view ru
 2. **A view cannot be kept longer than its string** (OS2156): not in a variable declared outside the block of the
    string, not in the caller's places (a `ref` parameter, `this`) when the string is this function's own, not in a
    class object or a module variable (they can outlive any text), not when the string is a new value of the statement
-   (`Make().AsStr()`), and not from a string inside a class object (any holder of the object can change it).
+   (`Make().AsStr()`), and not from a string inside a class object (any holder of the object can change it). A struct
+   made from a class object whose only such fields are function values (owning lambdas that keep the object, as a
+   router's handlers do) holds the object, not a view, and is allowed (since 2026-12-12, design note 211).
 3. **A function returns only views of what its caller gave it** (OS2157): a `string_view` parameter, a string
    parameter (not given with `own`), a field of `this`. A view of its own local string, or of a new string, is refused.
+   A thrown error follows the same rule (OS2157): `throw Fail($"line {n}")` with a `string_view` reason is refused,
+   since the new string ends with the `throw` statement before any `catch` reads it; keep the reason static text, or
+   give the error a `string`. (A view the error takes through a call on a struct variable, `r.Fail("..")`, is not
+   refused yet.)
 4. **A call cannot be given a view of a string it is also lent to change** (OS2155), and a function value that looks
    into a local string cannot be given away with `own` (OS2158).
 
@@ -702,6 +711,9 @@ needs an `unsafe { ... }` block or an `unsafe` function; using it elsewhere is r
 | `*p` | the T at p (read or write) |
 | `p[i]` | the i-th T after p (no bounds check) |
 | `p + n`, `p - n` | n T's further or back (the address moves by `n * SizeOf<T>()`) |
+| `q - p` | two pointers of one type: how many T's `q` is after `p`, a `long` (negative when `q` is first). Both must point into one array (design note 116) |
+| `p == q`, `!=`, `<`, `<=`, `>`, `>=` | two pointers of one type compared by address (no `unsafe` needed: nothing is read) |
+| `ptr<void>` | a pointer to memory of no known type, as C's `void*`: kept, passed, compared and cast (`p as ptr<void>`, `v as ptr<T>`), but not read through, indexed or moved (OS2263) (design note 116) |
 | `p as unsigned long`, `n as ptr<T>`, `p as ptr<U>` | casts between pointers and whole numbers, and between pointer types |
 | calling an `unsafe` function | `unsafe function Poke(ptr<int> p) { ... }` |
 | calling an `extern "C"` function or a C function pointer | see [Native Library Interoperability](Native-Library-Interoperability) |
@@ -765,6 +777,67 @@ function main() {
 main.okay:5:18: error OS2009: `&` needs an `unsafe` block
         ptr<int> p = &x
                      ^
+```
+
+**Untyped pointers and distances** (design note 116, 2026-12-09, native compiler). A `ptr<void>` holds an address
+without saying what is there: a C library's `void* user`, a block before its type is known. There is no conversion by
+itself in either direction: `p as ptr<void>` and `v as ptr<T>` are written out, in `unsafe`. `q - p` counts
+elements, not bytes; for bytes, cast both to `ptr<unsigned char>` first.
+
+```okayscript run
+struct Handle {
+    public ptr<void> data
+    public long count
+}
+
+function SumInts(ptr<void> raw, long n) -> long {
+    long total = 0
+    unsafe {
+        ptr<int> p = raw as ptr<int>
+        for i in 0..n { total += p[i] }
+    }
+    return total
+}
+
+int[5] xs = [10, 20, 30, 40, 50]
+unsafe {
+    ptr<int> first = &xs[0]
+    ptr<int> last = &xs[4]
+    print(last - first)
+    print(first - last)
+    print((last as ptr<unsigned char>) - (first as ptr<unsigned char>))
+    print(first < last)
+    Handle h = Handle { data = first as ptr<void>, count = 5 }
+    print(SumInts(h.data, h.count))
+    print(h.data == (first as ptr<void>))
+}
+```
+
+```output
+4
+-4
+16
+true
+150
+true
+```
+
+```okayscript error=OS2263
+module untyped
+
+function main() {
+    int x = 5
+    unsafe {
+        ptr<void> v = &x as ptr<void>
+        print(*v)
+    }
+}
+```
+
+```text
+untyped.okay:7:15: error OS2263: reading or writing through it (`*p`) needs to know what the pointer points at, and a `ptr<void>` does not say: convert it first (`p as ptr<T>`)
+            print(*v)
+                  ^
 ```
 
 **What `unsafe` does not change.** Inside `unsafe` the rest of the language is still checked: types, moves, `ref`
@@ -835,7 +908,11 @@ them with any pointer.
 ## defer: code that runs when a block is left
 
 **Status: Implemented** (round E8, 2026-12-05; native compiler, linux-x64, linux-arm64, windows-x64; also while
-compiling; not in the script VM).
+compiling; the script VM since 2026-12-10, design note 143: the same ways out and order, OS2184; OS2183, OS2186 for a
+local view or a local holding a lambda, and OS2185 for a `ref string_view` parameter set again since design note 146,
+and a `defer` in a `switch` case; since design note 192 also OS2185 for an `own` argument that moves a name a waiting
+`defer` uses (or moves one from inside a `defer`) and OS2186 for a pattern's name taken out of a struct `T?`; a `ref`
+local is not in script files yet, and the VM says so).
 
 `defer statement` runs the statement at every way out of the block it is written in: its end, `return`, `break`,
 `continue` and an error that leaves it, the latest `defer` first, mixed in that order with the cleanup of the block's
@@ -982,7 +1059,8 @@ true
 **How an object stays alive while it is used.** A borrowed reference is safe while some count holds the object.
 Anything that could be replaced by the code a statement runs (an object reached through a field of another object, a
 `ref` parameter, a `match` name, a `foreach` item) is **pinned**: counted until the statement ends. A place inside an
-object that is lent to a call, matched or walked by `foreach` marks the object "busy"; replacing that place in the
+object that is lent to a call, matched or walked by `foreach` marks the object "busy", and so does a `string_view` or
+slice argument made from such a place (`Show(d.text.AsStr(), d)`, since 2026-12-08); replacing that place in the
 meantime is a panic, never a use after free:
 
 ```text
@@ -1112,7 +1190,7 @@ panics:
 |---|---|
 | `index out of bounds (index 5, length 3)` | an array, slice, `string_view` or `List` index past the end |
 | `string slice not on a character boundary (range 0..2, length 3)` | a `string_view` slice that cuts a UTF-8 character |
-| `Pop on an empty List` | `List.Pop()` with no items |
+| `Pop on an empty List`, `RemoveLast on an empty List` | `List.Pop()` or `List.RemoveLast()` with no items |
 | `the Map has no such key` | `Map.Get(key)` / `Map.At(key)` for a missing key |
 | `a place inside this object is replaced while a call, match or foreach uses it (the object is reached twice)` | the class "busy" check above |
 | ``the constructor of Machine did not set `main` (a reference to a class object is never empty)`` | a constructor that left a class-reference field unset |
@@ -1170,8 +1248,6 @@ panic: stack overflow: the calls went too deep (does a function call itself with
 These are real gaps. Code that runs into them compiles and may misbehave.
 
 - **Raw pointer code** is trusted, including a copy of a value that needs cleanup out of memory.
-- **A `sync.Guard` taken from a temporary Mutex**, or kept while its Mutex variable is replaced in the same function,
-  points at freed memory (design note 30.6).
 - **Stack overflow** gives no message (above).
 - A nested struct field of a class object that holds a class reference is not checked after the constructor (only the object's
   own class fields are).

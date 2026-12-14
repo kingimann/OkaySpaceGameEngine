@@ -14,7 +14,7 @@ class GameObject;
 /// A camera supporting both 2D (orthographic) and 3D (perspective) projection.
 /// The first one created registers itself as the scene's main camera (mirroring
 /// "MainCamera" convention).
-class Camera : public Component {
+class Camera final : public Component {
 public:
     enum class Projection { Orthographic, Perspective };
     /// How the background is filled each frame.

@@ -47,7 +47,7 @@
 
 namespace okay {
 
-class FullBodyIK : public Component {
+class FullBodyIK final : public Component {
 public:
     int ExecutionOrder() const override { return 100; }   // after FootIK (85) and holding (90), before limb IK (105)
     enum BoneId {

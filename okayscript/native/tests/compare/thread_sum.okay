@@ -1,6 +1,6 @@
 module thread_sum
 import okay.thread
-import okay.math
+
 
 // Comparative test (design notes 30 and 71): a parallel sum and a 256-bucket histogram of 200,000,000 hashed values,
 // in 4 tasks of thread.Gather (each returns its Part; all have ended when Gather returns), added up on the main

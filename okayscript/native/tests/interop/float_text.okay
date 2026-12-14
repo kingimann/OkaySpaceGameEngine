@@ -1,0 +1,25 @@
+module float_text
+
+// okay.text's ParseF32Status and AppendGeneral (design note 89) for float_text.cpp, which checks them against the C
+// library's strtof and printf("%.*g") on many texts and numbers. Text crosses as bytes and a length. Our own code.
+
+function ParseF32(unsigned char[] text, ref float out) -> int {
+    var s = string()
+    unsafe {
+        if (text.length > 0) { s.AppendBytes(&text[0], text.length) }
+    }
+    return ParseF32Status(s.AsStr(), ref out)
+}
+
+function General(double v, unsigned long precision, unsigned char[] out) -> unsigned long {
+    var s = string()
+    s.AppendGeneral(v, precision)
+    string_view t = s.AsStr()
+    for (unsigned long k = 0; k < t.length && k < out.length; k++) { out[k] = t[k] }
+    return t.length
+}
+
+export "C" "okay_float_text_" {
+    parse_f32 = ParseF32
+    general = General
+}

@@ -1,0 +1,53 @@
+module navmesh_carve_c
+import okay.mem
+import navmesh as nm
+import navmesh_carve as nc
+
+// The C interface of navmesh_carve.okay (an `export "C"` list), in its own file as the other ports' are. A mesh is the
+// handle of navmesh_c.okay (a program that uses both links both objects on one shared OkayScript runtime, design note
+// 78). NavCarveVolume and NavCarveRect have the C++ layouts.
+//   int32_t  okay_navmesh_carve(uint64_t h, const NavCarveVolume* v, uint64_t n, uint64_t* out)
+//            NavMesh::Carve: *out gets a new handle (0 when h is 0); the result is how many polygons were cut
+//   uint64_t okay_navmesh_carve_rects(const NavCarveVolume* v, float inflate, float strip, NavCarveRect* out,
+//                                     uint64_t room)          NavCarveRects: the count (`room` of them copied)
+//   void     okay_navmesh_carve_hull(NavCarveVolume* v, const float* xs, uint64_t nx, const float* zs, uint64_t nz,
+//                                    int32_t n)      NavCarveVolume::SetHull (n points; nothing when xs or zs is shorter)
+//   void     okay_navmesh_carve_circle(NavCarveVolume* v, float cx, float cz, float radius)    SetCircle
+//   float    okay_navmesh_carve_delta(const NavCarveVolume* a, const NavCarveVolume* b)      Delta
+// Our own code.
+
+function Carve(unsigned long h, nc.Volume[] volumes, ref unsigned long out) -> int {
+    out = 0
+    if (h == 0) { return 0 }
+    var o = nm.EmptyMesh()
+    int changed = 0
+    unsafe {
+        ptr<nm.Mesh> m = h as ptr<nm.Mesh>
+        changed = nc.Carve(ref *m, volumes, ref o)
+        ptr<nm.Mesh> made = mem.Alloc(SizeOf<nm.Mesh>()) as ptr<nm.Mesh>
+        *made = o
+        out = made as unsigned long
+    }
+    return changed
+}
+function Rects(ref nc.Volume v, float inflate, float strip, nc.CarveRect[] out) -> unsigned long {
+    List<nc.CarveRect> rects = List<nc.CarveRect>()
+    nc.Rects(v, inflate, strip, ref rects)
+    for (unsigned long i = 0; i < rects.Length() && i < out.length; i++) { out[i] = rects[i] }
+    return rects.Length()
+}
+function Hull(ref nc.Volume v, float[] xs, float[] zs, int n) {
+    int count = n
+    if (count > 0 && (nm.U(count) > xs.length || nm.U(count) > zs.length)) { return }   // fewer points than n: nothing
+    nc.SetHull(ref v, xs, zs, count)
+}
+function Circle(ref nc.Volume v, float cx, float cz, float radius) { nc.SetCircle(ref v, cx, cz, radius) }
+function Delta(ref nc.Volume a, ref nc.Volume b) -> float { return nc.Delta(a, b) }
+
+export "C" "okay_navmesh_" {
+    carve = Carve
+    carve_rects = Rects
+    carve_hull = Hull
+    carve_circle = Circle
+    carve_delta = Delta
+}

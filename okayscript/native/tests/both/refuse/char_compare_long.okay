@@ -1,0 +1,4 @@
+// A char compared with a long (design note 190).
+char c = 'a'
+long n = 97
+print(c < n)

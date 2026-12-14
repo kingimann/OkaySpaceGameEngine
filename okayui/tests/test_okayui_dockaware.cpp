@@ -337,6 +337,52 @@ int main() {
         std::string why; CHECK(UI::GetDockLayout().Validate(&why));
         UI::SetDockAwareBegin(false);
     }
+    {   // A tab that is not the chosen one, in a host that ignores Begin's result (the editor's Inspector behind the Lighting tab, owner
+        // 2026-12-09: a part's glyph and name showed in the window's top-left corner, over the File menu). No window opens for such a
+        // Begin, so what the host draws straight onto the draw list before the End has no window and no clip: it must not show at all.
+        Reset(); Sim s(800, 500); BuildTwo();
+        UI::SetDockAwareBegin(true);
+        UI::GetDockLayout().SetActive("Alpha");
+        const UI::Color32 kMark = UI::RGBA(255, 0, 255);
+        auto isMark = [](unsigned px) { return ((px >> 24) & 0xffu) > 200u && ((px >> 16) & 0xffu) < 60u && ((px >> 8) & 0xffu) > 200u; };
+        bool betaShown = false;
+        auto frame = [&](bool stray) { s.Frame([&] {
+            UI::DockSpace(UI::Rect{0, 0, 800, 500});
+            if (UI::Begin("Alpha", nullptr, 0)) UI::Text("alpha"); UI::End();
+            betaShown = UI::Begin("Beta", nullptr, 0);
+            if (stray) {   // the host goes on whatever Begin said: a glyph and a name with the draw list, and a widget
+                const UI::Vec2 at = UI::GetCursorScreenPos();
+                UI::GetWindowDrawList().AddRectFilled({at.x + 4, at.y + 4}, {at.x + 24, at.y + 24}, kMark);
+                UI::GetWindowDrawList().AddText({at.x + 28, at.y + 4}, kMark, "Mesh Renderer");
+                UI::Text("a row");
+            }
+            UI::End();
+            if (UI::Begin("Gamma###g", nullptr, 0)) UI::Text("gamma"); UI::End();   // the windows after it draw as before
+        }); };
+        auto marks = [&](const Bitmap& b, int x0, int y0, int x1, int y1) {
+            int n = 0;
+            for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) n += isMark(PixelAt(b, x, y)) ? 1 : 0;
+            return n;
+        };
+        frame(false); frame(false);
+        const Bitmap plain = s.Draw();
+        frame(true); frame(true);
+        const Bitmap hidden = s.Draw();
+        CHECK(!betaShown);
+        const int stray = marks(hidden, 0, 0, hidden.w, hidden.h);
+        if (stray) std::cerr << "  a tab that is not chosen drew " << stray << " pixels (top-left corner: " << marks(hidden, 0, 0, 200, 60) << ")\n";
+        CHECK(stray == 0);
+        CHECK(plain.rgba == hidden.rgba);   // and nothing else moved: Gamma, after it, is drawn the same
+        // the chosen tab: the same calls draw, inside its own panel only
+        UI::GetDockLayout().SetActive("Beta");
+        frame(true); frame(true);
+        const Bitmap shown = s.Draw();
+        const UI::Rect leaf = UI::GetDockLayout().ContentRect(UI::GetDockLayout().NodeOf("Beta"));
+        CHECK(betaShown);
+        const int inPanel = marks(shown, (int)leaf.x, (int)leaf.y, (int)(leaf.x + leaf.w), (int)(leaf.y + leaf.h));
+        CHECK(inPanel > 100 && inPanel == marks(shown, 0, 0, shown.w, shown.h));
+        UI::SetDockAwareBegin(false);
+    }
     {   // Round 7: a tab narrower than its label shows it ending in "..." (DockTabInfo::cut); at 150% the editor's bottom strip cut
         // "Problems" to "Problen" with no sign that it was cut. A strip with room shows whole labels.
         Reset(); Sim s(1600, 400);

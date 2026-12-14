@@ -1,0 +1,11 @@
+posts answered 201: 40 of 40
+stream: 200 [text/event-stream; charset=utf-8] 42 bytes
+data: tick 1
+
+data: tick 2
+
+data: tick 3
+
+
+names kept: 40, streams: 1
+requests served: 41

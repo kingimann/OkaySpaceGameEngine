@@ -1,0 +1,18 @@
+module guard_mutex_lent
+
+// UH-3: a struct holding the Mutex is lent with `ref` (the call may replace it) while a Guard of its Mutex lives.
+import okay.sync
+
+struct Counters {
+    public sync.Mutex<long> total
+    public long runs
+}
+
+function Reset(ref Counters c) { c = Counters{total = sync.Mutex<long>(0), runs = 0} }
+
+function main() {
+    Counters c = Counters{total = sync.Mutex<long>(5), runs = 0}
+    var g = c.total.Lock()
+    Reset(ref c)
+    print(g.Get())
+}

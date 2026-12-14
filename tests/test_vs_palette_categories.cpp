@@ -65,14 +65,14 @@ int main() {
     CHECK(absHidden);
 
     // Every Actions step group in the editor source maps to a real topic.
-    std::ifstream in(std::string(OKAY_SOURCE_DIR) + "/editor/main.cpp");
+    std::ifstream in(std::string(OKAY_SOURCE_DIR) + "/editor/ActionsTable.hpp");   // the tables (moved out of main.cpp, split move 6)
     CHECK(in.good());
     std::string line;
     bool inOps = false, seenInstr = false;
     int steps = 0;
     std::set<std::string> seen;
     while (std::getline(in, line)) {
-        if (line.find("static const ActionOpInfo kCondOps[]") != std::string::npos) inOps = true;
+        if (line.find("inline const ActionOpInfo kCondOps[]") != std::string::npos) inOps = true;
         if (line.find("kInstrOps[]") != std::string::npos) seenInstr = true;
         if (seenInstr && line.size() >= 2 && line.find("};") != std::string::npos && line.find('{') == std::string::npos) break;
         if (!inOps) continue;

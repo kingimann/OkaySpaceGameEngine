@@ -20,6 +20,14 @@
 
 namespace okay::expanded {
 
+/// The uv a mesh without uvs gets at point `p` of a face whose unit normal's absolute components are ax, ay, az: the
+/// face's two coordinates across its largest normal axis, plus 0.5 (a box projection; every renderer draws it so).
+inline void BoxProjectedUv(const Vec3& p, float ax, float ay, float az, float& u, float& v) {
+    if (ax >= ay && ax >= az)      { u = p.z + 0.5f; v = p.y + 0.5f; }
+    else if (ay >= ax && ay >= az) { u = p.x + 0.5f; v = p.z + 0.5f; }
+    else                           { u = p.x + 0.5f; v = p.y + 0.5f; }
+}
+
 constexpr int kFloatsPerCorner = 14;      // pos 3, normal 3, uv 2, colour 3, tangent 3
 constexpr int kSkinFloatsPerCorner = 8;   // 4 joint indices (as floats), 4 weights
 
@@ -62,9 +70,7 @@ inline void ExpandCorners(const Mesh& mesh, bool groupBySlot, std::vector<float>
         for (int k = 0; k < 3; ++k) {
             const Vec3& p = V[idx[k]];
             if (hasUV) { uu[k] = mesh.uvs[idx[k]].x; vv[k] = mesh.uvs[idx[k]].y; }
-            else if (ax >= ay && ax >= az) { uu[k] = p.z + 0.5f; vv[k] = p.y + 0.5f; }
-            else if (ay >= ax && ay >= az) { uu[k] = p.x + 0.5f; vv[k] = p.z + 0.5f; }
-            else                           { uu[k] = p.x + 0.5f; vv[k] = p.y + 0.5f; }
+            else BoxProjectedUv(p, ax, ay, az, uu[k], vv[k]);
         }
         // Local-space face tangent from the edges and the uv deltas (the shaders move it to world space).
         const Vec3 e1 = V[b] - V[a], e2 = V[c] - V[a];

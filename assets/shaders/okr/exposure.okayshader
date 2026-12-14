@@ -1,0 +1,99 @@
+// OkayRenderer: automatic exposure (CameraEffects.hpp has the CPU form, the sources and the constants). Three compute
+// passes over the frame before the tone curve:
+//   MODE 0 (count), one invocation per (tile, bin): the frame cut into u_aeGrid.x x u_aeGrid.y tiles, each read at 8 x 8
+//          points; the invocation counts how many of its tile's points fall in its bin of log2 luminance (u_aeRange: the
+//          bins span x .. y). Writes the count to tiles[tile x bins + bin].
+//   MODE 1 (sum), one invocation per bin: the bin's counts over every tile -> hist[bin].
+//   MODE 2 (adapt), one invocation: the mean log2 luminance between the u_aeRange.z and .w shares of the histogram; the
+//          adapted luminance moves toward it by 1 - exp(-dt x speed) (half the speed going darker), or jumps there on the
+//          first frame; the exposure 2^compensation / (9.6 x 2^adapted). Writes stateOut[0] = (adapted, measured,
+//          exposure, 1) from stateIn[0] (last frame's, a second buffer: a pass never reads what it writes).
+// exposure_apply.okayshader then multiplies the frame by the exposure. Our own code.
+shader "Okay/AutoExposure";
+program;
+define MODE = 0;
+
+uniform vec4 u_aeGrid;    // x tiles across, y tiles down, z bins, w points per tile side
+uniform vec4 u_aeRange;   // x log2 of the darkest bin's lower edge, y of the brightest's upper edge, z low share, w high share
+uniform vec4 u_ae;        // x dt (seconds), y speed (per second), z compensation (EV), w 1: jump (no history)
+texture frame;            // MODE 0: the frame (linear light)
+buffer tiles write;       // MODE 0
+buffer tilesIn read;      // MODE 1: the same counts
+buffer hist write;        // MODE 1
+buffer histIn read;       // MODE 2: the same histogram
+buffer stateIn read;      // MODE 2: last frame's (adapted, measured, exposure, valid)
+buffer stateOut write;    // MODE 2
+
+compute(64) {
+    float id = globalId.x;
+    float bins = u_aeGrid.z;
+    if (MODE < 0.5) {
+        float tileCount = u_aeGrid.x * u_aeGrid.y;
+        if (id < tileCount * bins) {
+            float tile = floor(id / bins);
+            float bin = id - tile * bins;
+            float ty = floor(tile / u_aeGrid.x);
+            float tx = tile - ty * u_aeGrid.x;
+            float n = 0.0;
+            for sy in 0..8 {
+                for sx in 0..8 {
+                    vec2 uv = vec2((tx + (sx + 0.5) / 8.0) / u_aeGrid.x, (ty + (sy + 0.5) / 8.0) / u_aeGrid.y);
+                    vec3 c = sampleLevel(frame, uv, 0.0).rgb;
+                    float l = dot(max(c, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
+                    float b = 0.0;
+                    if (l > 0.0) b = clamp(floor((log2(l) - u_aeRange.x) / (u_aeRange.y - u_aeRange.x) * bins), 0.0, bins - 1.0);
+                    if (abs(b - bin) < 0.5) n += 1.0;
+                }
+            }
+            tiles[id] = vec4(n, 0.0, 0.0, 0.0);
+        }
+    }
+    if (MODE > 0.5 && MODE < 1.5) {
+        if (id < bins) {
+            float tileCount = u_aeGrid.x * u_aeGrid.y;
+            float s = 0.0;
+            for a in 0..16 {
+                for b in 0..16 {
+                    float t = a * 16.0 + b;
+                    if (t < tileCount) s += tilesIn[t * bins + id].x;
+                }
+            }
+            hist[id] = vec4(s, 0.0, 0.0, 0.0);
+        }
+    }
+    if (MODE > 1.5) {
+        if (id < 0.5) {
+            float total = 0.0;
+            for b in 0..64 {
+                if (b < bins) total += histIn[b].x;
+            }
+            float lo = total * u_aeRange.z;
+            float hi = total * u_aeRange.w;
+            float below = 0.0;
+            float sum = 0.0;
+            float wsum = 0.0;
+            for b in 0..64 {
+                if (b < bins) {
+                    float c = histIn[b].x;
+                    float a0 = max(below, lo);
+                    float z0 = min(below + c, hi);
+                    if (z0 > a0) {
+                        float centre = u_aeRange.x + (b + 0.5) / bins * (u_aeRange.y - u_aeRange.x);
+                        sum += (z0 - a0) * centre;
+                        wsum += z0 - a0;
+                    }
+                    below += c;
+                }
+            }
+            float measured = wsum > 0.0 ? sum / wsum : u_aeRange.x;
+            vec4 prev = stateIn[0.0];
+            float adapted = measured;
+            if (prev.w > 0.5 && u_ae.w < 0.5) {
+                float sp = measured < prev.x ? u_ae.y * 0.5 : u_ae.y;
+                adapted = prev.x + (measured - prev.x) * (1.0 - exp(-max(u_ae.x, 0.0) * max(sp, 0.0)));
+            }
+            float exposure = exp2(u_ae.z) / (9.6 * exp2(adapted));
+            stateOut[0.0] = vec4(adapted, measured, exposure, 1.0);
+        }
+    }
+}

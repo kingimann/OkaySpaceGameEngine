@@ -1,0 +1,3 @@
+panic: a place inside this object is replaced while a call, match or foreach uses it (the object is reached twice)
+  at class_busy_view_arg.Show (panic/class_busy_view_arg.okay:12:14)
+  at main (panic/class_busy_view_arg.okay:21:5)

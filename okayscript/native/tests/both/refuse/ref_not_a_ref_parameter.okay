@@ -1,0 +1,6 @@
+// `ref` before an argument of a parameter that is not `ref` (OS2048, design note 139).
+function Show(int n) {
+    print(n)
+}
+int x = 1
+Show(ref x)

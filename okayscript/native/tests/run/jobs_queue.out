@@ -1,0 +1,32 @@
+100 200 300 300
+1
+2
+job 1 a after 0 attempts
+job 2 b after 0 attempts
+none
+job 1 a after 1 attempts
+job 1 a after 2 attempts
+job 1 a after 3 attempts
+600
+completed 2 retried 3 waiting 0 running 0
+dead 3 c: 1 attempts, bad input
+dead 4 d: 4 attempts, try 4 failed
+-1
+none
+1
+completed 99 retried 22 waiting 0
+122
+4943
+1 7 3 seven always fails
+0
+60
+1
+quarter hour
+2
+2
+1
+-1
+true
+1
+2026-12-12T10:30:00Z
+2

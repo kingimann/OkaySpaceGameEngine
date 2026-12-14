@@ -1,0 +1,10 @@
+// A `defer` in a `switch` case runs when the case ends (design note 146).
+long n = 1
+switch (n) {
+    case 1:
+        defer print(1)
+        print(2)
+    default:
+        print(3)
+}
+print(4)

@@ -1,0 +1,16 @@
+// No cascade (step 13): a stray '{' in the middle of a line opens nothing, so the lines after it are read as the
+// statements they are; the later independent mistake is still found.
+module multi_cascade_stray_open
+
+function main() {
+    long good = 0
+    while (good < 3) {
+        good +{= 1
+    }
+    try {
+        print("a")
+    } catch (okay.core.Error e) {
+        print("b")
+    }
+    var x = = 2
+}

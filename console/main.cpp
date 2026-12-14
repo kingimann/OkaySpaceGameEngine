@@ -14,6 +14,7 @@
 //   OkayConsole --windowed   in a 1280 x 720 window (development)
 //   OkayConsole --frames N   N frames, then exit (a start-and-quit check)
 #define OKAYUI_HOST_PLATFORM 1
+#include <cstdint>
 #include "OkayUIFrameLoop.hpp"   // shared/: RunProgram, the window and painter, the frame loop
 #include "imgui.h"               // OkayUI's (okayui/probe)
 #include "HomeDraw.hpp"
@@ -128,7 +129,7 @@ public:
         m_queue.reset(new okaydl::Queue(m_dir / "downloads", okaydl::DefaultFetch(), 2));
         if (!m_demo) m_queue->Share();   // one queue with the launcher: the program that runs first runs the downloads
         m_notes.reset(new okay::console::sys::Notifications(m_demo ? std::string() : m_dir.string()));
-        m_notes->Load((std::uint32_t)okay::platform::TicksMs(), (long)std::time(nullptr));
+        m_notes->Load((std::uint32_t)okay::platform::TicksMs(), (std::int64_t)std::time(nullptr));
         if (m_demo) FillDemo();
         else {   // the launcher's session (one sign-in): the worker makes its own AccountService from the same saved session
             m_social.reset(new C::SocialSync(okay::account::DefaultConfigDir(m_dir),
@@ -206,7 +207,7 @@ private:
     struct FileScan {
         okaygames::History history;
         std::vector<fs::path> scenes, web;
-        std::map<std::string, long> secs;
+        std::map<std::string, std::int64_t> secs;
         std::vector<okaynews::Release> news;
     };
     static FileScan ScanFiles(const fs::path& dir) {
@@ -238,7 +239,7 @@ private:
         C::Tile t;
         t.key = g.path; t.title = g.name;
         if (g.web) { t.line = "Web game"; t.about = "Opens in your web browser"; t.action = C::TileAction::PlayWeb; return t; }
-        t.line = g.lastPlayed > 0 ? "Played " + C::AgoText(g.lastPlayed, (long)std::time(nullptr)) : std::string("Never played");
+        t.line = g.lastPlayed > 0 ? "Played " + C::AgoText(g.lastPlayed, (std::int64_t)std::time(nullptr)) : std::string("Never played");
         const std::string pt = PL::PlaytimeText(g.seconds);
         if (!pt.empty()) t.line += "  \xC2\xB7  " + pt;
         const okaygames::ExportInfo& ei = m_exports.Of(fs::path(g.path), (std::uint32_t)okay::platform::TicksMs());
@@ -298,7 +299,7 @@ private:
         {   // Notifications: the newest, and marking them read (console/system's feed)
             std::vector<C::SettingRow> rows;
             rows.push_back({"notes_read", "Mark all as read", std::to_string(m_notes->Unread()) + " new", m_notes->Unread() > 0});
-            const long now = (long)std::time(nullptr);
+            const std::int64_t now = (std::int64_t)std::time(nullptr);
             int n = 0;
             for (const okay::feed::Item& it : m_notes->Feed().items) {
                 if (++n > 8) break;
@@ -492,7 +493,7 @@ private:
                 if (!m_account->IsLoggedIn()) { m_snap = C::SocialSnapshot(); FillSocial(); }   // signed out: nothing of the account stays on the screen
             }
         }
-        if (!m_demo && m_notes->Refresh(now, (long)std::time(nullptr))) {}   // read / cleared in the launcher shows here
+        if (!m_demo && m_notes->Refresh(now, (std::int64_t)std::time(nullptr))) {}   // read / cleared in the launcher shows here
     }
     void BringForward() {
         if (!m_win) return;
@@ -616,7 +617,7 @@ private:
             m_loading.Finish("updates", now);
         }
         for (const std::string& n : m_loading.TakeNotices())
-            Note(okay::feed::System, "boot:" + n, "While OkayConsole was getting ready", n, -1, (std::uint32_t)okay::platform::TicksMs(), (long)std::time(nullptr));
+            Note(okay::feed::System, "boot:" + n, "While OkayConsole was getting ready", n, -1, (std::uint32_t)okay::platform::TicksMs(), (std::int64_t)std::time(nullptr));
         if (m_loading.AllEnded() && !m_bootSummary) {
             m_bootSummary = true;
             int online = 0;
@@ -693,7 +694,7 @@ private:
             const bool exported = m_exports.Of(fs::path(t.key), (std::uint32_t)okay::platform::TicksMs()).exported;
             const okaygames::LaunchCheck chk = okaygames::CheckGameLaunch(t.key, exported, okaygames::AntiCheatModeOf(m_dir / "launcher.cfg"));
             if (!chk.allow) { m_model.ShowOptions(-1, {{"OK", 299, true}}, "Can't play " + t.title, chk.message); return; }
-            if (!chk.message.empty()) Note(okay::feed::System, "anticheat:" + t.key, "Anti-cheat", chk.message, -1, (std::uint32_t)okay::platform::TicksMs(), (long)std::time(nullptr));
+            if (!chk.message.empty()) Note(okay::feed::System, "anticheat:" + t.key, "Anti-cheat", chk.message, -1, (std::uint32_t)okay::platform::TicksMs(), (std::int64_t)std::time(nullptr));
             argv = {Player(), t.key};
         } else return;
         std::unique_ptr<okaycli::Child> child(new okaycli::Child());
@@ -704,7 +705,7 @@ private:
             m_games.push_back(std::move(r));
             if (t.action == C::TileAction::Play) { m_gameTile = t; m_gameScreen.Started(t.title, t.key, NowSec()); }   // "Starting <game>..."
             // The play goes into the launcher's history (launcher.cfg: recently played, the count, the time), as a launcher play would.
-            okaygames::RecordPlayInFile(m_dir / "launcher.cfg", t.key, (long)std::time(nullptr));
+            okaygames::RecordPlayInFile(m_dir / "launcher.cfg", t.key, (std::int64_t)std::time(nullptr));
             Rescan();
         } else std::fprintf(stderr, "[okayconsole] could not start %s: %s\n", t.title.c_str(), err.c_str());
     }
@@ -713,7 +714,7 @@ private:
     // ======== Stage 2: Friends, Messages, Store, the keyboard, notifications, play history ========
 
     // A notification, posted once per key in this run (Post saves the file; the lists are read again every few seconds).
-    void Note(int kind, const std::string& id, const std::string& title, const std::string& body, int page, std::uint32_t ticks, long wall) {
+    void Note(int kind, const std::string& id, const std::string& title, const std::string& body, int page, std::uint32_t ticks, std::int64_t wall) {
         if (!m_posted.insert(std::to_string(kind) + ":" + id + "\n" + body).second) return;
         (void)page;   // one notifications.cfg for both programs: no page number (the launcher would read it as one of its tabs)
         m_notes->Post(kind, id, title, body, -1, ticks, wall);
@@ -722,7 +723,7 @@ private:
     C::PageStyle Style() const {
         C::PageStyle st;
         st.accent = okaytheme::DesignAccent(OkayUI::design::CurrentTokens());
-        st.now = (long)std::time(nullptr);
+        st.now = (std::int64_t)std::time(nullptr);
         const okay::DeviceIdentity active = okay::DeviceRegistry::Active();
         st.padActive = active.kind == okay::DeviceKind::Gamepad; st.padStyle = active.style;
         return st;
@@ -740,9 +741,9 @@ private:
             std::string o, e;
             const bool running = it->child->Poll(o, e);
             if (!running || now - it->lastCredit >= 60.0) {   // a minute at a time, as the launcher does (a crash loses at most a minute)
-                const long secs = (long)(now - it->lastCredit);
+                const std::int64_t secs = (std::int64_t)(now - it->lastCredit);
                 okaygames::CreditPlaytime(fs::path(okay::Achievements::Dir()) / "playtime.txt", okaygames::PlaytimeKeyFor(it->path),
-                                          okaygames::PlaytimeLabel(okaygames::GameTitleFromPath(it->path)), secs, (long)std::time(nullptr));
+                                          okaygames::PlaytimeLabel(okaygames::GameTitleFromPath(it->path)), secs, (std::int64_t)std::time(nullptr));
                 it->lastCredit = now;
             }
             if (!running && it->path == m_gameScreen.Key()) { m_gameScreen.Ended(now); BringForward(); }   // "Welcome back"
@@ -775,16 +776,16 @@ private:
     void MarkRead(const std::string& key) {
         for (const C::Conversation& c : m_messages.Conversations()) {
             if (c.key != key || c.lastId <= 0) continue;
-            if (!c.group) { long& v = m_seen.dm[key.substr(2)]; if (c.lastId <= v) return; v = c.lastId; }
-            else { long& v = m_seen.group[std::atol(key.c_str() + 2)]; if (c.lastId <= v) return; v = c.lastId; }
+            if (!c.group) { std::int64_t& v = m_seen.dm[key.substr(2)]; if (c.lastId <= v) return; v = c.lastId; }
+            else { std::int64_t& v = m_seen.group[std::atoll(key.c_str() + 2)]; if (c.lastId <= v) return; v = c.lastId; }
             SyncSeen(true);
             m_notes->MarkRead(okay::console::sys::NotificationKey(okay::feed::Message, key + ":" + std::to_string(c.lastId)));   // no toast for what is on the screen
-            const long lastId = c.lastId;
+            const std::int64_t lastId = c.lastId;
             const bool group = c.group;
             const std::string peer = key.substr(2);
             if (m_social) m_social->Run([group, peer, lastId](okay::account::AccountService& a) {   // the read mark on the server too
                 okay::Messages ms(a);
-                if (group) ms.MarkGroupRead(std::atol(peer.c_str()), lastId); else ms.MarkRead(peer, lastId);
+                if (group) ms.MarkGroupRead(std::atoll(peer.c_str()), lastId); else ms.MarkRead(peer, lastId);
                 return std::string();
             });
             FillSocial();
@@ -798,7 +799,7 @@ private:
         C::SocialSnapshot got;
         if (!m_social->Take(got, m_snap.revision)) return;
         for (const std::string& said : got.said) Note(okay::feed::System, "said:" + std::to_string(++m_saidCount), said, "", -1,
-                                                             (std::uint32_t)okay::platform::TicksMs(), (long)std::time(nullptr));
+                                                             (std::uint32_t)okay::platform::TicksMs(), (std::int64_t)std::time(nullptr));
         got.said.clear();
         m_snap = std::move(got);
         SyncSeen(false);
@@ -810,7 +811,7 @@ private:
     }
     void FillSocial() {
         const std::uint32_t ticks = (std::uint32_t)okay::platform::TicksMs();
-        const long wall = (long)std::time(nullptr);
+        const std::int64_t wall = (std::int64_t)std::time(nullptr);
         const okay::chat::UnreadSummary unread = okay::chat::CountUnread(m_snap.unread, m_snap.myId,
                                                                          okay::chat::SeenWithFloor(m_seen.dm, m_snap.unread, m_seen.floor), m_blocked);
         // Friends: the launcher's Person, grouped by its rules.
@@ -843,7 +844,7 @@ private:
             C::Conversation c; c.key = "d:" + cp.uid; c.title = NameOf(cp.uid); c.when = cp.when; c.lastId = cp.lastId;
             c.preview = (cp.lastMine ? "You: " : "") + OneLine(cp.lastBody);
             auto sd = m_seen.dm.find(cp.uid);
-            const long seen = std::max(sd == m_seen.dm.end() ? 0L : sd->second, m_seen.floor);
+            const std::int64_t seen = std::max(sd == m_seen.dm.end() ? 0L : sd->second, m_seen.floor);
             c.unread = okayfriends::UnreadFor(unread.perPeer, cp.uid, !cp.lastMine && cp.lastId > seen);
             for (const okay::Friend& f : m_snap.friends) if (f.id == cp.uid) c.online = f.online;
             convs.push_back(c);
@@ -853,7 +854,7 @@ private:
             c.title = g.title.empty() ? std::string("Group chat") : g.title; c.when = g.when; c.lastId = g.lastId;
             c.preview = g.lastBody.empty() ? std::string("No messages yet") : (g.lastSender.empty() ? "" : g.lastSender + ": ") + OneLine(g.lastBody);
             auto sg = m_seen.group.find(g.id);
-            const long seen = std::max(g.lastRead, sg == m_seen.group.end() ? 0L : sg->second);
+            const std::int64_t seen = std::max<std::int64_t>(g.lastRead, sg == m_seen.group.end() ? 0 : sg->second);
             c.unread = g.lastId > seen ? 1 : 0;
             convs.push_back(c);
         }
@@ -874,7 +875,7 @@ private:
     }
 
     // ---- Installed Store items: the downloads' notes (<file>.okayasset: id, url) and the community folders they went into ----
-    struct Install { long itemId = 0; std::string url; fs::path folder; };
+    struct Install { std::int64_t itemId = 0; std::string url; fs::path folder; };
     void ScanInstalls() {
         m_installs.clear();
         std::error_code ec;
@@ -886,7 +887,7 @@ private:
             std::ifstream f(p);
             std::string line; Install in;
             while (std::getline(f, line)) {
-                if (line.rfind("id=", 0) == 0) in.itemId = std::atol(line.c_str() + 3);
+                if (line.rfind("id=", 0) == 0) in.itemId = std::atoll(line.c_str() + 3);
                 else if (line.rfind("url=", 0) == 0) in.url = line.substr(4);
             }
             const fs::path file = p.parent_path() / p.stem();   // "<file>.okayasset" -> "<file>"
@@ -903,7 +904,7 @@ private:
         for (const auto& kv : m_installs) if (fs::equivalent(kv.second.folder, root, ec)) return &kv.second;
         return nullptr;
     }
-    const C::StoreItem* StoreItemById(long id) const {
+    const C::StoreItem* StoreItemById(std::int64_t id) const {
         for (const C::StoreItem& it : m_store.Items()) if (it.id == id) return &it;
         return nullptr;
     }
@@ -929,7 +930,7 @@ private:
             }
             if (it.state == C::ItemState::Update && !m_demo)
                 Note(okay::feed::Update, std::to_string(w.id) + ":" + okaydl::FileNameFromUrl(w.url, "file"), "Update ready", w.title,
-                              (int)C::Section::Home, (std::uint32_t)okay::platform::TicksMs(), (long)std::time(nullptr));
+                              (int)C::Section::Home, (std::uint32_t)okay::platform::TicksMs(), (std::int64_t)std::time(nullptr));
             items.push_back(it);
         }
         m_store.SetItems(items);
@@ -960,7 +961,7 @@ private:
             const int id = m_queue->Add(w.url, w.title, w.kind, w.author, std::to_string(w.id), installTo);
             if (m_social) m_social->Run([wid = w.id, dls = w.downloads](okay::account::AccountService& a) { okay::Workshop(a).NoteDownload(wid, dls); return std::string(); });
             Note(okay::feed::Download, "queued:" + std::to_string(id), "Added to your downloads", w.title, (int)C::Section::Store,
-                          (std::uint32_t)okay::platform::TicksMs(), (long)std::time(nullptr));
+                          (std::uint32_t)okay::platform::TicksMs(), (std::int64_t)std::time(nullptr));
             return;
         }
     }
@@ -975,7 +976,7 @@ private:
         for (const okaydl::View& d : items) {
             if (!okaydl::Finished(d.status) || !m_queueTold.insert(d.id).second) continue;
             const std::uint32_t ticks = (std::uint32_t)okay::platform::TicksMs();
-            const long wall = (long)std::time(nullptr);
+            const std::int64_t wall = (std::int64_t)std::time(nullptr);
             if (d.status == okaydl::Status::Failed)
                 Note(okay::feed::Download, std::to_string(d.id), "Download failed", d.title, (int)C::Section::Store, ticks, wall);
             if (d.status != okaydl::Status::Done) continue;
@@ -1033,7 +1034,7 @@ private:
         for (const okayfriends::Person& q : m_friends.People()) if (q.id == id) p = &q;
         if (!p) return;
         const std::string name = p->name;
-        const long row = p->rowId;
+        const std::int64_t row = p->rowId;
         using A = okayfriends::Act;
         if (act == A::Message) {
             m_model.FocusPage(C::Section::Messages);
@@ -1042,7 +1043,7 @@ private:
             for (const C::Conversation& c : m_messages.Conversations()) have = have || c.key == key;
             if (!have) {   // a first message: the conversation exists from now on
                 std::vector<C::Conversation> convs = m_messages.Conversations();
-                C::Conversation c; c.key = key; c.title = name; c.preview = "New conversation"; c.when = (long)std::time(nullptr); c.online = p->online;
+                C::Conversation c; c.key = key; c.title = name; c.preview = "New conversation"; c.when = (std::int64_t)std::time(nullptr); c.online = p->online;
                 convs.insert(convs.begin(), c);
                 m_messages.SetConversations(convs);
             }
@@ -1118,14 +1119,14 @@ private:
         } else if (what == KbFor::Message) {
             const std::string key = m_kbKey;
             if (m_demo) {   // the screenshot runs: the message shows at once
-                C::ChatLine l; l.id = (long)m_demoThreads[key].size() + 100; l.mine = true; l.body = text; l.when = (long)std::time(nullptr);
+                C::ChatLine l; l.id = (std::int64_t)m_demoThreads[key].size() + 100; l.mine = true; l.body = text; l.when = (std::int64_t)std::time(nullptr);
                 m_demoThreads[key].push_back(l);
                 m_messages.SetThread(key, m_demoThreads[key]);
                 return;
             }
             if (m_social) m_social->Run([key, text](okay::account::AccountService& a) {
                 okay::Messages ms(a);
-                const bool ok = key.rfind("g:", 0) == 0 ? ms.SendGroup(std::atol(key.c_str() + 2), text) : ms.Send(key.substr(2), text);
+                const bool ok = key.rfind("g:", 0) == 0 ? ms.SendGroup(std::atoll(key.c_str() + 2), text) : ms.Send(key.substr(2), text);
                 return ok ? std::string() : std::string("Your message wasn't sent. Try again.");
             });
         }
@@ -1164,10 +1165,10 @@ private:
 
     // ---- Sample data for the screenshot runs (OKAY_UI_DEMO_USER): nothing is sent anywhere ----
     void FillDemo() {
-        const long now = (long)std::time(nullptr);
+        const std::int64_t now = (std::int64_t)std::time(nullptr);
         auto fr = [&](const char* id, const char* name, const char* user, bool online, const char* playing, const char* status, bool incoming = false) {
             okay::Friend f; f.id = id; f.display = name; f.username = user; f.online = online; f.playing = playing; f.status = status;
-            f.incoming = incoming; f.lastSeen = online ? now : now - 7200; f.rowId = (long)m_snap.friends.size() + 1;
+            f.incoming = incoming; f.lastSeen = online ? now : now - 7200; f.rowId = (std::int64_t)m_snap.friends.size() + 1;
             f.bio = "Making small games on weekends. Ask me about level design."; f.favoriteGame = "Orbit Hopper"; f.location = "Lisbon";
             m_snap.friends.push_back(f);
         };
@@ -1177,7 +1178,7 @@ private:
         fr("u4", "Ana Souza", "ana", true, "Away", "accepted");
         fr("u5", "Kai Brooks", "kaib", false, "", "pending", true);
         m_snap.signedIn = true; m_snap.myId = "me";
-        auto conv = [&](const char* uid, const char* body, long ago, long id, bool mine) {
+        auto conv = [&](const char* uid, const char* body, std::int64_t ago, std::int64_t id, bool mine) {
             okay::Messages::ConversationPreview c; c.uid = uid; c.lastBody = body; c.when = now - ago; c.lastId = id; c.lastMine = mine; m_snap.convs.push_back(c);
             if (!mine) { okay::chat::UnreadRow r; r.id = id; r.sender = uid; r.recipient = "me"; m_snap.unread.push_back(r); }
         };
@@ -1186,14 +1187,14 @@ private:
         conv("u3", "See you at the jam!", 90000, 12, false);
         okay::Messages::GroupConvo g; g.id = 7; g.title = "Game Jam Team"; g.members = 5; g.lastSender = "Leo"; g.lastBody = "I'll do the music";
         g.when = now - 1200; g.lastId = 55; g.lastRead = 50; m_snap.groups.push_back(g);
-        auto line = [&](const std::string& key, long id, bool mine, const char* sender, const char* body) {
+        auto line = [&](const std::string& key, std::int64_t id, bool mine, const char* sender, const char* body) {
             C::ChatLine l; l.id = id; l.mine = mine; l.sender = sender; l.body = body; l.when = now - 600 + id; m_demoThreads[key].push_back(l);
         };
         line("d:u1", 38, false, "Maya", "Hey! I finished the cave section of the new level.");
         line("d:u1", 39, true, "", "Nice, does the lava rise yet?");
         line("d:u1", 40, false, "Maya", "It does, and the checkpoints save now. It took all evening but it plays really well.");
         line("d:u1", 41, false, "Maya", "Want to try my new level tonight?");
-        auto item = [&](long id, const char* t, const char* a, const char* d, long dls) {
+        auto item = [&](std::int64_t id, const char* t, const char* a, const char* d, std::int64_t dls) {
             okay::WorkshopItem w; w.id = id; w.title = t; w.author = a; w.kind = "game"; w.description = d; w.downloads = dls;
             w.url = "https://example.com/" + std::to_string(id) + ".zip"; m_snap.store.push_back(w);
         };
@@ -1257,7 +1258,7 @@ private:
     std::set<int> m_queueTold;
     bool m_queueSeeded = false;
     std::vector<okaynews::Release> m_news;
-    std::map<long, Install> m_installs;
+    std::map<std::int64_t, Install> m_installs;
     std::unique_ptr<okay::console::sys::Notifications> m_notes;
     okay::feed::Item m_toast;
     double m_toastAt = -1.0;

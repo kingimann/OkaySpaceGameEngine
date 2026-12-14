@@ -1,0 +1,279 @@
+module engine.okayguard.detect_inspector
+import engine.okayguard.detect_settings as ds
+
+// The editor's inspector section for the detection engine's settings in OkayScript (docs/status/okayscript_migration.md,
+// row "OkayGuard"; design note 104 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/include/okay/AntiCheat/DetectInspector.hpp (okay::detectui): the field table the inspector draws (group, key,
+// label, tooltip, range, drag speed, display format), a field's value as ".okayac" text, setting a field as a line would,
+// observe mode (the rungs that act on a player switched off, and what they were remembered for switching back), and the
+// settings as editable text and back (all or nothing, with the failing line's number). No UI here.
+// tests/okayscript_compare/interop/okayguard_detect_compare.cpp checks both give the same answers. Written from our own
+// C++ (the tooltips are our own text from it); our own code.
+
+public struct Field : Copying {
+    public string group
+    public string key
+    public string label
+    public string tip
+    public bool isInt = false   // a whole-number setting (ds.I_*), else a float one (ds.F_*)
+    public int index = 0
+    public float lo = 0.0
+    public float hi = 1000.0
+    public float speed = 0.1
+    public string fmt
+}
+function MakeField(string_view group, string_view key, string_view label, string_view tip, bool isInt, int index, float lo, float hi,
+                   float speed, string_view fmt) -> Field {
+    Field f = Field()
+    f.group = string(group)
+    f.key = string(key)
+    f.label = string(label)
+    f.tip = string(tip)
+    f.isInt = isInt
+    f.index = index
+    f.lo = lo
+    f.hi = hi
+    f.speed = speed
+    f.fmt = string(fmt)
+    return f
+}
+
+public const int FIELD_COUNT = 30
+
+// The inspector's fields, in the order it draws them.
+public function FieldAt(int i) -> Field {
+    switch (i) {
+        case 0: return MakeField("Movement", "maxSpeed", "Max speed",
+                             "Fastest legitimate horizontal speed in units/s: sprint + slope + any permanent buff, not the walking speed. 0 = the speed checks fall back to the Anti-Cheat Config's max speed.",
+                             false, ds.F_MAX_SPEED, 0.0, 1000.0, 0.1, "%.1f u/s")
+        case 1: return MakeField("Movement", "speedTolerance", "Speed tolerance",
+                             "Allowed overshoot over a short window (0.5 s), for network noise: 1.25 = 25% over. The mid and long windows have their own (speedToleranceMid, speedToleranceLong).",
+                             false, ds.F_SPEED_TOLERANCE, 1.0, 10.0, 0.01, "%.2f")
+        case 2: return MakeField("Movement", "burstBankSeconds", "Burst bank",
+                             "How many seconds of travel a lag burst may bunch up (paid for by the silence before it).",
+                             false, ds.F_BURST_BANK_SECONDS, 0.0, 30.0, 0.05, "%.2f s")
+        case 3: return MakeField("Movement", "teleportDistance", "Teleport distance",
+                             "A jump this far beyond what the max speed allows is a teleport (heavy: flags on the first record).",
+                             false, ds.F_TELEPORT_DISTANCE, 0.0, 10000.0, 0.5, "%.1f u")
+        case 4: return MakeField("Movement", "gravity", "Gravity",
+                             "World gravity (units/s^2). 0 = the vertical checks (fly, hover) are off. Leave 0 for top-down games.",
+                             false, ds.F_GRAVITY, 0.0, 1000.0, 0.1, "%.1f")
+        case 5: return MakeField("Movement", "maxJumpHeight", "Max jump height",
+                             "Highest legitimate jump. 0 = the vertical checks are off.",
+                             false, ds.F_MAX_JUMP_HEIGHT, 0.0, 1000.0, 0.05, "%.2f u")
+        case 6: return MakeField("Movement", "stepHeight", "Step height",
+                             "Stairs and ledges walked up without a jump.",
+                             false, ds.F_STEP_HEIGHT, 0.0, 100.0, 0.05, "%.2f u")
+        case 7: return MakeField("Movement", "maxJumpsPerSecond", "Max jumps/s",
+                             "Jumps per second a player may make (0 = off).",
+                             false, ds.F_MAX_JUMPS_PER_SECOND, 0.0, 100.0, 0.1, "%.1f")
+        case 8: return MakeField("Combat", "fireRateTolerance", "Fire-rate tolerance",
+                             "A weapon's token bucket refills at shots/s x this. Weapons are listed in the text box below (detect.weapon name shots/s max damage ...).",
+                             false, ds.F_FIRE_RATE_TOLERANCE, 1.0, 10.0, 0.01, "%.2f")
+        case 9: return MakeField("Combat", "accuracyWindow", "Accuracy window",
+                             "Shots in the sliding accuracy window. 0 = the accuracy checks are off.",
+                             true, ds.I_ACCURACY_WINDOW, 0.0, 1000.0, 1.0, "%d shots")
+        case 10: return MakeField("Combat", "maxAccuracy", "Max accuracy",
+                             "Hit ratio above which a full window is suspicious. A skilled honest player reaches about 75%; the default 95% leaves a wide margin. Never below what your best players do.",
+                             false, ds.F_MAX_ACCURACY, 0.0, 1.0, 0.01, "%.2f")
+        case 11: return MakeField("Combat", "maxHeadshotRatio", "Max headshot ratio",
+                             "Headshot share of hits above which it is suspicious (about 35% for a skilled honest player; default 80%).",
+                             false, ds.F_MAX_HEADSHOT_RATIO, 0.0, 1.0, 0.01, "%.2f")
+        case 12: return MakeField("Combat", "aimSnapDegrees", "Aim snap",
+                             "A one-sample turn at least this far, followed by a hit, is a snap-and-shoot; it takes aimSnapConfirm of them within aimSnapWithin seconds.",
+                             false, ds.F_AIM_SNAP_DEGREES, 0.0, 360.0, 0.5, "%.1f deg")
+        case 13: return MakeField("Economy", "cooldownTolerance", "Cooldown tolerance",
+                             "An ability may be used again at cooldown x (1 - this), minus ping slack. Abilities: detect.ability name cooldown.",
+                             false, ds.F_COOLDOWN_TOLERANCE, 0.0, 1.0, 0.01, "%.2f")
+        case 14: return MakeField("Economy", "economyTolerance", "Economy tolerance",
+                             "A claimed counter may exceed what the server's grants explain by this. Counters: detect.economy key [max gain/s].",
+                             false, ds.F_ECONOMY_TOLERANCE, 0.0, 100000.0, 0.5, "%.2f")
+        case 15: return MakeField("Economy", "maxItemsPerSecond", "Max items/s",
+                             "The same item acquired this fast is a duplication pattern (0 = off).",
+                             false, ds.F_MAX_ITEMS_PER_SECOND, 0.0, 1000.0, 0.1, "%.1f")
+        case 16: return MakeField("Network", "maxMessagesPerSecond", "Messages/s",
+                             "Sustained messages per second a client may send (0 = off).",
+                             false, ds.F_MAX_MESSAGES_PER_SECOND, 0.0, 100000.0, 1.0, "%.0f")
+        case 17: return MakeField("Network", "maxMalformedPerMinute", "Malformed/min",
+                             "Malformed packets a minute before it scores (0 = off).",
+                             false, ds.F_MAX_MALFORMED_PER_MINUTE, 0.0, 10000.0, 0.5, "%.0f")
+        case 18: return MakeField("Network", "clockDrift", "Clock drift",
+                             "How far a client's game clock may run off the server's, as a fraction (0.10 = 10%).",
+                             false, ds.F_CLOCK_DRIFT, 0.0, 10.0, 0.01, "%.2f")
+        case 19: return MakeField("Risk", "riskHalfLife", "Risk half-life",
+                             "Risk halves every this many seconds, so honest players' noise fades.",
+                             false, ds.F_RISK_HALF_LIFE, 1.0, 100000.0, 1.0, "%.0f s")
+        case 20: return MakeField("Risk", "confirmations", "Confirmations",
+                             "Soft detectors need this many hits within confirmWindow before they score: one flick shot or one bumped wall does not.",
+                             true, ds.I_CONFIRMATIONS, 1.0, 100.0, 1.0, "%d")
+        case 21: return MakeField("Risk", "evidenceCap", "Evidence kept",
+                             "Evidence records kept per player (what a kick / ban request report carries).",
+                             true, ds.I_EVIDENCE_CAP, 1.0, 1000.0, 1.0, "%d")
+        case 22: return MakeField("Responses", "logAt", "Log at",
+                             "Risk at which the player is logged. 0 = that rung is off.",
+                             false, ds.F_LOG_AT, 0.0, 100000.0, 1.0, "%.0f")
+        case 23: return MakeField("Responses", "flagAt", "Flag at",
+                             "Risk at which the player is flagged for review. 0 = off.",
+                             false, ds.F_FLAG_AT, 0.0, 100000.0, 1.0, "%.0f")
+        case 24: return MakeField("Responses", "rateLimitAt", "Rate limit at",
+                             "Risk at which the player's message budget is cut (rateLimitFactor). 0 = off.",
+                             false, ds.F_RATE_LIMIT_AT, 0.0, 100000.0, 1.0, "%.0f")
+        case 25: return MakeField("Responses", "shadowAt", "Shadow-restrict at",
+                             "Risk at which the player's effect on others is restricted. 0 = off.",
+                             false, ds.F_SHADOW_AT, 0.0, 100000.0, 1.0, "%.0f")
+        case 26: return MakeField("Responses", "kickAt", "Kick at",
+                             "Risk at which the server kicks the player (a report is filed with --report-kicks). 0 = never.",
+                             false, ds.F_KICK_AT, 0.0, 100000.0, 1.0, "%.0f")
+        case 27: return MakeField("Responses", "banAt", "Ban request at",
+                             "Risk at which the server asks for a ban (never banned automatically: an admin decides). 0 = never.",
+                             false, ds.F_BAN_AT, 0.0, 100000.0, 1.0, "%.0f")
+        case 28: return MakeField("False positives", "graceJoin", "Join grace",
+                             "Warm-up for a new player, in seconds, before the detectors judge.",
+                             false, ds.F_GRACE_JOIN, 0.0, 600.0, 0.1, "%.1f s")
+        case 29: return MakeField("False positives", "pingTolerance", "Ping tolerance",
+                             "Every window and bucket loosens by this x the player's round trip (at most maxToleratedRtt, 0.4 s) plus 0.1 s.",
+                             false, ds.F_PING_TOLERANCE, 0.0, 10.0, 0.05, "%.2f")
+        default: return Field()
+    }
+}
+
+// The index of the field for a key, or -1.
+public function FindField(string_view key) -> int {
+    for (int i = 0; i < FIELD_COUNT; i++) {
+        if (FieldAt(i).key == key) { return i }
+    }
+    return -1
+}
+
+// A field's current value as the text a ".okayac" line carries.
+public function FieldValueText(ds.Settings d, Field f) -> string {
+    string o = string()
+    if (f.isInt) {
+        o.AppendI64(d.i[f.index] as long)
+    } else {
+        ds.AppendNum(ref o, d.f[f.index])
+    }
+    return o
+}
+// Set a field the same way a ".okayac" line would (same validation). False and `error` on a bad value.
+public function SetField(ref ds.Settings d, string_view key, string_view value, ref string error) -> bool {
+    if (FindField(key) < 0) {
+        error = string("unknown detect field ")
+        error.Append(key)
+        return false
+    }
+    return ds.ParseLine(ref d, key, value, ref error)
+}
+
+// ---- observe mode: the rungs that do something to a player (rate limit, shadow, kick, ban request) off
+
+public function IsObserveMode(ds.Settings d) -> bool {
+    return d.f[ds.F_KICK_AT] == 0.0 && d.f[ds.F_BAN_AT] == 0.0 && d.f[ds.F_SHADOW_AT] == 0.0 && d.f[ds.F_RATE_LIMIT_AT] == 0.0
+}
+// What was there before observe mode was switched on (-1 = none remembered).
+public struct ObserveMemory : Copying {
+    public float rateLimitAt = -1.0
+    public float shadowAt = -1.0
+    public float kickAt = -1.0
+    public float banAt = -1.0
+}
+public function SetObserveMode(ref ds.Settings d, bool on, ref ObserveMemory mem) {
+    if (on) {
+        if (!IsObserveMode(d)) {
+            mem.rateLimitAt = d.f[ds.F_RATE_LIMIT_AT]
+            mem.shadowAt = d.f[ds.F_SHADOW_AT]
+            mem.kickAt = d.f[ds.F_KICK_AT]
+            mem.banAt = d.f[ds.F_BAN_AT]
+        }
+        d.f[ds.F_RATE_LIMIT_AT] = 0.0
+        d.f[ds.F_SHADOW_AT] = 0.0
+        d.f[ds.F_KICK_AT] = 0.0
+        d.f[ds.F_BAN_AT] = 0.0
+        return
+    }
+    // nothing remembered (a file said so): back to the defaults
+    d.f[ds.F_RATE_LIMIT_AT] = if (mem.rateLimitAt >= 0.0) mem.rateLimitAt else ds.FloatDefault(ds.F_RATE_LIMIT_AT)
+    d.f[ds.F_SHADOW_AT] = if (mem.shadowAt >= 0.0) mem.shadowAt else ds.FloatDefault(ds.F_SHADOW_AT)
+    d.f[ds.F_KICK_AT] = if (mem.kickAt >= 0.0) mem.kickAt else ds.FloatDefault(ds.F_KICK_AT)
+    d.f[ds.F_BAN_AT] = if (mem.banAt >= 0.0) mem.banAt else ds.FloatDefault(ds.F_BAN_AT)
+    mem = ObserveMemory()
+}
+
+// ---- text round trip
+
+// The bytes of s cut at each '\n' as std::getline does (no empty last piece after a final '\n').
+function GetLines(string_view s) -> List<string> {
+    List<string> out = List<string>()
+    unsigned long a = 0
+    while (a < s.length) {
+        unsigned long b = a
+        while (b < s.length && s[b] != 10) { b++ }
+        out.Push(string(s.ByteRange(a, b)))
+        a = b + 1
+    }
+    return out
+}
+function StartsWith(string_view s, string_view p) -> bool { return s.length >= p.length && s.ByteRange(0, p.length) == p }
+function IsBlank(unsigned char c, bool cr) -> bool { return c == 32 || c == 9 || (cr && c == 13) }
+
+// The settings as editable text: "detect.enabled" first, then one "detect.<key> <value>" per line that differs from the
+// defaults (ds.ToText).
+public function ToText(ds.Settings d) -> string {
+    string t = string("detect.enabled ")
+    t.Append(if (d.enabled) "true\n" else "false\n")
+    List<string> lines = GetLines(ds.ToText(d))
+    for (unsigned long k = 0; k < lines.Length(); k++) {
+        if (StartsWith(lines[k], "detect.enabled") || lines[k].Length() == 0) { continue }
+        t.Append(lines[k])
+        t.Append("\n")
+    }
+    return t
+}
+function LineFail(ref string error, unsigned long n, string_view why) -> bool {
+    error = string("line ")
+    error.AppendU64(n)
+    error.Append(": ")
+    error.Append(why)
+    return false
+}
+// Apply text written by ToText (or by hand: "#" comments and blank lines; every line starts with "detect."). All or
+// nothing: on a bad line `d` is left as it was and `error` names the line. Keys not in the text go back to their defaults.
+public function FromText(ref ds.Settings d, string_view text, ref string error) -> bool {
+    ds.Settings next = ds.NewSettings()
+    List<string> lines = GetLines(text)
+    for (unsigned long n = 1; n <= lines.Length(); n++) {
+        string_view whole = lines[n - 1]
+        unsigned long end = whole.length
+        for (unsigned long k = 0; k < whole.length; k++) {
+            if (whole[k] == 35) {
+                end = k
+                break
+            }
+        }
+        unsigned long a = 0
+        while (a < end && IsBlank(whole[a], true)) { a++ }
+        if (a == end) { continue }
+        unsigned long b = end
+        while (b > a && IsBlank(whole[b - 1], true)) { b-- }
+        string_view line = whole.ByteRange(a, b)
+        if (!StartsWith(line, "detect.")) { return LineFail(ref error, n, "expected detect.<key> <value>") }
+        unsigned long sp = line.length
+        for (unsigned long k = 0; k < line.length; k++) {
+            if (line[k] == 32 || line[k] == 9) {
+                sp = k
+                break
+            }
+        }
+        string_view key = line.ByteRange(7, sp)
+        string_view value = ""
+        if (sp < line.length) {
+            unsigned long v0 = sp + 1
+            while (v0 < line.length && IsBlank(line[v0], false)) { v0++ }
+            value = line.ByteRange(v0, line.length)
+        }
+        string why = string()
+        if (!ds.ParseLine(ref next, key, value, ref why)) { return LineFail(ref error, n, why) }
+    }
+    d = next
+    return true
+}

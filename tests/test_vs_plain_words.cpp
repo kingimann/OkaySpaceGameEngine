@@ -115,7 +115,7 @@ int main() {
     // Green or red plug while dragging.
     {
         VsEditGraph g;
-        const int add = g.add("Add", 0, 0), tr = g.add("Translate", 300, 0), fmt = g.add("Format", 0, 200), sc = g.add("ScoreAdd", 300, 200);
+        const int add = g.add("Add", 0, 0), tr = g.add("MoveByXYZ", 300, 0), fmt = g.add("Format", 0, 200), sc = g.add("ScoreAdd", 300, 200);
         CHECK(VsPlugAccepts(g, false, true, add, 0, tr, 0));       // a number into a number plug: green
         CHECK(!VsPlugAccepts(g, false, true, fmt, 0, tr, 0));      // text into a number plug: red
         CHECK(!VsPlugAccepts(g, false, true, add, 0, add, 0));     // never onto its own block
@@ -129,7 +129,7 @@ int main() {
     // Fix it for me: text going into a number gets a convert block in between.
     {
         VsEditGraph h;
-        const int fmt = h.add("Format", 40, 40), mv = h.add("Translate", 500, 40);   // Format makes text
+        const int fmt = h.add("Format", 40, 40), mv = h.add("MoveByXYZ", 500, 40);   // Format makes text
         h.linkData(mv, 0, fmt, 0);
         CHECK(!VsWireOk(h, mv, 0, fmt, 0));
         CHECK(VsFixMismatch(h, mv, 0));

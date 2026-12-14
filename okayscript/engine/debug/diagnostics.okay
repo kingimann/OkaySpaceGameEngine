@@ -1,0 +1,330 @@
+module engine.debug.diagnostics
+import engine.debug.console_model as cm
+
+// The project's list of problems in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and
+// automation"; design note 106 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/src/Debug/Diagnostics.cpp (okay::Diagnostics, DiagSource, the node requirement table): a source's identity
+// (Key), Empty and its console source (ToConsole), Report (the same owner, code and source is one row; a new or changed
+// row is logged), ReplaceOwner (rows that are still the same problem keep their id; only new or changed ones log),
+// ClearOwner, ClearSource (a guid clears the object, a node id limits it to that node), ForObject (worst first), the
+// counts, the log line ("[Object: path] message [code]", "[Asset: file:line] ..."), and the node requirements (sorted by
+// component). What differs in form: the C++ writes its log lines through Log::Error / Log::Warning inside a
+// ConsoleSourceScope; here they are kept in the list (`log`: the level, the line and the console source), read and
+// cleared by the caller. The lock, the editor's global list and ApplyDiagnosticFix (it edits a Scene) stay C++.
+// tests/okayscript_compare/interop/debug_diagnostics_compare.cpp checks both give the same answers. Written from our
+// own C++; our own code.
+
+public const int INFO = 0
+public const int WARNING = 1
+public const int ERROR = 2
+
+public struct Source : Copying {
+    public string objectGuid
+    public string objectPath
+    public string component
+    public string field
+    public string assetPath
+    public string scriptPath
+    public int scriptLine
+    public int scriptColumn
+    public string graphPath
+    public string nodeId
+}
+
+public struct Diagnostic : Copying {
+    public unsigned long id
+    public int severity
+    public string code
+    public string message
+    public string hint
+    public Source source
+    public string owner
+    public int fixKind
+    public string fixArg
+}
+
+// A line the C++ writes through the Log: its level (console_model's WARNING or ERROR), the text and the source the
+// ConsoleSourceScope around it gives.
+public struct LogLine : Copying {
+    public int level
+    public string text
+    public cm.Source source
+}
+
+public struct Diagnostics : Copying {
+    public bool logging
+    public unsigned long nextId
+    public List<Diagnostic> items
+    public List<LogLine> log
+}
+
+public function NewDiagnostics() -> Diagnostics {
+    Diagnostics d = Diagnostics()
+    d.logging = true
+    d.nextId = 1
+    return d
+}
+
+public function SourceEmpty(Source s) -> bool {
+    return s.objectGuid.Length() == 0 && s.objectPath.Length() == 0 && s.component.Length() == 0 && s.field.Length() == 0 &&
+           s.assetPath.Length() == 0 && s.scriptPath.Length() == 0 && s.graphPath.Length() == 0 && s.nodeId.Length() == 0 &&
+           s.scriptLine == 0
+}
+
+// The source's identity for dedupe: its fields joined by '|'.
+public function SourceKey(Source s) -> string {
+    string k = s.objectGuid.Copy()
+    k.PushByte(124)
+    k.Append(s.objectPath)
+    k.PushByte(124)
+    k.Append(s.component)
+    k.PushByte(124)
+    k.Append(s.field)
+    k.PushByte(124)
+    k.Append(s.assetPath)
+    k.PushByte(124)
+    k.Append(s.scriptPath)
+    k.PushByte(124)
+    k.AppendI64(s.scriptLine as long)
+    k.PushByte(124)
+    k.Append(s.graphPath)
+    k.PushByte(124)
+    k.Append(s.nodeId)
+    return k
+}
+
+public function ToConsole(Source s) -> cm.Source {
+    cm.Source c = cm.Source()
+    if (s.graphPath.Length() > 0 || s.nodeId.Length() > 0) {
+        c.kind = cm.KIND_GRAPH
+    } else if (s.scriptPath.Length() > 0) {
+        c.kind = cm.KIND_SCRIPT
+    } else if (s.assetPath.Length() > 0) {
+        c.kind = cm.KIND_ASSET
+    } else if (s.objectGuid.Length() > 0 || s.objectPath.Length() > 0) {
+        c.kind = cm.KIND_OBJECT
+    }
+    if (s.scriptPath.Length() > 0) {
+        c.path = s.scriptPath.Copy()
+    } else if (s.assetPath.Length() > 0) {
+        c.path = s.assetPath.Copy()
+    } else if (s.graphPath.Length() > 0) {
+        c.path = s.graphPath.Copy()
+    } else {
+        c.path = s.objectPath.Copy()
+    }
+    c.guid = s.objectGuid.Copy()
+    c.component = s.component.Copy()
+    c.nodeId = s.nodeId.Copy()
+    c.line = s.scriptLine
+    c.column = s.scriptColumn
+    return c
+}
+
+function RowKey(Diagnostic d) -> string {
+    string k = d.owner.Copy()
+    k.PushByte(10)
+    k.Append(d.code)
+    k.PushByte(10)
+    k.Append(SourceKey(d.source))
+    return k
+}
+
+// The text written to the Log for a row.
+public function LineOf(Diagnostic d) -> string {
+    string line = string()
+    cm.Source src = ToConsole(d.source)
+    if (src.kind == cm.KIND_OBJECT && src.path.Length() > 0) {
+        line.Append("[Object: ")
+        line.Append(src.path)
+        line.Append("] ")
+    } else if ((src.kind == cm.KIND_SCRIPT || src.kind == cm.KIND_ASSET || src.kind == cm.KIND_GRAPH) && src.path.Length() > 0) {
+        line.Append("[Asset: ")
+        line.Append(src.path)
+        if (src.line > 0) {
+            line.Append(":")
+            line.AppendI64(src.line as long)
+        }
+        line.Append("] ")
+    } else if (d.source.objectPath.Length() > 0) {
+        line.Append("[Object: ")
+        line.Append(d.source.objectPath)
+        line.Append("] ")
+    }
+    line.Append(d.message)
+    if (d.code.Length() > 0) {
+        line.Append(" [")
+        line.Append(d.code)
+        line.Append("]")
+    }
+    return line
+}
+
+function SameProblem(Diagnostic a, Diagnostic b) -> bool {
+    return a.severity == b.severity && a.message.AsStr() == b.message.AsStr() && a.hint.AsStr() == b.hint.AsStr() &&
+           a.fixKind == b.fixKind && a.fixArg.AsStr() == b.fixArg.AsStr()
+}
+
+function Emit(ref Diagnostics ds, Diagnostic d) {
+    if (d.severity == INFO) { return }   // the Problems list holds infos; the Console stays for warnings and errors
+    LogLine l = LogLine()
+    l.level = if (d.severity == ERROR) cm.ERROR else cm.WARNING
+    l.text = LineOf(d)
+    l.source = ToConsole(d.source)
+    ds.log.Push(l)
+}
+
+// Insert or update: the same owner, code and source key is one row; a new row, or one whose problem changed, is logged.
+public function Report(ref Diagnostics ds, own Diagnostic d) {
+    string key = RowKey(d)
+    for (unsigned long i = 0; i < ds.items.Length(); i++) {
+        if (RowKey(ds.items[i]).AsStr() != key.AsStr()) { continue }
+        bool changed = !SameProblem(ds.items[i], d)
+        unsigned long id = ds.items[i].id
+        d.id = id
+        ds.items.At(i) = d.Copy()
+        if (changed && ds.logging) { Emit(ref ds, d) }
+        return
+    }
+    d.id = ds.nextId
+    ds.nextId++
+    if (ds.logging) { Emit(ref ds, d) }
+    ds.items.Push(d)
+}
+
+// Drop the rows this owner has, then report `items` (a row still the same problem keeps its id; only new or changed
+// rows log).
+public function ReplaceOwner(ref Diagnostics ds, string_view owner, List<Diagnostic> items) {
+    List<Diagnostic> kept = List<Diagnostic>()
+    Map<string, Diagnostic> previous = Map<string, Diagnostic>()
+    for (unsigned long i = 0; i < ds.items.Length(); i++) {
+        ref var have = ds.items.Get(i)
+        if (have.owner.AsStr() != owner) {
+            kept.Push(have.Copy())
+            continue
+        }
+        string key = RowKey(have)
+        if (!previous.Has(key)) { previous.Set(key, have.Copy()) }   // emplace: the first stays
+    }
+    List<Diagnostic> toLog = List<Diagnostic>()
+    for (unsigned long i = 0; i < items.Length(); i++) {
+        Diagnostic d = items[i].Copy()
+        d.owner = string(owner)
+        string key = RowKey(d)
+        if (!previous.Has(key)) {
+            d.id = ds.nextId
+            ds.nextId++
+            if (ds.logging) { toLog.Push(d.Copy()) }
+        } else {
+            ref var p = previous.Get(key)
+            d.id = p.id
+            if (ds.logging && !SameProblem(p, d)) { toLog.Push(d.Copy()) }
+        }
+        kept.Push(d)
+    }
+    ds.items = kept
+    for (unsigned long i = 0; i < toLog.Length(); i++) { Emit(ref ds, toLog[i]) }
+}
+
+public function ClearOwner(ref Diagnostics ds, string_view owner) {
+    List<Diagnostic> kept = List<Diagnostic>()
+    for (unsigned long i = 0; i < ds.items.Length(); i++) {
+        if (ds.items[i].owner.AsStr() != owner) { kept.Push(ds.items[i].Copy()) }
+    }
+    ds.items = kept
+}
+
+function SourceMatches(Source row, Source want) -> bool {
+    if (want.objectGuid.Length() > 0 && row.objectGuid.AsStr() == want.objectGuid.AsStr()) {
+        if (want.nodeId.Length() > 0) { return row.nodeId.AsStr() == want.nodeId.AsStr() }
+        return true
+    }
+    if (want.scriptPath.Length() > 0 && row.scriptPath.AsStr() == want.scriptPath.AsStr()) { return true }
+    if (want.assetPath.Length() > 0 && row.assetPath.AsStr() == want.assetPath.AsStr()) { return true }
+    if (want.graphPath.Length() > 0 && row.graphPath.AsStr() == want.graphPath.AsStr()) {
+        if (want.nodeId.Length() > 0) { return row.nodeId.AsStr() == want.nodeId.AsStr() }
+        return true
+    }
+    if (want.objectPath.Length() > 0 && want.objectGuid.Length() == 0 && row.objectPath.AsStr() == want.objectPath.AsStr()) {
+        return true
+    }
+    return false
+}
+
+// Drop the rows about this object, asset, script or graph.
+public function ClearSource(ref Diagnostics ds, Source want) {
+    List<Diagnostic> kept = List<Diagnostic>()
+    for (unsigned long i = 0; i < ds.items.Length(); i++) {
+        if (!SourceMatches(ds.items[i].source, want)) { kept.Push(ds.items[i].Copy()) }
+    }
+    ds.items = kept
+}
+
+public function CountOf(Diagnostics ds, int severity) -> int {
+    int n = 0
+    for (unsigned long i = 0; i < ds.items.Length(); i++) {
+        if (ds.items[i].severity == severity) { n++ }
+    }
+    return n
+}
+
+// The rows about this object (guid), the worst severity first (equal ones in their order).
+public function ForObject(Diagnostics ds, string_view guid) -> List<Diagnostic> {
+    List<Diagnostic> out = List<Diagnostic>()
+    if (guid.length == 0) { return out }
+    List<unsigned long> rows = List<unsigned long>()
+    for (unsigned long i = 0; i < ds.items.Length(); i++) {
+        if (ds.items[i].source.objectGuid.AsStr() == guid) { rows.Push(i) }
+    }
+    rows.SortBy((unsigned long a, unsigned long b) => WorseFirst(ds.items, a, b))
+    for (unsigned long i = 0; i < rows.Length(); i++) { out.Push(ds.items[rows[i]].Copy()) }
+    return out
+}
+function WorseFirst(List<Diagnostic> items, unsigned long a, unsigned long b) -> bool {
+    if (items[a].severity != items[b].severity) { return items[a].severity > items[b].severity }
+    return a < b   // stable
+}
+
+// ---- what visual-script nodes need on their object
+
+public struct Requirement : Copying {
+    public string node
+    public string component
+    public string hint
+}
+public struct Requirements : Copying {
+    public List<Requirement> all
+}
+
+// Register one requirement (the same node and component: the hint replaced); an empty component removes the node.
+public function AddNodeRequirement(ref Requirements t, string_view nodeType, string_view componentType, string_view hint) {
+    if (componentType.length == 0) {
+        List<Requirement> kept = List<Requirement>()
+        for (unsigned long i = 0; i < t.all.Length(); i++) {
+            if (t.all[i].node.AsStr() != nodeType) { kept.Push(t.all[i].Copy()) }
+        }
+        t.all = kept
+        return
+    }
+    for (unsigned long i = 0; i < t.all.Length(); i++) {
+        if (t.all[i].node.AsStr() == nodeType && t.all[i].component.AsStr() == componentType) {
+            t.all.At(i).hint = string(hint)
+            return
+        }
+    }
+    Requirement r = Requirement()
+    r.node = string(nodeType)
+    r.component = string(componentType)
+    r.hint = string(hint)
+    t.all.Push(r)
+}
+
+// Everything registered for `nodeType`, sorted by component.
+public function NodeRequirementsFor(Requirements t, string_view nodeType) -> List<Requirement> {
+    List<Requirement> out = List<Requirement>()
+    for (unsigned long i = 0; i < t.all.Length(); i++) {
+        if (t.all[i].node.AsStr() == nodeType) { out.Push(t.all[i].Copy()) }
+    }
+    out.SortBy((Requirement a, Requirement b) => StrCompare(a.component, b.component) < 0)
+    return out
+}

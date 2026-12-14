@@ -1,0 +1,6 @@
+// `+` on a struct with no `Plus` method (design note 191): natively OS2012 while compiling; the script VM refuses it
+// at the same line (it added the two objects' maps into a wrong answer before).
+struct V { public long x }
+var a = V { x = 1 }
+var b = a + a
+print(b.x)

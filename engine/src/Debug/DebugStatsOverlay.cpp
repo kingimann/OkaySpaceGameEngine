@@ -1,4 +1,5 @@
 #include "okay/Debug/DebugStatsOverlay.hpp"
+#include "okay/Core/NumberParse.hpp"
 #include "okay/Debug/DebugUtil.hpp"
 #include "okay/Debug/FrameHistory.hpp"
 #include "okay/Debug/MemoryTracker.hpp"
@@ -12,9 +13,8 @@ namespace okay {
 
 using namespace debugutil;
 
-static std::string Fmt(const char* fmt, double a) {
-    char b[96]; std::snprintf(b, sizeof(b), fmt, a); return b;
-}
+// "%.*f" by numparse::FixedText: a NaN time is written the same on every C runtime.
+static std::string Fmt(int decimals, double a) { return numparse::FixedText(a, decimals); }
 
 std::string DebugStatsOverlay::FormatCount(unsigned long long n) {
     char b[32];
@@ -46,20 +46,21 @@ std::vector<std::string> DebugStatsOverlay::BuildLines(bool detailed) const {
         std::size_t first = size > want ? size - want : 0;
         Distribution d = m_frames->SeriesStats(FrameHistory::Series::Total, first, FrameHistory::kEnd);
         double fps = d.avg > 0.0 ? 1000.0 / d.avg : 0.0;
-        if (o.showFps && o.showFrameTime) lines.push_back("FPS: " + Fmt("%.1f", fps) + " (" + Fmt("%.1f", d.avg) + " ms)");
-        else if (o.showFps) lines.push_back("FPS: " + Fmt("%.1f", fps));
-        else if (o.showFrameTime) lines.push_back("Frame: " + Fmt("%.1f", d.avg) + " ms");
+        if (o.showFps && o.showFrameTime) lines.push_back("FPS: " + Fmt(1, fps) + " (" + Fmt(1, d.avg) + " ms)");
+        else if (o.showFps) lines.push_back("FPS: " + Fmt(1, fps));
+        else if (o.showFrameTime) lines.push_back("Frame: " + Fmt(1, d.avg) + " ms");
         if (detailed && o.showFrameTime) {
-            char b[160];
-            std::snprintf(b, sizeof(b), "Frame ms: avg %.2f  p95 %.2f  p99 %.2f  max %.2f", d.avg, d.p95, d.p99, d.max);
+            // printf's "%.2f" into a 160-byte buffer: at most 159 bytes kept (FixedText's digits are printf's).
+            std::string b = "Frame ms: avg " + Fmt(2, d.avg) + "  p95 " + Fmt(2, d.p95) + "  p99 " + Fmt(2, d.p99) + "  max " + Fmt(2, d.max);
+            if (b.size() > 159) b.resize(159);
             lines.push_back(b);
         }
         if (o.showCpuGpu) {
             const FrameRecord& last = *m_frames->Latest();
             double gpu = last.gpuMs;
             if (gpu <= 0.0 && m_render) gpu = m_render->Last().gpuMs;
-            if (gpu > 0.0) lines.push_back("CPU: " + Fmt("%.1f", last.cpuMs) + " ms  GPU: " + Fmt("%.1f", gpu) + " ms");
-            else if (detailed && last.cpuMs > 0.0) lines.push_back("CPU: " + Fmt("%.1f", last.cpuMs) + " ms");
+            if (gpu > 0.0) lines.push_back("CPU: " + Fmt(1, last.cpuMs) + " ms  GPU: " + Fmt(1, gpu) + " ms");
+            else if (detailed && last.cpuMs > 0.0) lines.push_back("CPU: " + Fmt(1, last.cpuMs) + " ms");
         }
         if (o.showSpikes) {
             std::size_t gfirst = size > o.graphPoints ? size - o.graphPoints : 0;

@@ -1,0 +1,22 @@
+true
+false
+false
+false
+GET / -> 200 home []
+GET /users/ada%20l?x=1 -> 200 {"id":7,"name":"ada l"} []
+HEAD /users/1 -> 200 {"id":7,"name":"1"} []
+DELETE /users/1 -> 204  []
+PUT /users/1 -> 405 method not allowed [GET, DELETE]
+GET /users/1/more -> 404 not found []
+GET /files/a/b/c.txt -> 200 file [a/b/c.txt] []
+GET /files -> 200 file [] []
+GET /files/%2e%2e/secret -> 400 a bad path []
+GET /nope -> 404 not found []
+201 application/json {"id":3,"name":"Grace"}
+400 {"error":"line 1, column 8, at id: expected a number, found a string"}
+GET /nope -> 404 no page /nope []
+a at 1000: yyynn retry 500 ms
+a at 1499: false at 1500: true false
+b: true c (table full): false refused 1
+c at 4000 (a and b full again, dropped): true keys 1
+retry unknown 0

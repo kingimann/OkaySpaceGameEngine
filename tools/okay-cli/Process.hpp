@@ -61,6 +61,15 @@ public:
     /// Start `argv` (argv[0] goes through ResolveProgram; the rest are passed one by one, never through a shell) in
     /// `cwd` ("" = the current folder). False with a plain reason when it could not start.
     bool Start(const std::vector<std::string>& argv, const std::string& cwd, std::string& error);
+    /// Start as Start does, but with a pipe to the program's standard input kept open, so WriteInput can answer a
+    /// question it asks (the Publishing Manager answers steamcmd's Steam Guard prompt this way). The pipe closes with
+    /// CloseInput, when the program ends, or when this Child goes.
+    bool StartWithInput(const std::vector<std::string>& argv, const std::string& cwd, std::string& error);
+    /// Send `bytes` to the program's standard input (StartWithInput only). False when there is no open input pipe or the
+    /// program no longer reads it (never a SIGPIPE).
+    bool WriteInput(const std::string& bytes);
+    /// Close the program's standard input (it then reads end of file). Nothing happens without an input pipe.
+    void CloseInput();
     /// Start `argv` on its own, as StartDetached does (no output read: it goes nowhere; Windows: DETACHED_PROCESS and
     /// CREATE_NEW_PROCESS_GROUP, no job object; POSIX: its own session, stdin/stdout/stderr on /dev/null), but still watched:
     /// Poll says when it ended. Destroying this Child leaves it running (a game OkayConsole started keeps going when
@@ -80,6 +89,7 @@ public:
     int ExitCode() const;
 
 private:
+    bool StartPiped(const std::vector<std::string>& argv, const std::string& cwd, std::string& error, bool withInput);
     struct Impl;
     Impl* impl_;
 };

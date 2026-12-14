@@ -1,0 +1,7 @@
+// Cases() is for a plain enum (OS2134)
+enum Shape {
+    Circle(long r),
+    Rect(long w, long h),
+    Dot
+}
+print(Shape.Cases())

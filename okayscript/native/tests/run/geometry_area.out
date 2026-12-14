@@ -1,0 +1,56 @@
+empty: true width 0.0 area 0.0
+expanded: [-1.0, 2.0, 1.0, 5.0] empty false width 2.0 height 3.0 area 6.0 centre (0.0, 3.5)
+NaN x skipped: [-1.0, 2.0, 1.0, 7.0]
+touching corner intersects: true, apart: false
+union: [-1.0, 2.0, 3.0, 9.0] buffer 1: [0.0, 6.0, 4.0, 10.0]
+contains (1,7): true (1.1,7): false
+contains box: true false empty in f: true f in empty: false
+empty intersects: false union with empty: [1.0, 7.0, 3.0, 9.0]
+square: area 1.0 CounterClockwise box [0.0, 0.0, 1.0, 1.0]
+reversed: area -1.0 Clockwise closed true
+L: area 3.0 polygon 3.0 centroid (0.833333, 0.833333) ring (0.833333, 0.833333) box [0.0, 0.0, 2.0, 2.0]
+L not closed: area 3.0 centroid (0.833333, 0.833333)
+holed: area 15.0 centroid (2.033333, 2.033333) hole area -1.0
+triangle: area 9.0 centroid (2.000000, 1.000000)
+length 11.0
+before orient: -16.0 1.0
+orient: 16.0 -1.0
+orient the other way: -16.0 1.0
+(0.5, 0.5) Inside contains true
+(1.5, 1.5) Outside contains false
+(1.0, 1.5) Boundary contains true
+(2.0, 2.0) Boundary contains true
+(4.0, 2.0) Boundary contains true
+(0.0, 0.0) Boundary contains true
+(5.0, 2.0) Outside contains false
+(3.0, 1.0) Inside contains true
+(1.5, 1.5) Outside contains false
+(0.5, 1.5) Inside contains true
+(1.5, 0.5) Inside contains true
+(-0.5, 0.0) Inside contains true
+(-2.0, 0.0) Outside contains false
+(0.5, 0.5) Boundary contains true
+(0.0, 1.5) Outside contains false
+(nan, 0.0) Outside contains false
+cross: true
+collinear apart: false
+collinear overlap: true
+end to end: true
+T: true
+parallel: false
+near miss: false
+bow: area -4.0 self true SelfIntersecting
+spike: area 2.0 SelfIntersecting
+figure eight (touches at (1,1)): SelfIntersecting
+square: Valid self false
+not closed: NotClosed
+triangle open: TooFewPoints closed: Valid
+on one line: ZeroArea
+NaN: NotFinite area nan centroid none
+repeated points are ignored: Valid area 16.0
+polygon: Valid
+polygon with a bad hole: SelfIntersecting
+empty: area 0.0 Flat length 0.0 centroid none box empty true Outside check TooFewPoints
+one point: area 0.0 length 0.0 box [3.0, 4.0, 3.0, 4.0] on it Boundary beside Outside
+all equal: area 0.0 Flat centroid none check ZeroArea self false
+reverse of one point: [(3.0, 4.0)] of none: []

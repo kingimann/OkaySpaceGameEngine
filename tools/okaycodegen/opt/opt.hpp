@@ -107,7 +107,20 @@ void hoistInvariants(Function& f);   // loop-invariant code motion
 void copyInvariantsIntoLoops(Function& f);
 void promoteLocals(Function& f);     // stack slots whose parts are only loaded and stored become registers
 void eliminateRedundancy(Function& f);  // common subexpressions, repeated loads, compares a branch decided
-void inlineCalls(Module& m);         // inlines small functions into their callers
+// Inlining's total growth for one optimization of a module (design note 115). Each pass of inlineCalls may add at
+// most kMaxGrowthPerCaller instructions to one caller, and run() repeats the passes, so without a total a module of
+// many small functions that call each other (a 2,000-function call chain) grew by that much in every function. The
+// total is set from the module's size on the first pass: kModuleGrowthPercent of its instructions, at least
+// kMinModuleGrowth (so a small program inlines as freely as before), and every pass of the same run draws on it.
+struct InlineBudget {
+    long long left = -1;  // instructions inlining may still add; -1 until the first pass sets it
+    long long base = 0;   // the module's size when it was set
+    long long total = 0;  // the budget it was given
+};
+void inlineCalls(Module& m, InlineBudget& budget);  // inlines small functions into their callers
+void inlineCalls(Module& m);                        // the same with a budget of its own (one pass)
+// The instructions of a module (those outside cold blocks: inlining's measure of size).
+long long moduleSize(const Module& m);
 // If-conversion (level 2): a small if or if-else whose sides only compute integer values becomes straight-line code
 // with Select. Returns whether it changed f.
 bool convertToSelects(Function& f);

@@ -1,0 +1,8 @@
+module bad
+
+import okay.math as math
+
+function main() {
+    double d = 1.5
+    print(math.AddOverflows(d, d))
+}

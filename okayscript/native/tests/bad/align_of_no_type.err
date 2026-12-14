@@ -1,0 +1,1 @@
+bad/align_of_no_type.okay:2:7: error OS2056: `AlignOf` takes one type argument: AlignOf<T>()

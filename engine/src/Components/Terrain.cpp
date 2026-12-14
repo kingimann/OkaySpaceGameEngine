@@ -54,7 +54,9 @@ void Terrain::ClampFloor(float& h) const {
 
 Terrain::Terrain() {
     static std::atomic<unsigned> counter{0};
-    splatName_ = "@terrainsplat:" + std::to_string(++counter);
+    const unsigned id = ++counter;
+    splatName_ = "@terrainsplat:" + std::to_string(id);
+    weightsName_ = "@terrainweights:" + std::to_string(id);
     Resize(resolution);
 }
 
@@ -815,6 +817,7 @@ bool Terrain::RemoveLayer(int i) {
         splat.clear();
         textures::Unregister(splatName_);   // the renderers let go of the splat picture
         MipCacheMap().erase(splatName_);
+        textures::Unregister(weightsName_);
         ++TextureCacheGeneration();
     } else {
         for (std::size_t v = 0; v < n; ++v) {   // renormalise what is left to 255
@@ -936,15 +939,24 @@ void Terrain::BakeRect(int x0, int y0, int x1, int y1) {
     splatResolution = std::min(4096, std::max(64, splatResolution));
     const int res = splatResolution;
     Image& img = textures::RegisteredImage(splatName_);   // painted in place; PublishSplat tells the renderers
+    bool fullBake = x0 <= 0 && y0 <= 0 && x1 >= res - 1 && y1 >= res - 1;
     if (img.Width() != res || img.Height() != res || splatSized_ != res) {
         img = Image(res, res);               // a new size, or the layers changed: bake everything
         splatSized_ = res;
+        fullBake = true;
         x0 = 0; y0 = 0; x1 = res - 1; y1 = res - 1;
     }
     x0 = std::max(x0, 0); y0 = std::max(y0, 0); x1 = std::min(x1, res - 1); y1 = std::min(y1, res - 1);
     const Image* pics[kMaxLayers] = {};
+    bool alphaHeight[kMaxLayers] = {};
     for (int k = 0; k < L && k < kMaxLayers; ++k)
-        if (!layers[k].texture.empty()) pics[k] = GetCachedTexture(layers[k].texture);
+        if (!layers[k].texture.empty()) {
+            pics[k] = GetCachedTexture(layers[k].texture);
+            // (looked at on a whole bake only: a brush stroke re-bakes a corner with the layers unchanged)
+            if (fullBake) layerAlphaHeight_[k] = pics[k] && PictureHasAlpha(*pics[k]);
+            alphaHeight[k] = layerAlphaHeight_[k];
+        }
+    const float depth = std::min(1.0f, std::max(0.0f, layerHeightBlend));
     for (int py = y0; py <= y1; ++py) {
         const float v = (py + 0.5f) / res;
         const float gz = std::fmin(v * (dim - 1), (float)(dim - 1));
@@ -955,30 +967,86 @@ void Terrain::BakeRect(int x0, int y0, int x1, int y1) {
             const float gx = std::fmin(u * (dim - 1), (float)(dim - 1));
             const int xa = (int)gx, xb = std::min(xa + 1, dim - 1);
             const float ax = gx - xa;
-            float r = 0, g = 0, b = 0;
-            for (int k = 0; k < L && k < kMaxLayers; ++k) {
+            float wk[kMaxLayers] = {}, hk[kMaxLayers] = {}, share[kMaxLayers] = {};
+            Color ck[kMaxLayers];
+            const int nk = std::min(L, (int)kMaxLayers);
+            for (int k = 0; k < nk; ++k) {
                 const std::uint8_t* s = &splat[k * n];
                 const float w00 = s[(std::size_t)z0 * dim + xa], w10 = s[(std::size_t)z0 * dim + xb];
                 const float w01 = s[(std::size_t)z1 * dim + xa], w11 = s[(std::size_t)z1 * dim + xb];
-                const float w = ((w00 * (1 - ax) + w10 * ax) * (1 - az) + (w01 * (1 - ax) + w11 * ax) * az) * (1.0f / 255.0f);
-                if (w <= 0.0f) continue;
+                wk[k] = ((w00 * (1 - ax) + w10 * ax) * (1 - az) + (w01 * (1 - ax) + w11 * ax) * az) * (1.0f / 255.0f);
                 Color c = layers[k].tint;
-                if (pics[k]) {
+                Color t(1.0f, 1.0f, 1.0f, 1.0f);
+                if (pics[k] && wk[k] > 0.0f) {
                     float tu = u * layers[k].tiling, tv = v * layers[k].tiling;
                     tu -= std::floor(tu); tv -= std::floor(tv);
-                    const Color t = pics[k]->Sample(tu, tv);
+                    t = pics[k]->Sample(tu, tv);
                     c = Color(t.r * c.r, t.g * c.g, t.b * c.b, 1.0f);
                 }
-                r += c.r * w; g += c.g * w; b += c.b * w;
+                ck[k] = c;
+                hk[k] = LayerHeight(Color(c.r, c.g, c.b, t.a), alphaHeight[k]);   // (the tinted colour's brightness, or the picture's alpha)
             }
+            BlendLayers(wk, hk, nk, depth, share);
+            float r = 0, g = 0, b = 0;
+            for (int k = 0; k < nk; ++k) { r += ck[k].r * share[k]; g += ck[k].g * share[k]; b += ck[k].b * share[k]; }
             img.SetPixel(px, py, Color(r, g, b, 1.0f));
         }
     }
+    // The weights picture for OkayRenderer's per-pixel blend: the vertices these texels read.
+    auto toVert = [&](int p, bool up) {
+        const float g = std::fmin((p + 0.5f) / res * (dim - 1), (float)(dim - 1));
+        return up ? std::min(dim - 1, (int)std::ceil(g)) : std::max(0, (int)std::floor(g));
+    };
+    UpdateWeights(toVert(x0, false), toVert(y0, false), toVert(x1, true), toVert(y1, true));
+}
+
+void Terrain::UpdateWeights(int x0, int z0, int x1, int z1) {
+    const int L = (int)layers.size();
+    const int dim = Dim();
+    const std::size_t n = (std::size_t)dim * dim;
+    if (L == 0 || splat.size() != n * L) return;
+    Image& w = textures::RegisteredImage(weightsName_);
+    if (w.Width() != dim || w.Height() != dim) { w = Image(dim, dim); x0 = 0; z0 = 0; x1 = dim - 1; z1 = dim - 1; }
+    x0 = std::max(x0, 0); z0 = std::max(z0, 0); x1 = std::min(x1, dim - 1); z1 = std::min(z1, dim - 1);
+    std::uint8_t* d = w.Data();
+    for (int z = z0; z <= z1; ++z)
+        for (int x = x0; x <= x1; ++x) {
+            std::uint8_t* t = d + ((std::size_t)z * dim + x) * 4;
+            for (int k = 0; k < 4; ++k) t[k] = k < L ? splat[k * n + (std::size_t)z * dim + x] : (std::uint8_t)0;
+        }
+}
+
+void Terrain::BlendLayers(const float* w, const float* h, int n, float depth, float* out) {
+    n = std::min(std::max(n, 0), (int)kMaxLayers);
+    if (depth <= 0.0f) { for (int k = 0; k < n; ++k) out[k] = w[k]; return; }
+    float best = -1e30f;
+    for (int k = 0; k < n; ++k) if (w[k] > 0.0f) best = std::max(best, w[k] + depth * h[k]);
+    float sum = 0.0f;
+    for (int k = 0; k < n; ++k) {
+        out[k] = w[k] > 0.0f ? std::max(w[k] + depth * h[k] - (best - 0.1f), 0.0f) * w[k] : 0.0f;
+        sum += out[k];
+    }
+    if (sum <= 0.0f) { for (int k = 0; k < n; ++k) out[k] = w[k]; return; }
+    for (int k = 0; k < n; ++k) out[k] /= sum;
+}
+
+float Terrain::LayerHeight(const Color& texel, bool alphaHeight) {
+    const float v = alphaHeight ? texel.a : 0.2126f * texel.r + 0.7152f * texel.g + 0.0722f * texel.b;
+    return std::min(1.0f, std::max(0.0f, v));
+}
+
+bool Terrain::PictureHasAlpha(const Image& img) {
+    const std::uint8_t* d = img.Data();
+    const std::size_t px = (std::size_t)img.Width() * (std::size_t)img.Height();
+    if (!d) return false;
+    for (std::size_t i = 0; i < px; ++i) if (d[i * 4 + 3] < 255) return true;
+    return false;
 }
 
 void Terrain::PublishSplat() {
     if (layers.empty()) return;
     textures::TouchRegistered(splatName_);   // a new serial: every renderer rebuilds its mips / re-uploads this one picture
+    textures::TouchRegistered(weightsName_);
 }
 
 namespace {

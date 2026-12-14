@@ -1,0 +1,12 @@
+module aliased_test
+import okay.test as t
+
+@t.test
+function WithAnAlias() {
+    t.Equal(2 + 2, 4)
+}
+
+@test
+function PlainMarkToo() {
+    t.True(true)
+}

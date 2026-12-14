@@ -1,0 +1,77 @@
+# Move 6 of the editor/main.cpp split (docs/engine/modularization_plan.md Part B): sections 31 and 32, the UI anchor
+# helpers (re-anchor keeping the rect, the anchor combo, Position / Size fields, corner toggles), the Inspector's
+# deferred add queue and collider fitting, the Actions op table (ActionOpInfo, kCondOps, kInstrOps), the Actions
+# summaries, OkayScript to Actions (best-effort import) and what each op needs -> editor/ActionsTable.hpp/.cpp.
+# Check it with (the parent of the move 6 commit):
+#   python3 scripts/check_pure_move.py --base <move 6 commit>~1 --head <move 6 commit> --source editor/main.cpp \
+#       --dest editor/ActionsTable.hpp --dest editor/ActionsTable.cpp --dest editor/MainShared.hpp \
+#       --rules docs/editor/main_split/06_actions_table.rules
+
+# The op table moved into ActionsTable.hpp whole. Its two arrays are `inline` (one object for the whole program, C++17)
+# instead of `static` (one copy per file): main.cpp sizes them with IM_ARRAYSIZE, and the Actions editor compares a table
+# pointer with kInstrOps, so both files must see the same array.
+change: static const ActionOpInfo kCondOps[] = { ==> inline const ActionOpInfo kCondOps[] = {
+change: static const ActionOpInfo kInstrOps[] = { ==> inline const ActionOpInfo kInstrOps[] = {
+
+# Names main.cpp uses: `static` dropped (external linkage), declared in ActionsTable.hpp.
+change: static void AnchorCombo(const char* id, okay::UIAnchor& anchor, EditorState& ed) { ==> void AnchorCombo(const char* id, okay::UIAnchor& anchor, EditorState& ed) {
+change: static void UIRectFields(const char* idSuffix, okay::UIAnchor anchor, ==> void UIRectFields(const char* idSuffix, okay::UIAnchor anchor,
+change: static void CornerMaskEditor(const char* idSuffix, int& mask, EditorState& ed) { ==> void CornerMaskEditor(const char* idSuffix, int& mask, EditorState& ed) {
+change: static void FitBox(GameObject* go, BoxCollider3D* bc) { ==> void FitBox(GameObject* go, BoxCollider3D* bc) {
+change: static void ApplyPendingInspectorAdds(EditorState& ed) { ==> void ApplyPendingInspectorAdds(EditorState& ed) {
+change: static void FitSphere(GameObject* go, SphereCollider3D* sc) { ==> void FitSphere(GameObject* go, SphereCollider3D* sc) {
+change: static void FitCapsule(GameObject* go, CapsuleCollider3D* cap) { ==> void FitCapsule(GameObject* go, CapsuleCollider3D* cap) {
+change: static const char* ActionOpLabel(const ActionOpInfo* ops, int n, const std::string& op) { ==> const char* ActionOpLabel(const ActionOpInfo* ops, int n, const std::string& op) {
+change: static std::string ActionOpSummary(const ActionList::Item& it) { ==> std::string ActionOpSummary(const ActionList::Item& it) {
+change: static std::string HandlerSentence(ActionList::Trigger t, const std::string& key, ==> std::string HandlerSentence(ActionList::Trigger t, const std::string& key,
+change: static const char* ActionOpRequires(const std::string& op) { ==> const char* ActionOpRequires(const std::string& op) {
+add: ^const char\* ActionOpLabel\(const ActionOpInfo\* ops, int n, const std::string& op\);$
+add: ^std::string ActionOpSummary\(const okay::ActionList::Item& it\);$
+add: ^std::string HandlerSentence\(okay::ActionList::Trigger t, const std::string& key,$
+add: ^ +const std::vector<okay::ActionList::Item>& conds,$
+add: ^ +const std::vector<okay::ActionList::Item>& ins\);$
+add: ^const char\* ActionOpRequires\(const std::string& op\);$
+add: ^void AnchorCombo\(const char\* id, okay::UIAnchor& anchor, okay::editor::EditorState& ed\);$
+add: ^void UIRectFields\(const char\* idSuffix, okay::UIAnchor anchor,$
+add: ^ +okay::Vec2& position, okay::Vec2& size, okay::editor::EditorState& ed\);$
+add: ^void CornerMaskEditor\(const char\* idSuffix, int& mask, okay::editor::EditorState& ed\);$
+add: ^void FitBox\(okay::GameObject\* go, okay::BoxCollider3D\* bc\);$
+add: ^void FitSphere\(okay::GameObject\* go, okay::SphereCollider3D\* sc\);$
+add: ^void FitCapsule\(okay::GameObject\* go, okay::CapsuleCollider3D\* cap\);$
+add: ^void ApplyPendingInspectorAdds\(okay::editor::EditorState& ed\);$
+add: ^namespace okay \{ class GameObject; class BoxCollider3D; class SphereCollider3D; class CapsuleCollider3D; \}$
+
+# What the moved code still uses from main.cpp: the Inspector's pending-add state and the helpers it calls lose `static`
+# there and are declared in MainShared.hpp (the struct moves there whole, with GameObject spelt out).
+change: struct PendingCharacterModel { GameObject* go = nullptr; std::string path; }; ==> struct PendingCharacterModel { okay::GameObject* go = nullptr; std::string path; };
+drop: ^static std::vector<PendingCharacterModel> sPendingCharacterModels;$
+add: ^std::vector<PendingCharacterModel> sPendingCharacterModels;$
+drop: ^static bool sPendingPlayable = false;$
+add: ^bool sPendingPlayable = false;$
+drop: ^static std::string sPendingPlayablePath;$
+add: ^std::string sPendingPlayablePath;$
+drop: ^static GameObject\* sPendingPlayableOnto = nullptr;$
+add: ^GameObject\* sPendingPlayableOnto = nullptr;$
+drop: ^static GameObject\* sPendingFitCollider = nullptr;$
+add: ^GameObject\* sPendingFitCollider = nullptr;$
+drop: ^static GameObject\* sPendingMeshPhysics = nullptr;$
+add: ^GameObject\* sPendingMeshPhysics = nullptr;$
+drop: ^static GameObject\* sPendingHumanoidIK = nullptr;$
+add: ^GameObject\* sPendingHumanoidIK = nullptr;$
+drop: ^static void SetupHumanoidIK\(EditorState& ed, GameObject\* root\) \{$
+add: ^void SetupHumanoidIK\(EditorState& ed, GameObject\* root\) \{$
+drop: ^static void EditorApplyMakePlayable\(EditorState& ed, const std::string& path, GameObject\* onto\) \{$
+add: ^void EditorApplyMakePlayable\(EditorState& ed, const std::string& path, GameObject\* onto\) \{$
+drop: ^static void EditorAttachCharacterModel\(EditorState& ed, GameObject\* target, const std::string& path\) \{$
+add: ^void EditorAttachCharacterModel\(EditorState& ed, GameObject\* target, const std::string& path\) \{$
+add: ^extern std::vector<PendingCharacterModel> sPendingCharacterModels;$
+add: ^extern bool sPendingPlayable;$
+add: ^extern std::string sPendingPlayablePath;$
+add: ^extern okay::GameObject\* sPendingPlayableOnto;$
+add: ^extern okay::GameObject\* sPendingFitCollider;$
+add: ^extern okay::GameObject\* sPendingMeshPhysics;$
+add: ^extern okay::GameObject\* sPendingHumanoidIK;$
+add: ^void EditorApplyMakePlayable\(okay::editor::EditorState& ed, const std::string& path, okay::GameObject\* onto\);$
+add: ^void EditorAttachCharacterModel\(okay::editor::EditorState& ed, okay::GameObject\* target, const std::string& path\);$
+add: ^void SetupHumanoidIK\(okay::editor::EditorState& ed, okay::GameObject\* root\);$
+add: ^extern okay::Vec2 g_lastUICanvas;$

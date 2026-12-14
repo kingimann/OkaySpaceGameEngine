@@ -1,0 +1,25 @@
+module main
+import steps as s
+import steps
+
+// Design note 98: a module's function named like a query step (First, Keep, Total, Sorted, Any) called through an
+// import alias or the module's name, as a value, a statement, a condition and a foreach's range, and as the source of
+// a real query (`s.First(6).Keep(..)`: the query runs on the List s.First returns). Before, the alias read as the
+// query's source ("`s` is a module, not a value", OS2001), and then the chain was not read as a query at all.
+
+function Count() -> long { return s.Total(4) + steps.Total(1) }
+
+function main() {
+    print(s.Last(s.First(5)))
+    s.Keep(1)
+    print(s.Keep(2))
+    print(Count())
+    print(s.Sorted(9, 3))
+    if (s.Any() && steps.Any()) { print("any") }
+    foreach (x in s.First(3)) { print(x) }
+    print(s.First(6).Keep((x) => x % 2 == 0).Total())
+    print(steps.First(4).Total())
+    foreach (x in s.First(9).First(2)) { print(x) }
+    List<long> ys = s.First(4)
+    print(ys.First(2).Total())
+}

@@ -1,0 +1,90 @@
+connected: true, protocol 2
+PING: PONG
+  sent right
+SET k v EX 10
+  sent right
+SET evil with a command inside its value
+  sent right
+GET k: "hello"
+  sent right
+GET missing: None
+  sent right
+INCR n: 11
+  sent right
+INCRBY n -5: 6
+  sent right
+DEL k: 1
+  sent right
+EXISTS k: false
+  sent right
+EXPIRE n 60: true
+  sent right
+TTL gone: -2
+  sent right
+HSET h a 1: true
+  sent right
+HGET h a: "1"
+  sent right
+HGETALL h: a = 1
+HGETALL h: b = 2
+  sent right
+LPUSH l x: 1, RPUSH l y: 2
+  sent right
+LRANGE l 0 -1: [x, y]
+  sent right
+LPOP l: "x", RPOP empty: None
+  sent right
+SADD c red: true
+SMEMBERS c: [red, blue]
+SISMEMBER c green: false
+  sent right
+PUBLISH news hi: 3
+  sent right
+SELECT 2
+  sent right
+AUTH secret: WRONGPASS: invalid username-password pair or user is disabled.
+  sent right
+AUTH ann pw
+  sent right
+GET h: WRONGTYPE: Operation against a key holding the wrong kind of value
+  sent right
+INCR given +OK: protocol error: INCR gave an unexpected reply: +OK
+  sent right
+Command STRLEN k: :42
+  sent right
+pipeline reply 0: +OK
+pipeline reply 1: :2
+pipeline reply 2: -WRONGTYPE Operation against a key holding the wrong kind of value
+pipeline emptied: true
+  sent right
+queued: +QUEUED, +QUEUED
+EXEC ran 2: +OK :1
+  sent right
+EXEC after WATCH saw a change: aborted
+  sent right
+MULTI, DISCARD, UNWATCH
+  sent right
+EXEC: EXECABORT: Transaction discarded because of previous errors.
+  sent right
+SUBSCRIBE news: 1 subscription
+message: message pattern="" channel="news" payload="hello"
+nothing more within 50 ms: no message, still open: true
+UNSUBSCRIBE news: 0 subscriptions
+  sent right
+HELLO 3: {"server": "redis", "version": "7.0.0", "proto": :3}, protocol 3
+  sent right
+HGETALL h (a map): 2 fields, b = 2
+SMEMBERS c (a set): [red]
+  sent right
+GET k with a push first: "x"
+  sent right
+kept push: message pattern="" channel="ch" payload="early"
+SUBSCRIBE news sport, PSUBSCRIBE n*: 3 subscriptions
+message: pmessage pattern="n*" channel="news" payload="yay"
+UNSUBSCRIBE (all channels): 1 subscription left
+PUNSUBSCRIBE (all patterns): 0 subscriptions
+  sent right
+extra bytes from the client: none (timed out)
+PING after the server closed: input/output error: the server closed the connection
+PING again: the connection is closed
+a closed port: DbError.Connect, refused: true

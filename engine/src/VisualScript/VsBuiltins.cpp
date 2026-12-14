@@ -383,6 +383,13 @@ namespace okay::vs {
 std::string CanonicalNodeType(const std::string& type) {
     static const std::unordered_map<std::string, std::string> kNodeAliases = {
         // { "OldToken", "TokenThatStillExists" },
+        // Block names that copied another engine's script API (rule 19g), renamed before OkayBuilder's first rules use them
+        // (docs/design/okaybuilder.md, owner decision 2). The new words are the OkayEngine API's own (docs/scripting/okay_api.md):
+        // on_overlap_begin / continue / end, Okay.Objects.set_on, Okay.Transform.move_by (MoveBy is already the one-vector
+        // block, so the three-number one is MoveByXYZ), and the block's own title "Frame Time". Event entry names follow
+        // the same table (NodeGraph::Parse), so `entry OnTrigger 3` in an old file still runs.
+        {"OnTrigger", "OnOverlapBegin"}, {"OnTriggerStay", "OnOverlapContinue"}, {"OnTriggerExit", "OnOverlapEnd"},
+        {"SetActive", "SetOn"}, {"Translate", "MoveByXYZ"}, {"DeltaTime", "FrameTime"},
         // Maths with a second, other-engine name: OkayScript's own builtin.
         {"Fn.Mathf.Abs", "Fn.abs"}, {"Fn.Mathf.Sin", "Fn.sin"}, {"Fn.Mathf.Cos", "Fn.cos"}, {"Fn.Mathf.Tan", "Fn.tan"},
         {"Fn.Mathf.Asin", "Fn.asin"}, {"Fn.Mathf.Acos", "Fn.acos"}, {"Fn.Mathf.Atan", "Fn.atan"}, {"Fn.Mathf.Atan2", "Fn.atan2"},

@@ -3,7 +3,7 @@
 #   expected_result <base> <exe> <code>
 # <base>.out is the standard output it must print (compared with <exe>.got), <base>.code its exit code (default 0),
 # <base>.err its standard error (compared with <exe>.goterr; without that file the standard error must be empty).
-# <base>.out.<target> (linux-x64, linux-arm64, windows-x64), when there, replaces <base>.out for that target: a
+# <base>.out.<target> (linux-x64, linux-arm64, windows-x64, wasm32), when there, replaces <base>.out for that target: a
 # program whose `when` blocks print what it was built for (design note 48).
 # Each difference is added to the caller's `problem` variable.
 expected_result() {

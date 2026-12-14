@@ -1153,12 +1153,18 @@ void RegisterWater() {
      .AddFloat("depth", &Water::depth).Range(0, kBig, 0.1)
      .AddFloat("fluidDensity", &Water::fluidDensity).Range(0, kBig, 0.1)
      .AddFloat("linearDrag", &Water::linearDrag).Range(0, kBig, 0.1).Tooltip("How fast a submerged prop's velocity fades (1/s, scaled by how much of it is under)")
-     .AddEnum("style", &Water::style, {"Classic", "Ocean", "Calm lake"}).Tooltip("Classic = the original rolling sines. Ocean = travelling waves with sharp crests that boats and floating things follow exactly. Calm lake = the same, low and gentle")
+     .AddEnum("style", &Water::style, {"Classic", "Ocean", "Calm lake", "Ocean spectrum"}).Tooltip("Classic = the original rolling sines. Ocean = travelling waves with sharp crests that boats and floating things follow exactly. Calm lake = the same, low and gentle. Ocean spectrum = thousands of waves from the wind (a JONSWAP or Phillips spectrum, summed by an FFT)")
      .AddFloat("waveDirection", &Water::waveDirection).Range(-360, 360, 1).Tooltip("Which way the main swell runs, in degrees (Ocean and Calm lake)")
      .AddFloat("waveSteepness", &Water::waveSteepness).Range(0, 1, 0.01).Tooltip("0 = round smooth waves, 1 = sharp crests (Ocean)")
      .AddInt("waveCount", &Water::waveCount).Range(1, 8, 1).Tooltip("How many waves are added together (Ocean)")
      .AddInt("waveSeed", &Water::waveSeed).Range(0, 1000000, 1).Tooltip("The same number always makes the same sea")
      .AddVec2("current", &Water::current).Range(-kBig, kBig, 0.1).Tooltip("A steady stream in the water, metres per second along X and Z")
+     .AddEnum("spectrumKind", &Water::spectrumKind, {"Phillips", "JONSWAP"}).Tooltip("Ocean spectrum: which formula turns the wind into waves. JONSWAP is a sea still growing with the distance the wind has blown")
+     .AddFloat("windSpeed", &Water::windSpeed).Range(0.5, 60, 0.1).Tooltip("Ocean spectrum: wind speed in metres per second (it makes the waves). Direction is the way it blows")
+     .AddFloat("fetch", &Water::fetch).Range(0.1, 10000, 1).Tooltip("Ocean spectrum: km of open water the wind has blown over (JONSWAP)")
+     .AddFloat("patchSize", &Water::patchSize).Range(4, 4000, 1).Tooltip("Ocean spectrum: metres before the big swell repeats")
+     .AddFloat("choppiness", &Water::choppiness).Range(0, 3, 0.01).Tooltip("Ocean spectrum: 0 round waves, 1 sharp crests, above 1 they fold over")
+     .AddFloat("spectrumScale", &Water::spectrumScale).Range(0, 20, 0.01).Tooltip("Ocean spectrum: multiplies the wave heights the wind gives")
      .AddInt("seaState", &Water::seaState).Range(0, 4, 1).Tooltip("0 your own waves, 1 Calm, 2 Light, 3 Rough, 4 Storm (the Inspector slider sets the wave numbers)")
      .AddBool("realisticLook", &Water::realisticLook).Tooltip("Depth colour, foam, glow in the crests and ripples")
      .AddColor("shallowColor", &Water::shallowColor).Tooltip("Colour of shallow water")
@@ -1176,7 +1182,11 @@ void RegisterWater() {
      .AddBool("infinite", &Water::infinite).Tooltip("With rings: the sea follows the camera and has no edge")
      .AddBool("interactive", &Water::interactive).Tooltip("Things that fall in or move through the water make rings and splashes")
      .AddBool("underwaterEffect", &Water::underwaterEffect).Tooltip("Blue-green fog when the camera is under the surface")
-     .AddBool("bubbles", &Water::bubbles).Tooltip("Bubbles rise around the camera under the surface");
+     .AddBool("bubbles", &Water::bubbles).Tooltip("Bubbles rise around the camera under the surface")
+     .AddFloat("foamThreshold", &Water::foamThreshold).Range(-2, 2, 0.01).Tooltip("Crest foam where the surface bunches up more than this (its Jacobian below it; 1 = flat water)")
+     .AddFloat("causticStrength", &Water::causticStrength).Range(0, 4, 0.01).Tooltip("Bright moving light patterns on the bottom (caustics). 0 = none")
+     .AddFloat("causticDepth", &Water::causticDepth).Range(0.05, 200, 0.05).Tooltip("Metres below the surface where the caustics are sharpest")
+     .AddFloat("refractionStrength", &Water::refractionStrength).Range(0, 2, 0.01).Tooltip("How far the surface bends what is under it. 1 = real water");
     b.Commit();
 }
 

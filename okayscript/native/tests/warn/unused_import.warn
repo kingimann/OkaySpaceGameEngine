@@ -1,0 +1,6 @@
+warn/unused_import.okay:5:1: warning OS3003: `import okay.fs` is never used: nothing in this file is written `fs.name`
+    import okay.fs
+    ^
+warn/unused_import.okay:7:1: warning OS3003: `import okay.process` is never used: nothing in this file is written `proc.name`
+    import okay.process as proc
+    ^

@@ -9,12 +9,25 @@ const char* TargetName(Target t) {
     switch (t) {
     case Target::LinuxArm64: return "linux-arm64";
     case Target::WindowsX64: return "windows-x64";
+    case Target::Wasm32: return "wasm32";
     default: return "linux-x64";
     }
 }
 
+const char* TargetOs(Target t) {
+    if (t == Target::WindowsX64) return "windows";
+    if (t == Target::Wasm32) return "web";
+    return "linux";
+}
+
+const char* TargetArch(Target t) {
+    if (t == Target::LinuxArm64) return "arm64";
+    if (t == Target::Wasm32) return "wasm32";
+    return "x64";
+}
+
 bool ParseTarget(const std::string& name, Target& t) {
-    for (Target c : {Target::LinuxX64, Target::LinuxArm64, Target::WindowsX64})
+    for (Target c : {Target::LinuxX64, Target::LinuxArm64, Target::WindowsX64, Target::Wasm32})
         if (name == TargetName(c)) {
             t = c;
             return true;
@@ -22,7 +35,7 @@ bool ParseTarget(const std::string& name, Target& t) {
     return false;
 }
 
-std::string TargetNames() { return "linux-x64, linux-arm64, windows-x64"; }
+std::string TargetNames() { return "linux-x64, linux-arm64, windows-x64, wasm32"; }
 
 const std::vector<OsCall>& OsCalls() {
     static const std::vector<OsCall> calls = {
@@ -56,7 +69,9 @@ const std::vector<OsCall>& OsCalls() {
         {"UNLINKAT", 263, 35, nullptr, 3, nullptr},
         {"RENAMEAT2", 316, 276, nullptr, 5, nullptr},
         {"GETCWD", 79, 17, nullptr, 2, nullptr},
-        {"CLOCK_GETTIME", 228, 113, nullptr, 2, nullptr},
+        // clock_gettime(clock, ts); on windows-x64 CLOCK_MONOTONIC only, with the thread part of the OS layer
+        // (QueryPerformanceCounter, WindowsOs.cpp): okay.sync's timed waits measure the time left with it.
+        {"CLOCK_GETTIME", 228, 113, "__okay_os_clock_gettime", 2, nullptr},
         {"NANOSLEEP", 35, 101, nullptr, 2, nullptr},
         {"SCHED_GETAFFINITY", 204, 123, nullptr, 3, nullptr},
         {"PIPE2", 293, 59, nullptr, 2, nullptr},
@@ -64,11 +79,26 @@ const std::vector<OsCall>& OsCalls() {
         {"CLONE", 56, 220, nullptr, 5, nullptr},
         {"EXECVE", 59, 221, nullptr, 3, nullptr},
         {"WAIT4", 61, 260, nullptr, 4, nullptr},
+        // okay.fs File.Seek/ReadAt/WriteAt and a started program's working folder (2026-12-05): lseek(fd, offset,
+        // whence), pread64 and pwrite64(fd, buffer, count, offset), chdir(path) in the started copy before execve.
+        {"LSEEK", 8, 62, nullptr, 3, nullptr},
+        {"PREAD64", 17, 67, nullptr, 4, nullptr},
+        {"PWRITE64", 18, 68, nullptr, 4, nullptr},
+        {"CHDIR", 80, 49, nullptr, 1, nullptr},
+        // okay.fs File.Truncate and File.Sync (2026-12-09): ftruncate(fd, length) and fsync(fd). Windows:
+        // SetFileInformationByHandle (FileEndOfFileInfo) and FlushFileBuffers in okay/os/windows.okay.
+        {"FTRUNCATE", 77, 46, nullptr, 2, nullptr},
+        {"FSYNC", 74, 82, nullptr, 1, nullptr},
         // the stack overflow handler of okay.core (Linux only; Windows has no such calls here): rt_sigaction(sig, act,
         // old, 8), sigaltstack(new, old), kill(pid, sig)
         {"RT_SIGACTION", 13, 134, nullptr, 4, nullptr},
         {"SIGALTSTACK", 131, 132, nullptr, 2, nullptr},
         {"KILL", 62, 129, nullptr, 2, nullptr},
+        // okay.os signal watching (2026-12-12; Linux only, the Windows file says it is not supported there):
+        // rt_sigprocmask(how, set, old, 8) blocks the watched signals, signalfd4(-1, set, 8, flags) reads them as data
+        // (rt_sigprocmask(2), signalfd(2); x86-64 14 and 289, arm64 135 and 74)
+        {"RT_SIGPROCMASK", 14, 135, nullptr, 4, nullptr},
+        {"SIGNALFD4", 289, 74, nullptr, 4, nullptr},
         // okay.process (design note 73.7): a descriptor that is readable when a child has ended, and a signal through it
         // (Linux 5.3 and 5.1; both numbers are the same on x86-64 and arm64, the generic table's newer calls)
         {"PIDFD_OPEN", 434, 434, nullptr, 2, nullptr},
@@ -94,6 +124,8 @@ const std::vector<OsCall>& OsCalls() {
         {"EPOLL_CTL", 233, 21, nullptr, 4, nullptr},
         {"EPOLL_PWAIT", 281, 22, nullptr, 6, nullptr},
         {"EVENTFD2", 290, 19, nullptr, 2, nullptr},
+        // okay.crypto's secure random bytes (getrandom(2), Linux 3.17): buffer, length, flags. Windows: BCryptGenRandom.
+        {"GETRANDOM", 318, 278, nullptr, 3, nullptr},
     };
     return calls;
 }

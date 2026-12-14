@@ -1,0 +1,3 @@
+// `!` needs a bool (OS2012, design note 147).
+long n = 1
+print(!n)

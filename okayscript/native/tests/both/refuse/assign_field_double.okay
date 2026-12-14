@@ -1,0 +1,5 @@
+// A double given to a long field (design note 190): the VM used to keep its whole part.
+struct P { public long x }
+var p = P { x = 1 }
+p.x = 2.5
+print(p.x)

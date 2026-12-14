@@ -1,0 +1,24 @@
+module threads_rt
+import okay.sync
+
+// Threads with one OkayScript runtime for several objects (design notes 78 and 96): this system and threads_rt_b are
+// built with --shared-runtime and linked with one --emit runtime object, so they share the heap, its lock and the
+// thread-local header; each keeps its own threadlocal variable. threads_rt.cpp calls both from four C++ threads.
+
+threadlocal long seen = 0  // this thread's calls of okay_rt_count
+sync.Atomic<long> total
+
+// One more call on this thread: this thread's count (its own copy); the count of every thread together goes up too.
+public function Count() -> long {
+    seen += 1
+    total.Add(1, sync.Order.Relaxed)
+    return seen
+}
+
+export "C" function okay_rt_count() -> long {
+    return Count()
+}
+
+public function AllCalls() -> long {
+    return total.Load(sync.Order.SeqCst)
+}

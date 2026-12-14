@@ -1,0 +1,7 @@
+module bad
+
+type Id = unsigned long
+
+function main() {
+    Id<int> x = 1
+}

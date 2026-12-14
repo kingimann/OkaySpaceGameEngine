@@ -1,0 +1,1 @@
+bad/err_catch_clause_unused.okay:20:7: error OS2094: nothing in this `try` block can fail with F (no `try` call or `throw` in it)

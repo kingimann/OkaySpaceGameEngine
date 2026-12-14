@@ -19,6 +19,7 @@
 // Our own code, written on those interfaces and on each language's manual (Lua 5.4, ECMAScript) for the few lines of
 // script added around the person's text.
 #include "okay/Automation/Automation.hpp"
+#include "ScriptToolsInternal.hpp"   // scripttools::ScriptErrorLine: the sandbox reads error lines the same way
 
 #include "okay/Core/Log.hpp"
 #include "okay/Lua/LuaScriptVM.hpp"
@@ -306,5 +307,7 @@ void AddScriptRunApi(std::vector<ScriptApiEntry>& out) {
 }
 
 } // namespace detail
+
+int scripttools::ScriptErrorLine(const std::string& message) { return LineOf(message); }
 
 } // namespace okay::automation

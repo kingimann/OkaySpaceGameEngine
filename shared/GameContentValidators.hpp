@@ -28,8 +28,10 @@ inline std::string ValidateContentFile(const Entry& e, const std::string& path) 
     if (ext == ".okaylive") { const std::string bad = LiveConfigProblem(text); return bad.empty() ? bad : "the live config is not valid: " + bad; }
     if (ext == ".okayvs") {
         // The graph loader quietly ignores lines it does not know, so garbage parses as an empty graph. A downloaded graph must be a graph:
-        // every line is blank, a '#' comment, or starts with a directive NodeGraph::Parse knows, and there is at least one node.
-        static const char* kDirectives[] = {"node", "exec", "data", "entry", "default", "var", "struct", "decl", "pos", "comment", "knot"};
+        // every line is blank, a '#' comment, or starts with a directive NodeGraph::Parse knows (okay::vs::IsGraphLineKind, the
+        // parser's own list, so a new layout-only kind cannot be forgotten here), and there is at least one node.
+        // `nodelib` is the one kind refused: it makes the loader read a custom-node script (OkayScript, Lua or C#) by path, and
+        // scripts in Lua and C# do not go through this check. A downloaded graph with custom nodes is refused until that is decided.
         int nodes = 0, lineNo = 0;
         std::size_t at = 0;
         while (at <= text.size()) {
@@ -41,9 +43,7 @@ inline std::string ValidateContentFile(const Entry& e, const std::string& path) 
             const std::size_t a = line.find_first_not_of(" \t\r");
             if (a == std::string::npos || line[a] == '#') continue;
             const std::string word = line.substr(a, line.find_first_of(" \t\r", a) - a);
-            bool known = false;
-            for (const char* d : kDirectives) if (word == d) known = true;
-            if (!known) return "line " + std::to_string(lineNo) + " is not part of a graph";
+            if (!okay::vs::IsGraphLineKind(word) || word == "nodelib") return "line " + std::to_string(lineNo) + " is not part of a graph";
             if (word == "node") ++nodes;
         }
         if (nodes == 0) return "the graph has no nodes";

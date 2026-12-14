@@ -1,0 +1,848 @@
+module okay.supabase
+import okay.http
+import okay.json
+
+// A Supabase client over okay.http: the REST API (PostgREST, at /rest/v1) and the Auth API (GoTrue, at /auth/v1).
+//
+//   supabase.Client c = try supabase.NewClient("http://127.0.0.1:54321", apiKey)
+//   supabase.Query q = supabase.From("people").Select("id,name").Gte("age", "18").Order("name").Limit(10)
+//   supabase.Result r = try c.Get(q)                     r.status, r.body (JSON text), r.count, r.code, r.message
+//   supabase.Session s = try c.SignInWithPassword("ada@example.com", "secret")   then c.accessToken = s.accessToken
+//
+// The REST part, written from the PostgREST API documentation ("Tables and Views", "Pagination and Count",
+// "Preferences", "URL Grammar"): horizontal filters `column=operator.value` (eq, neq, gt, gte, lt, lte, like, ilike,
+// is, in, cs, cd, any other operator through Filter, `not.` before an operator), logic trees `or=(...)` and
+// `and=(...)` with `not.`, nested and(...) / or(...) inside; `select` with columns, renames and embedded resources;
+// `order` with asc/desc and nullsfirst/nullslast; `limit`, `offset`, `on_conflict`; the `Range` header; `Prefer:
+// return=representation`, `resolution=merge-duplicates` (upsert) and `count=exact`; the total from `Content-Range`.
+//
+// Encoding. PostgREST's reserved characters are , . : ( ) and * ("URL Grammar", reserved characters). Inside an `in`
+// list, a cs/cd array and a logic tree, a value that holds , . : ( ) * { } a double quote, a backslash or white space,
+// or is empty or the word null (in any case), is written in double quotes with each " and \ after a backslash
+// (Quote). In a logic tree's like and ilike conditions a '*' alone does not make quotes: there it is the wildcard
+// (PostgREST's alias of '%'). The value of a plain filter (eq.value) is not quoted: PostgREST takes everything after
+// the operator. Then every name and value is percent-encoded (RFC 3986
+// section 2.1, upper-case hex), byte by byte, but for the unreserved characters (letters, digits, - . _ ~) and
+// ( ) , : * ! which PostgREST reads as syntax and which a URL query may carry as they are (RFC 3986 section 3.4). So
+// spaces, quotes (%22), & = + # % and every byte of a multi-byte UTF-8 character are encoded.
+//
+// The Auth part, written from the Supabase Auth (GoTrue) API documentation: POST /auth/v1/signup, POST
+// /auth/v1/token?grant_type=password, POST /auth/v1/token?grant_type=refresh_token, GET /auth/v1/user, POST
+// /auth/v1/logout and POST /auth/v1/recover, with JSON bodies, and the session reply (access_token, token_type,
+// expires_in, expires_at, refresh_token, user).
+//
+// Every request carries `apikey: <the API key>` and `Authorization: Bearer <the user's access token, or the API key
+// when there is none>`. Each request is a new connection (okay.http's Send); `timeout` bounds each wait.
+//
+// No https yet: okay.http has no TLS (TLS needs cryptography, which this project does not write itself). NewClient
+// refuses an https:// URL with NoTls, so a hosted Supabase project (always https) cannot be reached until TLS is in
+// the library; a local Supabase or any http:// URL works. JSON is read and written with okay.json and okay.dynamic.
+//
+// Our own code, written from the PostgREST and Supabase Auth documentation named above and RFC 3986. No other
+// project's code (no Supabase or PostgREST client library) was read or followed.
+
+// What went wrong.
+public enum SupabaseError {
+    NoTls                        // an https:// URL: okay.http has no TLS yet
+    BadUrl(string why)           // the base URL is not http://host[:port][/path]
+    Http(http.HttpError e)       // the connection or the HTTP message failed
+    Api(int status, string code, string message)   // the server answered with an error status (Auth calls, Check)
+    BadReply(string why)         // a reply that is not the JSON the call expects
+}
+
+// The error in words.
+public function Describe(SupabaseError e) -> string {
+    string out = string("")
+    match (e) {
+        NoTls => out.Append("https needs TLS, which okay.http does not have yet (only http:// URLs work for now)")
+        BadUrl(why) => out.Append($"bad URL: {why.AsStr()}")
+        Http(h) => out.Append($"HTTP: {http.ErrorText(h).AsStr()}")
+        Api(status, code, message) => {
+            out.Append($"{status}")
+            if (code.Length() > 0) {
+                out.Append($" {code.AsStr()}")
+            }
+            out.Append($": {message.AsStr()}")
+        }
+        BadReply(why) => out.Append($"unexpected reply: {why.AsStr()}")
+    }
+    return out
+}
+
+// ---- encoding
+
+// Is `c` kept as it is by Encode (RFC 3986's unreserved characters and the PostgREST syntax characters)?
+function Kept(unsigned char c) -> bool {
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+        return true
+    }
+    switch (c) {
+    case '-', '.', '_', '~', '(', ')', ',', ':', '*', '!': return true
+    default: return false
+    }
+}
+
+// `text` percent-encoded (RFC 3986 section 2.1) onto the end of `out`, as the file comment says.
+public function AppendEncoded(ref string out, string_view text) {
+    string_view hex = "0123456789ABCDEF"
+    for (unsigned long i = 0; i < text.length; i++) {
+        unsigned char c = text[i]
+        if (Kept(c)) {
+            out.PushByte(c)
+        } else {
+            out.PushByte('%')
+            out.PushByte(hex[(c >> 4) as unsigned long])
+            out.PushByte(hex[(c & 15) as unsigned long])
+        }
+    }
+}
+
+// `text` percent-encoded.
+public function Encode(string_view text) -> string {
+    string out = string("")
+    AppendEncoded(ref out, text)
+    return out
+}
+
+// Does a value inside a list or a logic tree need double quotes?
+function NeedsQuotes(string_view v, bool wildcard) -> bool {
+    if (v.length == 0) {
+        return true
+    }
+    if (v.length == 4 && (v[0] | 32) == 'n' && (v[1] | 32) == 'u' && (v[2] | 32) == 'l' && (v[3] | 32) == 'l') {
+        return true
+    }
+    for (unsigned long i = 0; i < v.length; i++) {
+        switch (v[i]) {
+        case ',', '.', ':', '(', ')', '{', '}', '"', '\\', ' ', '\t', '\r', '\n': return true
+        case '*': {
+            if (!wildcard) {
+                return true
+            }
+        }
+        default: {}
+        }
+    }
+    return false
+}
+
+// `v` as an item of an `in` list, a cs/cd array or a logic tree: as it is, or in double quotes with " and \ after a
+// backslash when it needs them (see the file comment; `wildcard`: a '*' is like's wildcard, not a reason to quote).
+// Not percent-encoded yet.
+public function Quote(string_view v, bool wildcard = false) -> string {
+    if (!NeedsQuotes(v, wildcard)) {
+        return string(v)
+    }
+    string out = string("\"")
+    for (unsigned long i = 0; i < v.length; i++) {
+        unsigned char c = v[i]
+        if (c == '"' || c == '\\') {
+            out.PushByte('\\')
+        }
+        out.PushByte(c)
+    }
+    out.PushByte('"')
+    return out
+}
+
+// `open` + the quoted items joined with ',' + `close`.
+function Items(string_view[] values, string_view open, string_view close) -> string {
+    string out = string(open)
+    for (unsigned long i = 0; i < values.length; i++) {
+        if (i > 0) {
+            out.Append(",")
+        }
+        out.Append(Quote(values[i]).AsStr())
+    }
+    out.Append(close)
+    return out
+}
+
+// ---- conditions for logic trees (not percent-encoded: Query.Or and Query.And encode them)
+
+// "column.op.value", the value quoted when it needs it: Condition("age", "lt", "18") is "age.lt.18". For like and
+// ilike a '*' is the wildcard and is not quoted by itself; for is the value is a word (null, not_null, true, false,
+// unknown) and is never quoted.
+public function Condition(string_view column, string_view op, string_view value) -> string {
+    if (op == "is") {
+        return string($"{column}.is.{value}")
+    }
+    bool wildcard = op == "like" || op == "ilike"
+    return string($"{column}.{op}.{Quote(value, wildcard).AsStr()}")
+}
+// "column.in.(a,b)".
+public function ConditionIn(string_view column, string_view[] values) -> string {
+    return string($"{column}.in.{Items(values, "(", ")").AsStr()}")
+}
+// "and(c1,c2)": all of them.
+public function AllOf(string_view[] conditions) -> string {
+    return Group("and", conditions)
+}
+// "or(c1,c2)": any of them.
+public function AnyOf(string_view[] conditions) -> string {
+    return Group("or", conditions)
+}
+// "not." + condition: Not(AllOf([...])) is "not.and(...)".
+public function Negate(string_view condition) -> string {
+    return string($"not.{condition}")
+}
+
+function Group(string_view word, string_view[] conditions) -> string {
+    string out = string(word)
+    out.Append("(")
+    for (unsigned long i = 0; i < conditions.length; i++) {
+        if (i > 0) {
+            out.Append(",")
+        }
+        out.Append(conditions[i])
+    }
+    out.Append(")")
+    return out
+}
+
+// ---- queries
+
+// Where nulls go in Order.
+public const int NULLS_DEFAULT = 0
+public const int NULLS_FIRST = 1
+public const int NULLS_LAST = 2
+
+// A REST request's target: a table (or view, or function for Rpc) and its query parameters, built by From and the
+// methods below, each of which gives the query back so calls chain. Filters keep the order they were added in.
+public struct Query {
+    internal string table
+    internal string select
+    internal string filters      // "a=eq.1&b=gt.2", already encoded
+    internal string order        // "age.desc,name.asc", not yet encoded
+    internal long limit = -1
+    internal long offset = -1
+    internal string onConflict
+    internal string columns
+    internal long rangeFrom = -1
+    internal long rangeTo = -1
+    internal bool count = false
+
+    public constructor() {
+        table = string("")
+        select = string("")
+        filters = string("")
+        order = string("")
+        onConflict = string("")
+        columns = string("")
+    }
+
+    // `select=columns`: "id,name", "*", "fullName:full_name", embedded resources "title,director(id,name)".
+    public function Select(own this, string_view columnList) -> Query {
+        select = string(columnList)
+        return this
+    }
+    // `column=op.value` with any operator (match, imatch, fts, ov, sl, ...); the value is encoded, not quoted.
+    public function Filter(own this, string_view column, string_view op, string_view value) -> Query {
+        AddFilter(column, op, value, false)
+        return this
+    }
+    // `column=not.op.value`.
+    public function Not(own this, string_view column, string_view op, string_view value) -> Query {
+        AddFilter(column, op, value, true)
+        return this
+    }
+    public function Eq(own this, string_view column, string_view value) -> Query {
+        AddFilter(column, "eq", value, false)
+        return this
+    }
+    public function Neq(own this, string_view column, string_view value) -> Query {
+        AddFilter(column, "neq", value, false)
+        return this
+    }
+    public function Gt(own this, string_view column, string_view value) -> Query {
+        AddFilter(column, "gt", value, false)
+        return this
+    }
+    public function Gte(own this, string_view column, string_view value) -> Query {
+        AddFilter(column, "gte", value, false)
+        return this
+    }
+    public function Lt(own this, string_view column, string_view value) -> Query {
+        AddFilter(column, "lt", value, false)
+        return this
+    }
+    public function Lte(own this, string_view column, string_view value) -> Query {
+        AddFilter(column, "lte", value, false)
+        return this
+    }
+    // A LIKE pattern; '*' may stand for '%' (PostgREST's alias).
+    public function Like(own this, string_view column, string_view pattern) -> Query {
+        AddFilter(column, "like", pattern, false)
+        return this
+    }
+    public function ILike(own this, string_view column, string_view pattern) -> Query {
+        AddFilter(column, "ilike", pattern, false)
+        return this
+    }
+    // `column=is.value` with null, not_null, true, false or unknown.
+    public function Is(own this, string_view column, string_view value) -> Query {
+        AddFilter(column, "is", value, false)
+        return this
+    }
+    // `column=in.(a,b,c)`, each item quoted when it needs it.
+    public function In(own this, string_view column, string_view[] values) -> Query {
+        AddFilter(column, "in", Items(values, "(", ")").AsStr(), false)
+        return this
+    }
+    // `column=cs.{a,b}`: the array column holds all of these (a PostgreSQL array literal, items quoted when needed).
+    public function Contains(own this, string_view column, string_view[] values) -> Query {
+        AddFilter(column, "cs", Items(values, "{", "}").AsStr(), false)
+        return this
+    }
+    // `column=cd.{a,b}`: the array column's items are all among these.
+    public function ContainedBy(own this, string_view column, string_view[] values) -> Query {
+        AddFilter(column, "cd", Items(values, "{", "}").AsStr(), false)
+        return this
+    }
+    // `or=(c1,c2)`: any of the conditions (Condition, ConditionIn, AllOf, AnyOf, Negate make them).
+    public function Or(own this, string_view[] conditions) -> Query {
+        AddLogic("or", conditions)
+        return this
+    }
+    // `and=(c1,c2)`: all of them (useful negated or inside an or).
+    public function And(own this, string_view[] conditions) -> Query {
+        AddLogic("and", conditions)
+        return this
+    }
+    // `not.or=(...)`: none of them.
+    public function NotOr(own this, string_view[] conditions) -> Query {
+        AddLogic("not.or", conditions)
+        return this
+    }
+    // `not.and=(...)`: not all of them.
+    public function NotAnd(own this, string_view[] conditions) -> Query {
+        AddLogic("not.and", conditions)
+        return this
+    }
+    // One more `order` column: "column.asc" or "column.desc", then ".nullsfirst" or ".nullslast". Calls add columns
+    // in order.
+    public function Order(own this, string_view column, bool descending = false, int nulls = NULLS_DEFAULT) -> Query {
+        if (order.Length() > 0) {
+            order.Append(",")
+        }
+        order.Append(column)
+        order.Append(if (descending) ".desc" else ".asc")
+        if (nulls == NULLS_FIRST) {
+            order.Append(".nullsfirst")
+        } else if (nulls == NULLS_LAST) {
+            order.Append(".nullslast")
+        }
+        return this
+    }
+    // `limit=n` (n >= 0).
+    public function Limit(own this, long n) -> Query {
+        limit = n
+        return this
+    }
+    // `offset=n` (n >= 0).
+    public function Offset(own this, long n) -> Query {
+        offset = n
+        return this
+    }
+    // The header `Range: from-to` (rows from to to, both counted from 0, both included; to < 0: open, "from-").
+    public function Range(own this, long from, long to) -> Query {
+        rangeFrom = from
+        rangeTo = to
+        return this
+    }
+    // `Prefer: count=exact`: the reply's Content-Range says the total (Result.count).
+    public function CountExact(own this) -> Query {
+        count = true
+        return this
+    }
+    // `on_conflict=columns`: the unique columns an upsert merges on.
+    public function OnConflict(own this, string_view columnList) -> Query {
+        onConflict = string(columnList)
+        return this
+    }
+    // `columns=a,b`: only these keys of the body are inserted.
+    public function Columns(own this, string_view columnList) -> Query {
+        columns = string(columnList)
+        return this
+    }
+
+    internal function AddFilter(ref this, string_view column, string_view op, string_view value, bool negated) {
+        if (filters.Length() > 0) {
+            filters.Append("&")
+        }
+        AppendEncoded(ref filters, column)
+        filters.Append("=")
+        if (negated) {
+            filters.Append("not.")
+        }
+        AppendEncoded(ref filters, op)
+        filters.Append(".")
+        AppendEncoded(ref filters, value)
+    }
+    internal function AddLogic(ref this, string_view word, string_view[] conditions) {
+        if (filters.Length() > 0) {
+            filters.Append("&")
+        }
+        filters.Append(word)
+        filters.Append("=(")
+        for (unsigned long i = 0; i < conditions.length; i++) {
+            if (i > 0) {
+                filters.Append(",")
+            }
+            AppendEncoded(ref filters, conditions[i])
+        }
+        filters.Append(")")
+    }
+
+    // The query string, without '?': select, the filters in order, order, limit, offset, on_conflict, columns.
+    public function QueryText(this) -> string {
+        string out = string("")
+        if (select.Length() > 0) {
+            out.Append("select=")
+            AppendEncoded(ref out, select.AsStr())
+        }
+        if (filters.Length() > 0) {
+            if (out.Length() > 0) { out.Append("&") }
+            out.Append(filters.AsStr())
+        }
+        if (order.Length() > 0) {
+            if (out.Length() > 0) { out.Append("&") }
+            out.Append("order=")
+            AppendEncoded(ref out, order.AsStr())
+        }
+        if (limit >= 0) {
+            if (out.Length() > 0) { out.Append("&") }
+            out.Append($"limit={limit}")
+        }
+        if (offset >= 0) {
+            if (out.Length() > 0) { out.Append("&") }
+            out.Append($"offset={offset}")
+        }
+        if (onConflict.Length() > 0) {
+            if (out.Length() > 0) { out.Append("&") }
+            out.Append("on_conflict=")
+            AppendEncoded(ref out, onConflict.AsStr())
+        }
+        if (columns.Length() > 0) {
+            if (out.Length() > 0) { out.Append("&") }
+            out.Append("columns=")
+            AppendEncoded(ref out, columns.AsStr())
+        }
+        return out
+    }
+    // "/rest/v1/table?query" (no '?' when the query is empty).
+    public function Path(this) -> string {
+        string out = string("/rest/v1/")
+        AppendEncoded(ref out, table.AsStr())
+        string q = QueryText()
+        if (q.Length() > 0) {
+            out.Append("?")
+            out.Append(q.AsStr())
+        }
+        return out
+    }
+    // The Range header's value ("0-9", "10-"), or "" when Range was not called.
+    public function RangeText(this) -> string {
+        if (rangeFrom < 0) {
+            return string("")
+        }
+        if (rangeTo < 0) {
+            return string($"{rangeFrom}-")
+        }
+        return string($"{rangeFrom}-{rangeTo}")
+    }
+}
+
+// A query on `table` (or view).
+public function From(string_view table) -> Query {
+    Query q = Query()
+    q.table = string(table)
+    return q
+}
+
+// ---- replies
+
+// What a REST call got back. `count` is the total from Content-Range ("0-24/3573458"), or -1 when the reply has none
+// or says '*'. For a status of 400 or more, `code` and `message` are taken from the JSON error body (PostgREST's
+// {"code":"PGRST116","message":...}; Auth's "error_code"/"msg" and "error"/"error_description" too).
+public struct Result {
+    public int status = 0
+    public string body
+    public long count = -1
+    public string code
+    public string message
+
+    public constructor() {
+        body = string("")
+        code = string("")
+        message = string("")
+    }
+    // A 2xx status.
+    public function Ok(this) -> bool {
+        return status >= 200 && status < 300
+    }
+    // Api(status, code, message) unless Ok().
+    public function Check(this) throws SupabaseError {
+        if (!Ok()) {
+            throw SupabaseError.Api(status, string(code.AsStr()), string(message.AsStr()))
+        }
+    }
+    // The body as JSON (okay.dynamic); BadReply when it is not JSON. An empty body is null.
+    public function Json(this) -> dynamic throws SupabaseError {
+        if (body.Length() == 0) {
+            return dynamic()
+        }
+        try {
+            return try ParseJson(body.AsStr())
+        } catch (JsonError e) {
+            string why = string("the body is not JSON: ")
+            why.Append(DescribeJsonError(e).AsStr())
+            throw SupabaseError.BadReply(why)
+        }
+    }
+}
+
+// The total of a Content-Range value ("0-24/3573458", "*/0"), or -1 for '*' or a value it cannot read.
+public function TotalOf(string_view contentRange) -> long {
+    long slash = contentRange.FindLast("/")
+    if (slash < 0) {
+        return -1
+    }
+    string_view total = contentRange[((slash as unsigned long) + 1)..contentRange.length]
+    if (total.length == 0 || total.length > 18) {
+        return -1
+    }
+    long n = 0
+    for (unsigned long i = 0; i < total.length; i++) {
+        unsigned char c = total[i]
+        if (c < '0' || c > '9') {
+            return -1
+        }
+        n = n * 10 + ((c - '0') as long)
+    }
+    return n
+}
+
+// A string member of a map, or "".
+function Member(dynamic d, string_view key) -> string {
+    if (d.Has(key)) {
+        ref dynamic v = d.GetKey(key)
+        if (v.IsString()) {
+            return string(v.AsString())
+        }
+        if (v.IsLong()) {
+            return string($"{v.AsLong()}")
+        }
+    }
+    return string("")
+}
+
+// The error code and message of an error body (see Result); the body itself as the message when it is not a JSON
+// object.
+function ErrorFields(string_view body, ref string code, ref string message) {
+    dynamic d = ParseJson(body) catch dynamic()
+    if (!d.IsMap()) {
+        code = string("")
+        message = string(body)
+        return
+    }
+    code = Member(d, "error_code")
+    if (code.Length() == 0) {
+        code = Member(d, "code")
+    }
+    if (code.Length() == 0) {
+        code = Member(d, "error")
+    }
+    message = Member(d, "message")
+    if (message.Length() == 0) {
+        message = Member(d, "msg")
+    }
+    if (message.Length() == 0) {
+        message = Member(d, "error_description")
+    }
+    if (message.Length() == 0) {
+        message = Member(d, "error")
+    }
+}
+
+// ---- Auth replies
+
+// A user as Auth gives it. `raw` is the whole user object (user_metadata, app_metadata, created_at, ...).
+public struct User {
+    public string id
+    public string email
+    public string phone
+    public string role
+    public dynamic raw
+
+    public constructor() {
+        id = string("")
+        email = string("")
+        phone = string("")
+        role = string("")
+    }
+}
+
+// A signed-in session. `expiresAt` is seconds since 1970 (0 when the reply had no expires_at); `accessToken` is a JWT
+// (okay.jwt reads it). After SignUp, when the project wants the email confirmed first, there is no session:
+// `accessToken` is "" and `user` is the new user.
+public struct Session {
+    public string accessToken
+    public string refreshToken
+    public string tokenType
+    public long expiresIn = 0
+    public long expiresAt = 0
+    public User user
+
+    public constructor() {
+        accessToken = string("")
+        refreshToken = string("")
+        tokenType = string("")
+        user = User()
+    }
+}
+
+function UserFrom(dynamic d) -> User {
+    User u = User()
+    u.id = Member(d, "id")
+    u.email = Member(d, "email")
+    u.phone = Member(d, "phone")
+    u.role = Member(d, "role")
+    u.raw = d.Copy()
+    return u
+}
+
+// A whole number of seconds from a JSON number, or 0.
+function WholeOf(dynamic d, string_view key) -> long {
+    if (d.Has(key) && d.GetKey(key).IsNumber()) {
+        double v = d.GetKey(key).AsDouble()
+        if (v >= -9.0e18 && v <= 9.0e18) {
+            return v as long
+        }
+    }
+    return 0
+}
+
+// The session JSON of Auth's /token and /signup replies. With `needToken`, a reply without access_token is BadReply.
+public function ParseSession(string_view body, bool needToken = true) -> Session throws SupabaseError {
+    dynamic d = dynamic()
+    try {
+        d = try ParseJson(body)
+    } catch (JsonError e) {
+        string why = string("the session is not JSON: ")
+        why.Append(DescribeJsonError(e).AsStr())
+        throw SupabaseError.BadReply(why)
+    }
+    if (!d.IsMap()) {
+        throw SupabaseError.BadReply(string("the session is not a JSON object"))
+    }
+    Session s = Session()
+    s.accessToken = Member(d, "access_token")
+    if (needToken && s.accessToken.Length() == 0) {
+        throw SupabaseError.BadReply(string("no access_token"))
+    }
+    s.refreshToken = Member(d, "refresh_token")
+    s.tokenType = Member(d, "token_type")
+    s.expiresIn = WholeOf(d, "expires_in")
+    s.expiresAt = WholeOf(d, "expires_at")
+    if (d.Has("user") && d.GetKey("user").IsMap()) {
+        s.user = UserFrom(d.GetKey("user"))
+    } else if (s.accessToken.Length() == 0 && d.Has("id")) {
+        s.user = UserFrom(d)  // signup without a session: the reply is the user
+    }
+    return s
+}
+
+// ---- the client
+
+// One Supabase project. `url` is its base ("http://127.0.0.1:54321", no '/' at the end); `apiKey` the project's
+// anon or service key; `accessToken` a signed-in user's token ("" to send the API key as the bearer); `timeout` the
+// milliseconds each wait may take.
+public struct Client {
+    public string url
+    public string apiKey
+    public string accessToken
+    public long timeout = 10000
+
+    public constructor() {
+        url = string("")
+        apiKey = string("")
+        accessToken = string("")
+    }
+
+    // A request with the apikey and Authorization fields; `bearer` "" means accessToken (or the API key).
+    internal function NewRequest(this, string_view method, string_view bearer) -> http.Request {
+        http.Request r = http.NewRequest(method, "/")
+        r.headers.Add("apikey", apiKey.AsStr())
+        string_view token = if (bearer.length > 0) bearer else if (accessToken.Length() > 0) accessToken.AsStr() else apiKey.AsStr()
+        r.headers.Add("Authorization", $"Bearer {token}".AsStr())
+        return r
+    }
+
+    // `r` sent to url + path; the reply as a Result.
+    internal function Exchange(this, string_view path, own http.Request r) -> Result throws SupabaseError {
+        string full = string(url.AsStr())
+        full.Append(path)
+        http.Response resp = http.Response()
+        try {
+            resp = try http.Send(full.AsStr(), r, timeout)
+        } catch (http.HttpError e) {
+            throw SupabaseError.Http(e)
+        }
+        Result out = Result()
+        out.status = resp.status
+        out.count = TotalOf(resp.headers.Get("Content-Range") ?? "")
+        if (out.status >= 400) {
+            ErrorFields(resp.body.AsStr(), ref out.code, ref out.message)
+        }
+        out.body = string(resp.body.AsStr())
+        return out
+    }
+
+    // A REST request for `q`: its path, its Range header and the Prefer field made of `prefer` and count=exact.
+    internal function Rest(this, string_view method, Query q, string_view prefer, string_view body) -> Result throws SupabaseError {
+        http.Request r = NewRequest(method, "")
+        string pref = string(prefer)
+        if (q.count) {
+            if (pref.Length() > 0) {
+                pref.Append(", ")
+            }
+            pref.Append("count=exact")
+        }
+        if (pref.Length() > 0) {
+            r.headers.Add("Prefer", pref.AsStr())
+        }
+        string range = q.RangeText()
+        if (range.Length() > 0) {
+            r.headers.Add("Range-Unit", "items")
+            r.headers.Add("Range", range.AsStr())
+        }
+        if (body.length > 0 || (method != "GET" && method != "DELETE")) {
+            r.headers.Add("Content-Type", "application/json")
+            r.body = string(body)
+        }
+        return try Exchange(q.Path().AsStr(), r)
+    }
+
+    // GET: the rows `q` selects (a JSON array in `body`).
+    public function Get(this, Query q) -> Result throws SupabaseError {
+        return try Rest("GET", q, "", "")
+    }
+    // POST the JSON `rows` (an object or an array of objects) into q's table; with `returnRows` the reply has them
+    // (Prefer: return=representation).
+    public function Insert(this, Query q, string_view rows, bool returnRows = true) -> Result throws SupabaseError {
+        return try Rest("POST", q, if (returnRows) "return=representation" else "", rows)
+    }
+    // POST with Prefer: resolution=merge-duplicates: rows whose key exists are updated (on the primary key, or on
+    // q.OnConflict's columns).
+    public function Upsert(this, Query q, string_view rows, bool returnRows = true) -> Result throws SupabaseError {
+        return try Rest("POST", q, if (returnRows) "resolution=merge-duplicates, return=representation" else "resolution=merge-duplicates", rows)
+    }
+    // PATCH the rows q's filters select with the JSON object `changes`.
+    public function Update(this, Query q, string_view changes, bool returnRows = true) -> Result throws SupabaseError {
+        return try Rest("PATCH", q, if (returnRows) "return=representation" else "", changes)
+    }
+    // DELETE the rows q's filters select.
+    public function Delete(this, Query q, bool returnRows = false) -> Result throws SupabaseError {
+        return try Rest("DELETE", q, if (returnRows) "return=representation" else "", "")
+    }
+    // POST /rest/v1/rpc/name with the JSON object `args`: a database function's result.
+    public function Rpc(this, string_view name, string_view args) -> Result throws SupabaseError {
+        http.Request r = NewRequest("POST", "")
+        r.headers.Add("Content-Type", "application/json")
+        r.body = string(if (args.length > 0) args else "{}")
+        string path = string("/rest/v1/rpc/")
+        AppendEncoded(ref path, name)
+        return try Exchange(path.AsStr(), r)
+    }
+
+    // ---- Auth (GoTrue)
+
+    internal function AuthPost(this, string_view path, string_view body, string_view bearer) -> Result throws SupabaseError {
+        http.Request r = NewRequest("POST", bearer)
+        if (body.length > 0) {
+            r.headers.Add("Content-Type", "application/json")
+            r.body = string(body)
+        }
+        Result res = try Exchange(path, r)
+        try res.Check()
+        return res
+    }
+
+    // POST /auth/v1/signup {"email","password"}. A session when the project signs new users in at once; otherwise
+    // the session's accessToken is "" and its user is the new user (who must confirm the email first).
+    public function SignUp(this, string_view email, string_view password) -> Session throws SupabaseError {
+        Result r = try AuthPost("/auth/v1/signup", Credentials(email, password).AsStr(), "")
+        return try ParseSession(r.body.AsStr(), false)
+    }
+    // POST /auth/v1/token?grant_type=password {"email","password"}: a session (Api 400 for wrong credentials).
+    public function SignInWithPassword(this, string_view email, string_view password) -> Session throws SupabaseError {
+        Result r = try AuthPost("/auth/v1/token?grant_type=password", Credentials(email, password).AsStr(), "")
+        return try ParseSession(r.body.AsStr())
+    }
+    // POST /auth/v1/token?grant_type=refresh_token {"refresh_token"}: a new session.
+    public function Refresh(this, string_view refreshToken) -> Session throws SupabaseError {
+        string body = string("{\"refresh_token\":")
+        json.AppendQuoted(ref body, refreshToken)
+        body.Append("}")
+        Result r = try AuthPost("/auth/v1/token?grant_type=refresh_token", body.AsStr(), "")
+        return try ParseSession(r.body.AsStr())
+    }
+    // GET /auth/v1/user with the user's access token ("": the client's accessToken): the user (Api 401 when the token
+    // is not accepted).
+    public function GetUser(this, string_view token = "") -> User throws SupabaseError {
+        Result r = try Exchange("/auth/v1/user", NewRequest("GET", token))
+        try r.Check()
+        dynamic d = try r.Json()
+        if (!d.IsMap()) {
+            throw SupabaseError.BadReply(string("the user is not a JSON object"))
+        }
+        return UserFrom(d)
+    }
+    // POST /auth/v1/logout with the user's access token ("": the client's): its refresh tokens are revoked (an access
+    // token stays valid until it expires).
+    public function SignOut(this, string_view token = "") throws SupabaseError {
+        Result _r = try AuthPost("/auth/v1/logout", "", token)
+    }
+    // POST /auth/v1/recover {"email"}: Auth sends a password recovery mail.
+    public function Recover(this, string_view email) throws SupabaseError {
+        string body = string("{\"email\":")
+        json.AppendQuoted(ref body, email)
+        body.Append("}")
+        Result _r = try AuthPost("/auth/v1/recover", body.AsStr(), "")
+    }
+}
+
+function Credentials(string_view email, string_view password) -> string {
+    string body = string("{\"email\":")
+    json.AppendQuoted(ref body, email)
+    body.Append(",\"password\":")
+    json.AppendQuoted(ref body, password)
+    body.Append("}")
+    return body
+}
+
+// A client for the project at `url` (http://host[:port][/path]; a '/' at the end is dropped) with `apiKey`. NoTls for
+// https:// (okay.http has no TLS yet); BadUrl for anything else okay.http's ParseUrl refuses, or a query or fragment.
+public function NewClient(string_view url, string_view apiKey) -> Client throws SupabaseError {
+    string_view base = url
+    while (base.length > 0 && base[base.length - 1] == '/') {
+        base = base[0..(base.length - 1)]
+    }
+    try {
+        http.Url _u = try http.ParseUrl(base)
+    } catch (http.HttpError e) {
+        match (e) {
+            Unsupported(_) => throw SupabaseError.NoTls
+            BadUrl(why) => throw SupabaseError.BadUrl(string(why))
+            _ => throw SupabaseError.BadUrl(http.ErrorText(e))
+        }
+    }
+    if (base.Find("?") >= 0 || base.Find("#") >= 0) {
+        throw SupabaseError.BadUrl(string("the base URL has a query or fragment"))
+    }
+    Client c = Client()
+    c.url = string(base)
+    c.apiKey = string(apiKey)
+    return c
+}

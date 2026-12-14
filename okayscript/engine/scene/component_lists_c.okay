@@ -1,0 +1,146 @@
+module component_lists_c
+import okay.mem
+import component_lists as cl
+
+// The C interface of component_lists.okay (docs/scripting/okayscript_systems_design.md sections 21 and 93; an
+// `export "C"` list), in its own file for the reasons okayscript/engine/ai/grid_path_c.okay gives. A store is a handle
+// (0: none); an object is its id (uint64_t, from 1); a component is its serial (int32_t, from 1; 0: none); a type is
+// its number (0 Component, 1 Transform).
+//   uint64_t okay_cl_new()   void okay_cl_free(h)
+//   int32_t  okay_cl_add_type(h, int32_t base)            bool okay_cl_is_a(h, int32_t type, int32_t base)
+//   bool     okay_cl_add_requirement(h, owner, type)      void okay_cl_set_unique(h, owner)   void okay_cl_clear_rules(h)
+//   bool     okay_cl_any(h)                               uint64_t okay_cl_generation(h)
+//   uint64_t okay_cl_create(h)   bool okay_cl_alive(h, id)   void okay_cl_strip(h, id)   void okay_cl_forget(h, id)
+//   uint64_t okay_cl_live_count(h)
+//   int32_t  okay_cl_add_component(h, id, type)   okay_cl_get_component(h, id, type)
+//   int32_t  okay_cl_get_components(h, id, type, int32_t* out, uint64_t max)   how many there are
+//   bool     okay_cl_remove_component(h, id, serial)   void okay_cl_move_component(h, id, serial, int32_t delta)
+//   bool     okay_cl_reorder(h, id, const int32_t* first, uint64_t n)   int32_t okay_cl_required_by(h, id, serial)
+//   int32_t  okay_cl_count(h, id)   okay_cl_at(h, id, k)   okay_cl_type_of(h, serial)   bool okay_cl_custom_order(h, id)
+// An id that is not live (or destroyed, for the calls that change or read a list) does nothing and gives 0 or false.
+// Our own code.
+
+function S(unsigned long h) -> ptr<cl.Store> {
+    unsafe { return h as ptr<cl.Store> }
+}
+function New() -> unsigned long {
+    unsafe {
+        ptr<cl.Store> h = mem.Alloc(SizeOf<cl.Store>()) as ptr<cl.Store>
+        *h = cl.NewStore()
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<cl.Store> p = h as ptr<cl.Store>
+        cl.Store s = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<cl.Store>())
+    }
+}
+function AddType(unsigned long h, int base) -> int { unsafe { return (*S(h)).AddType(base) } }
+function IsA(unsigned long h, int t, int base) -> bool { unsafe { return (*S(h)).IsA(t, base) } }
+function AddRequirement(unsigned long h, int owner, int type) -> bool { unsafe { return (*S(h)).AddRequirement(owner, type) } }
+function SetUnique(unsigned long h, int owner) { unsafe { (*S(h)).SetUnique(owner) } }
+function ClearRules(unsigned long h) { unsafe { (*S(h)).ClearRules() } }
+function Any(unsigned long h) -> bool { unsafe { return (*S(h)).Any() } }
+function Generation(unsigned long h) -> unsigned long { unsafe { return (*S(h)).Generation() } }
+function Create(unsigned long h) -> unsigned long { unsafe { return (*S(h)).Create() } }
+function Alive(unsigned long h, unsigned long id) -> bool { unsafe { return (*S(h)).Find(id) >= 0 } }
+function Strip(unsigned long h, unsigned long id) {
+    unsafe {
+        int o = (*S(h)).Find(id)
+        if (o >= 0) { (*S(h)).StripToTransform(o) }
+    }
+}
+function Forget(unsigned long h, unsigned long id) { unsafe { (*S(h)).Forget(id) } }
+function LiveCount(unsigned long h) -> unsigned long { unsafe { return (*S(h)).LiveCount() } }
+function AddComponent(unsigned long h, unsigned long id, int type) -> int {
+    unsafe {
+        int o = (*S(h)).Find(id)
+        return if (o < 0) 0 else (*S(h)).AddComponent(o, type)
+    }
+}
+function GetComponent(unsigned long h, unsigned long id, int type) -> int {
+    unsafe {
+        int o = (*S(h)).Find(id)
+        return if (o < 0) 0 else (*S(h)).GetComponent(o, type)
+    }
+}
+function GetComponents(unsigned long h, unsigned long id, int type, int[] out) -> int {
+    unsafe {
+        int o = (*S(h)).Find(id)
+        return if (o < 0) 0 else (*S(h)).GetComponents(o, type, out)
+    }
+}
+function RemoveComponent(unsigned long h, unsigned long id, int c) -> bool {
+    unsafe {
+        int o = (*S(h)).Find(id)
+        return if (o < 0) false else (*S(h)).RemoveComponent(o, c)
+    }
+}
+function MoveComponent(unsigned long h, unsigned long id, int c, int delta) {
+    unsafe {
+        int o = (*S(h)).Find(id)
+        if (o >= 0) { (*S(h)).MoveComponent(o, c, delta) }
+    }
+}
+function Reorder(unsigned long h, unsigned long id, int[] first) -> bool {
+    unsafe {
+        int o = (*S(h)).Find(id)
+        return if (o < 0) false else (*S(h)).ReorderComponents(o, first)
+    }
+}
+function RequiredBy(unsigned long h, unsigned long id, int c) -> int {
+    unsafe {
+        int o = (*S(h)).Find(id)
+        return if (o < 0) 0 else (*S(h)).RequiredBy(o, c)
+    }
+}
+function Count(unsigned long h, unsigned long id) -> int {
+    unsafe {
+        int o = (*S(h)).Find(id)
+        return if (o < 0) 0 else (*S(h)).Count(o)
+    }
+}
+function At(unsigned long h, unsigned long id, int k) -> int {
+    unsafe {
+        int o = (*S(h)).Find(id)
+        return if (o < 0) 0 else (*S(h)).At(o, k)
+    }
+}
+function TypeOf(unsigned long h, int c) -> int { unsafe { return (*S(h)).TypeOf(c) } }
+function CustomOrder(unsigned long h, unsigned long id) -> bool {
+    unsafe {
+        int o = (*S(h)).Find(id)
+        return if (o < 0) false else (*S(h)).CustomOrder(o)
+    }
+}
+
+export "C" "okay_cl_" {
+    new = New
+    free = Free
+    add_type = AddType
+    is_a = IsA
+    add_requirement = AddRequirement
+    set_unique = SetUnique
+    clear_rules = ClearRules
+    any = Any
+    generation = Generation
+    create = Create
+    alive = Alive
+    strip = Strip
+    forget = Forget
+    live_count = LiveCount
+    add_component = AddComponent
+    get_component = GetComponent
+    get_components = GetComponents
+    remove_component = RemoveComponent
+    move_component = MoveComponent
+    reorder = Reorder
+    required_by = RequiredBy
+    count = Count
+    at = At
+    type_of = TypeOf
+    custom_order = CustomOrder
+}

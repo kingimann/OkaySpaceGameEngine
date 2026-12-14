@@ -1,0 +1,7 @@
+module crc32_of_text_slice
+import okay.checksum
+
+// Crc32 takes bytes (unsigned char[]); text goes to Crc32Str
+function main() {
+    print(checksum.Crc32("123456789"))
+}

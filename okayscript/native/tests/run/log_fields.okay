@@ -1,0 +1,40 @@
+module log_fields
+import okay.log
+
+// okay.log fields (2026-12-12): key/value pairs on a logger (With) and on one message (At(..).Str(..).Send(..)), in
+// the plain form ` key=value` (quoted and escaped as a JSON string when the value is empty or holds a space, a quote,
+// `=`, a backslash or a control character) and as JSON lines (one object per line; RFC 8259 section 7 escaping:
+// `"` and `\` with a backslash, \n \t and the other short forms, other control characters as \u00XX). Levels that are
+// off write nothing and the Entry says so. Expected lines written out by hand from those rules.
+function main() {
+    var lg = log.Logger()
+    lg.ToStdout()
+    lg.Info("plain line, no fields")
+    var req = lg.With("request", "r-17").WithInt("attempt", 2)
+    req.Info("started")
+    req.At(log.Level.Warning).Str("path", "/maps/a b.json").Int("bytes", -5).Bool("cached", false).Send("slow read")
+    req.At(log.Level.Info).Str("empty", "").Str("eq", "a=b").Str("quote", "say \"hi\"").Str("ok", "simple").Send("quoting")
+    req.At(log.Level.Info).Float("ratio", 0.25).Float("big", 1e21).Send("numbers")
+    // the first logger is unchanged by With
+    lg.Info("still no fields")
+
+    // levels that are off
+    req.At(log.Level.Debug).Str("never", "built").Send("not shown")
+    print(req.At(log.Level.Debug).Str("x", "y").Enabled())          // false
+    print(req.At(log.Level.Debug).Int("n", 1).Line("m").Length())   // 0
+
+    // JSON lines
+    var js = log.Logger(log.Level.Debug)
+    js.ToStdout()
+    js.JsonLines()
+    js.Debug("hello")
+    var svc = js.With("service", "map tiles").WithBool("ready", true)
+    svc.At(log.Level.Error).Str("error", "line1\nline2\ttab \"q\" back\\slash").Int("code", 503).Send("upstream \"failed\"")
+    svc.At(log.Level.Info).Str("ctl", "\u{1}\u{1f}").Float("nan", 0.0 / 0.0).Float("half", 0.5).Send("é ok")
+    // with times: {"time":"2026-..Z","level":..: check the shape
+    svc.WithTimes()
+    string line = svc.At(log.Level.Info).Line("t")
+    string_view l = line.AsStr()
+    bool shape = l.length > 40 && l[0..9] == "{\"time\":\"" && l[33..44] == "\",\"level\":\""
+    print($"json time shape: {shape}")
+}

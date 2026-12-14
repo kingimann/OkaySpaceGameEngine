@@ -1,0 +1,1 @@
+bad/os_set_current_dir_without_try.okay:6:5: error OS2090: `SetCurrentDir` can fail with IoError, and the error cannot be ignored: write `try SetCurrentDir(..)` to pass it on, or `SetCurrentDir(..) catch value` to use a value instead

@@ -30,7 +30,7 @@ namespace okay {
 /// picks the highest-`priority` enabled virtual camera and blends the real
 /// camera toward its solved pose. Author several and switch shots by changing
 /// priorities — exactly like Cinemachine.
-class VirtualCamera : public Behaviour {
+class VirtualCamera final : public Behaviour {
 public:
     /// Higher wins. The brain makes the highest-priority enabled vcam "live".
     int priority = 10;

@@ -1,0 +1,59 @@
+module engine.platform.c_fields
+import engine.okayinput.text_bytes as tb
+
+// The field framing of the Platform port's call-by-number C interfaces (social_c.okay, chat_delivery_c.okay,
+// text_filter_c.okay, http_cache_c.okay; design note 110 of docs/scripting/okayscript_systems_design.md): their inputs
+// and answers are many short texts, numbers and lists, so each goes as "<length>:<bytes>", one after another (any byte
+// may be in a text). A list is a field whose bytes are its items framed the same way. Numbers are decimal text, a
+// truth "1" or "0". Our own code.
+
+// The fields of `text`; a damaged frame ends the list.
+public function Split(string_view text) -> List<string> {
+    List<string> out = List<string>()
+    unsigned long p = 0
+    while (p < text.length) {
+        unsigned long n = 0
+        unsigned long q = p
+        while (q < text.length && text[q] >= 48 && text[q] <= 57 && q - p < 19) {
+            n = n * 10 + (text[q] - 48) as unsigned long
+            q++
+        }
+        if (q >= text.length || text[q] != 58 || q == p) { break }
+        q++
+        if (n > text.length - q) { break }
+        out.Push(string(text.ByteRange(q, q + n)))
+        p = q + n
+    }
+    return out
+}
+public function Put(ref string out, string_view s) {
+    out.AppendU64(s.length)
+    out.PushByte(58)
+    out.Append(s)
+}
+public function PutI(ref string out, long v) {
+    string s = string()
+    s.AppendI64(v)
+    Put(ref out, s)
+}
+public function PutU(ref string out, unsigned long v) {
+    string s = string()
+    s.AppendU64(v)
+    Put(ref out, s)
+}
+public function PutB(ref string out, bool v) { Put(ref out, if (v) "1" else "0") }
+public function PutList(ref string out, List<string> items) {
+    string s = string()
+    for (unsigned long i = 0; i < items.Length(); i++) { Put(ref s, items[i]) }
+    Put(ref out, s)
+}
+
+// The `i`th field as a text, a number ("" is 0), an unsigned number or a truth; "" past the end.
+public function Arg(List<string> f, unsigned long i) -> string_view { return if (i < f.Length()) f[i].AsStr() else "" }
+public function ArgI(List<string> f, unsigned long i) -> long {
+    unsigned long end = 0
+    return tb.Strtol(Arg(f, i), 0, ref end)
+}
+public function ArgU(List<string> f, unsigned long i) -> unsigned long { return tb.Strtoull(Arg(f, i)) }
+public function ArgB(List<string> f, unsigned long i) -> bool { return Arg(f, i) == "1" }
+public function ArgList(List<string> f, unsigned long i) -> List<string> { return Split(Arg(f, i)) }

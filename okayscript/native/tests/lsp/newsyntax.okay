@@ -1,0 +1,36 @@
+module newsyntax
+
+import okay.collections as c
+
+type Id = unsigned long
+type Many<T> = c.List<T>
+
+const int WIDTH = 8
+const assert(WIDTH % 4 == 0, "WIDTH is a multiple of 4")
+
+function Find(int want) -> int {
+    int at = -1
+    rows: for y in 0..4 {
+        for x in 0..4 {
+            if (x > y) continue rows
+            if (y * x == want) {
+                at = y * 10 + x
+                break rows
+            }
+        }
+    }
+    at <<= 1
+    at |= 1
+    return at
+}
+
+function Next(Id n) -> Id {
+    Many<Id> seen = Many<Id>()
+    seen.Push(n)
+    return n + seen.Length()
+}
+
+function main() {
+    print(Next(4))
+    print(Find(6))
+}

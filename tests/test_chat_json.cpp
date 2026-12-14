@@ -1,5 +1,6 @@
 #include "test_framework.hpp"
 #include "okay/Platform/Messages.hpp"
+#include "okay/Platform/Friends.hpp"
 #include "okay/Platform/Servers.hpp"
 #include "okay/Platform/Forums.hpp"
 #include "okay/Platform/Workshop.hpp"
@@ -75,6 +76,16 @@ int main() {
         CHECK(okay::Workshop::Field("not json", "id").empty() && okay::Workshop::Field("{\"id\":null}", "id").empty() &&
               okay::Workshop::Field("{\"f\":true,\"x\":1.5}", "f") == "true" && okay::Workshop::Field("{\"x\":1.5}", "x") == "1.5");
     }
+    // MimeFor / NameExtension: plain bytes, the same on every platform. Building a std::filesystem::path from text that is
+    // not UTF-8 threw on Windows (the real Windows run of platform_social_compare stopped there), so a file name with
+    // such bytes could end the program.
+    CHECK(okay::Messages::MimeFor("a/b/pic.PNG") == "image/png" && okay::Messages::MimeFor("notes.md") == "text/plain");
+    CHECK(okay::Messages::MimeFor("\xff\xfe.png") == "image/png" && okay::Messages::MimeFor("\xc3(.JPG") == "image/jpeg");
+    CHECK(okay::str::NameExtension(".bashrc").empty() && okay::str::NameExtension("a.").compare(".") == 0 &&
+          okay::str::NameExtension("dir.x/file").empty() && okay::str::NameExtension("..").empty() &&
+          okay::str::NameExtension("a.tar.gz").compare(".gz") == 0);
+    CHECK(okay::str::NameExtension("C:\\pics.d\\me.webp", true).compare(".webp") == 0 &&
+          okay::str::NameExtension("C:\\pics.d\\me", true).empty() && okay::Friends::AvatarContentType("\xff\\a.Png") == "image/png");
     CHECK(okay::Messages::SplitObjects("[]").empty());
     CHECK(okay::Servers::SplitObjects("").empty());
     TEST_MAIN_RESULT();

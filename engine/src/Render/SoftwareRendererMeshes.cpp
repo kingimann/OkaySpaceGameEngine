@@ -25,7 +25,7 @@ void RenderMeshes(Raster& r, const Scene& scene, const Mat4& vp, const Vec3& eye
     // (OKAY_PROFILE scopes: free while the profiler is off; with it on they split a frame into the editor's Profiler rows
     // and tests/bench_frame.cpp's phase table.)
     const visibility::Frame* visPtr = nullptr;
-    { OKAY_PROFILE("Render.Visibility"); visPtr = &visibility::Build(scene, vp, eye, r.width, r.height, visibility::RenderViewFovY(), ignore); }
+    { OKAY_PROFILE("Render.Visibility"); visPtr = &visibility::Build(scene, vp, eye, r.width, r.height, visibility::RenderViewFovY(), ignore, visibility::RenderViewId()); }
     const visibility::Frame& vis = *visPtr;
     {
         OKAY_PROFILE("Render.ShadowMaps");
@@ -312,7 +312,7 @@ void RenderMeshes(Raster& r, const Scene& scene, const Mat4& vp, const Vec3& eye
                                || (ShadowsUsePerPixel() && mr->receiveShadows
                                    && (Shadows().enabled || LocalShadowsActive())))
                               && !unlit && !useMatcap;
-        const int  shaderMode = (int)mr->shader;
+        const int  shaderMode = mr->shader == MeshRenderer::Shader::Hair ? 0 : (int)mr->shader;   // (Hair: OkayRenderer only)
         const float gradTopC[3] = {mr->gradientTop.r, mr->gradientTop.g, mr->gradientTop.b};
         const float gradBotC[3] = {mr->gradientBottom.r, mr->gradientBottom.g, mr->gradientBottom.b};
         // The flat path (unlit, untextured) is the only one that reads the per triangle colour worked out below: every other

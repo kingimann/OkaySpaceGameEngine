@@ -1,0 +1,106 @@
+module thread_pool
+import okay.thread
+import okay.sync
+
+// thread.Pool (2026-12-05): four workers started once; Gather and Each hand them jobs and wait for all of them. Many
+// calls on one pool reuse the same threads (thread numbers stay at 1..4), the lambdas read the caller's locals in place,
+// results come back in order, a job that throws gives the first error in job order once all have ended, and the pool's
+// end stops and joins its workers. Expected values worked out by hand.
+enum Bad { TooBig(long n) }
+
+function Check(long n) -> long throws Bad {
+    if (n > 5) {
+        throw Bad.TooBig(n)
+    }
+    return n * 2
+}
+
+function main() {
+    long beforePool = thread.Current() as long
+    thread.Pool pool = thread.Pool(4)
+    print(pool.Workers())                                       // 4
+    List<long> squares = pool.Gather(10, (i) => (i * i) as long)
+    long s = 0
+    foreach (v in squares) {
+        s += v
+    }
+    print(squares.Length())                                     // 10
+    print(squares.Get(9))                                       // 81
+    print(s)                                                    // 285
+
+    // many rounds on the same workers: their thread numbers stay 1 to 4
+    sync.Atomic<long> highest = sync.Atomic<long>(0)
+    sync.Atomic<long> jobs = sync.Atomic<long>(0)
+    List<long> data = List<long>()
+    for i in 0..1000 {
+        data.Push(i as long)
+    }
+    for round in 0..50 {
+        pool.Each(data.Length(), 8, (first, end) => {
+            long local = 0
+            for k in first..end {
+                local += data.Get(k)
+            }
+            jobs.Add(local, sync.Order.Relaxed)
+            long me = thread.Current() as long
+            long seen = highest.Load(sync.Order.SeqCst)
+            while (me > seen) {
+                long was = highest.CompareExchange(seen, me, sync.Order.SeqCst)
+                if (was == seen) {
+                    break
+                }
+                seen = was
+            }
+        })
+    }
+    print(jobs.Load(sync.Order.SeqCst))                         // 50 * 499500 = 24975000
+    print(highest.Load(sync.Order.SeqCst) <= 4)                 // true: no new threads
+    print(beforePool)                                           // 0
+
+    // strings back through Gather, in order
+    List<string> names = pool.Gather(5, (i) => {
+        string one = string("job ")
+        one.AppendU64(i)
+        return one
+    })
+    print(names.Get(0).AsStr())
+    print(names.Get(4).AsStr())
+
+    // a job that throws: the first error in job order, after every job has ended
+    sync.Atomic<long> ran = sync.Atomic<long>(0)
+    try {
+        List<long> r = try pool.Gather(10, (i) => {
+            ran.Add(1, sync.Order.SeqCst)
+            return try Check(i as long)
+        })
+        print(r.Length())
+    } catch (Bad e) {
+        match (e) {
+            TooBig(n) => print(n)                               // 6
+        }
+    }
+    print(ran.Load(sync.Order.SeqCst))                          // 10
+    List<long> fine = pool.Gather(4, (i) => Check(i as long) catch -1)
+    print(fine.Get(3))                                          // 6
+
+    // Each with a range that fails
+    try {
+        try pool.Each(10, 5, (first, end) => {
+            if (first >= 4) {
+                try Check(first as long + 2)
+            }
+        })
+        print("not reached")
+    } catch (Bad e) {
+        match (e) {
+            TooBig(n) => print(n)                               // the range 4..6: 6
+        }
+    }
+    // a second pool with one worker, and zero items
+    thread.Pool small = thread.Pool(0)
+    print(small.Workers())                                      // 1
+    List<long> none = small.Gather(0, (i) => 1 as long)
+    print(none.Length())                                        // 0
+    small.Each(0, 4, (first, end) => { jobs.Add(1, sync.Order.SeqCst) })
+    print(jobs.Load(sync.Order.SeqCst))                         // 24975004: Each of 0 items in 4 parts runs 4 empty ranges, as thread.Each
+}

@@ -3,6 +3,7 @@
 // (distances, triangle areas, closest point on a segment or triangle).
 //
 //   MeasureMesh / MeasureSelection  sizes, edge lengths, distance between two vertices, face area
+//   AngleBetweenFaces / Edges       the angle between two faces or two edges, in degrees
 //   SnapToGeometry                  the nearest vertex, edge point or face point to a position
 //
 // Everything is in the mesh's own space; pass `scale` to read sizes in world units.
@@ -33,6 +34,15 @@ Measurement MeasureMesh(const Mesh& m, const Vec3& scale = Vec3{1, 1, 1});
 Measurement MeasureSelection(const Mesh& m, const std::vector<int>& verts, const std::vector<int>& tris,
                              const std::vector<std::pair<int, int>>& edges, const Vec3& scale = Vec3{1, 1, 1});
 
+/// The angle in degrees between the ways two triangles face: 0 = the same way (flat across them), 90 = a square
+/// corner, 180 = back to back. False (degrees untouched) when a number is not a triangle of the mesh, a corner
+/// number does not exist, or a triangle has no area.
+bool AngleBetweenFaces(const Mesh& m, int triA, int triB, float& degrees);
+/// The angle in degrees between two edges, each given by its two vertex numbers. When they share a corner it is
+/// the angle at that corner (0..180). When they do not, it is the angle between the two lines (0..90: a line has
+/// no direction). False (degrees untouched) for a vertex number that does not exist or an edge with no length.
+bool AngleBetweenEdges(const Mesh& m, int a0, int a1, int b0, int b1, float& degrees);
+
 enum class SnapTarget { Grid = 0, Vertex = 1, Edge = 2, Face = 3 };
 const char* SnapTargetName(SnapTarget t);
 
@@ -50,6 +60,18 @@ SnapHit SnapToGeometry(const Mesh& m, const Vec3& p, SnapTarget target, float ra
 /// The closest point to `p` on the segment a-b / on the triangle abc (exposed for tests).
 Vec3 ClosestOnSegment(const Vec3& p, const Vec3& a, const Vec3& b);
 Vec3 ClosestOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& c);
+
+/// How far apart two surfaces are (Cignoni, Rocchini and Scopigno, "Metro", 1998: points spread over each surface by
+/// area, each one's distance to the nearest point of the other surface). Both ways; in the meshes' own units.
+struct SurfaceDistance {
+    float meanAB = 0, maxAB = 0;   ///< points of `a` to the surface of `b`
+    float meanBA = 0, maxBA = 0;   ///< points of `b` to the surface of `a`
+    float Mean() const { return 0.5f * (meanAB + meanBA); }
+    float Max() const { return maxAB > maxBA ? maxAB : maxBA; }   ///< the two-way largest distance (Hausdorff)
+    bool  ok = false;              ///< false when either mesh has no triangle with area
+};
+/// About `samples` points on each surface (at least one per triangle centre up to that count; held to 64..20000).
+SurfaceDistance MeasureSurfaceDistance(const Mesh& a, const Mesh& b, int samples = 2000);
 
 /// Where a ray (origin + direction, in the mesh's own space) first hits the mesh, for dropping new objects onto a surface.
 struct RayHit { bool found = false; float t = 0; Vec3 point{0, 0, 0}; Vec3 normal{0, 1, 0}; int tri = -1; };

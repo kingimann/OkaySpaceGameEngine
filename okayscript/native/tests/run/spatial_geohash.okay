@@ -1,0 +1,130 @@
+// okay.spatial's geohash: encode, decode (the cell's box), adjacent cells and neighbours, and the refusals. Expected
+// output worked out by hand from the public description (longitude bit first, then latitude, alternating; each bit 1
+// when the value is at or above the middle of what is left; five bits per character of
+// "0123456789bcdefghjkmnpqrstuvwxyz", where b = 10, e = 13, s = 24, u = 26, z = 31):
+//   57.64911, 10.40744 -> "u4pruydqqvj" (the description's example). First character: lon 10.4 >= 0 -> 1 [0,180];
+//     lat 57.6 >= 0 -> 1 [0,90]; lon < 90 -> 0 [0,90]; lat >= 45 -> 1 [45,90]; lon < 45 -> 0: 11010 = 26 = 'u'.
+//     Second: lat < 67.5 -> 0 [45,67.5]; lon < 22.5 -> 0 [0,22.5]; lat >= 56.25 -> 1 [56.25,67.5]; lon < 11.25 -> 0
+//     [0,11.25]; lat < 61.875 -> 0: 00100 = 4 = '4'.
+//   42.6, -5.6 -> "ezs42": first character lon < 0 -> 0 [-180,0]; lat >= 0 -> 1; lon >= -90 -> 1 [-90,0]; lat < 45 -> 0;
+//     lon >= -45 -> 1: 01101 = 13 = 'e'.
+//   one character: 3 longitude bits (cells 45 wide) and 2 latitude bits (45 high). "s" = 11000: lon 100 = 4, lat 10 = 2:
+//     [0, 0, 45, 45]. Around it (lon index, lat index -> bits lon lat lon lat lon): N (4,3) 11010 'u', NE (5,3) 11011 'v',
+//     E (5,2) 11001 't', SE (5,1) 10011 'm', S (4,1) 10010 'k', SW (3,1) 00111 '7', W (3,2) 01101 'e', NW (3,3) 01111 'g'.
+//     "0" = (0,0): west wraps to (7,0) = 10101 'p'; south is past the pole: none; its neighbours are N '2' (0,1) = 00010,
+//     NE (1,1) = 00011 '3', E (1,0) = 00001 '1', W 'p', NW (7,1) = 10111 'r'.
+//     "s" 8 east is itself (8 cells round); 3 west is (1,2) = 01001 '9'; 2 north is latitude index 4: past the pole.
+//   "ezs42": '2' = 00010 holds the lowest bits (positions 21 to 25: lon, lat, lon, lat, lon = 0,0,0,1,0). East: the lowest
+//     longitude bit 0 -> 1: 00011 = '3', "ezs43". North: latitude bits 01 -> 10: 01000 = '8', "ezs48". West: the
+//     longitude bits of 's' (1,0,0), '4' (0,0) and '2' (0,0,0) are 10000000; less one is 01111111, giving 's' -> 01101 'e',
+//     '4' (lat bits 0,1,0 kept) -> 01110 'f', '2' (lat bits 0,1) -> 10111 'r': "ezefr".
+import okay.spatial
+import okay.geometry as geo
+import okay.random
+
+function Encode(double lat, double lon, long precision) -> string {
+    try {
+        return try spatial.GeohashEncode(lat, lon, precision)
+    } catch (spatial.GeohashError e) {
+        return $"error: {spatial.DescribeGeohashError(e)}"
+    }
+}
+
+function Decode(string_view hash) -> string {
+    try {
+        geo.Box b = try spatial.GeohashDecode(hash)
+        return $"{b} centre ({b.Center().x:.6}, {b.Center().y:.6})"
+    } catch (spatial.GeohashError e) {
+        return $"error: {spatial.DescribeGeohashError(e)}"
+    }
+}
+
+function Around(string_view hash) -> string {
+    try {
+        return $"{try spatial.GeohashNeighbours(hash)}"
+    } catch (spatial.GeohashError e) {
+        return $"error: {spatial.DescribeGeohashError(e)}"
+    }
+}
+
+function Adjacent(string_view hash, long dx, long dy) -> string {
+    try {
+        var a = try spatial.GeohashAdjacent(hash, dx, dy)
+        if (a is Has(s)) {
+            return s.Copy()
+        }
+        return string("none")
+    } catch (spatial.GeohashError e) {
+        return $"error: {spatial.DescribeGeohashError(e)}"
+    }
+}
+
+print(Encode(57.64911, 10.40744, 11))
+print(Encode(57.64911, 10.40744, 1))
+print(Encode(57.64911, 10.40744, 2))
+print(Encode(42.6, -5.6, 5))
+print(Encode(42.6, -5.6, 12))
+print(Encode(0.0, 0.0, 1))       // on the middle lines: the north-east cell "s"
+print(Encode(-0.000001, -0.000001, 1))
+print(Encode(90.0, 180.0, 3))    // the last cell
+print(Encode(-90.0, -180.0, 3))  // the first cell
+print(Decode("s"))
+print(Decode("0"))
+print(Decode("S"))               // capital letters are read as small ones
+print(Decode("ezs42"))
+print(Decode("u4pruydqqvj"))
+try {
+    geo.Box cell = try spatial.GeohashDecode("u4pruydqqvj")
+    print($"contains the example point: {cell.Contains(geo.Point(10.40744, 57.64911))}")
+} catch (spatial.GeohashError e) {
+    print("not reached")
+}
+print($"around s: {Around("s")}")
+print($"around 0: {Around("0")}")
+print($"ezs42: east {Adjacent("ezs42", 1, 0)} north {Adjacent("ezs42", 0, 1)} west {Adjacent("ezs42", -1, 0)} back {Adjacent("ezefr", 1, 0)}")
+print($"s: 8 east (wraps to itself) {Adjacent("s", 8, 0)}, 3 west {Adjacent("s", -3, 0)}, 2 north {Adjacent("s", 0, 2)}, 1 north of the top row {Adjacent("u", 0, 1)}")
+
+// refusals
+print(Encode(91.0, 0.0, 5))
+print(Encode(0.0, -180.5, 5))
+print(Encode(0.0 / 0.0, 0.0, 5))
+print(Encode(0.0, 0.0, 0))
+print(Encode(0.0, 0.0, 13))
+print(Decode(""))
+print(Decode("ezs4a"))
+print(Decode("ezs4i"))
+print(Decode("lo"))
+print(Decode("ezs4-"))
+print(Decode("0123456789bcd"))
+print(Around("u4l"))
+print(Adjacent("", 1, 0))
+
+// round trips: 1,000 random places at every precision lie in their decoded cell, and the cell's centre encodes back
+// to the same hash
+random.Rng rng = random.Rng(2008)
+long bad = 0
+for i in 0..1000 {
+    double lat = rng.RangeF64(-90.0, 90.0)
+    double lon = rng.RangeF64(-180.0, 180.0)
+    for p in 1..13 {
+        try {
+            string h = try spatial.GeohashEncode(lat, lon, p as long)
+            geo.Box b = try spatial.GeohashDecode(h)
+            geo.Point c = b.Center()
+            string back = try spatial.GeohashEncode(c.y, c.x, p as long)
+            if (h.Length() != p as unsigned long || !b.Contains(geo.Point(lon, lat)) || back != h) {
+                bad++
+            }
+            // every neighbour of the cell shares an edge or a corner with it
+            foreach (nb in try spatial.GeohashNeighbours(h)) {
+                geo.Box nbox = try spatial.GeohashDecode(nb)
+                if (!nbox.Intersects(b) && !(nbox.minX == -180.0 || nbox.maxX == 180.0)) {
+                    bad++
+                }
+            }
+        } catch (spatial.GeohashError e) {
+            bad++
+        }
+    }
+}
+print($"round trips that failed: {bad}")

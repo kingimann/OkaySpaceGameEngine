@@ -1,0 +1,48 @@
+module main
+
+import mathx
+
+// Design note 151: a generic function with its type arguments written, `Twice<long>`, names one copy of it, and that
+// copy is a function value like any other: kept in a variable, passed to a parameter of a function type, or named
+// from another module.
+function Twice<T>(T x) -> T {
+    return x + x
+}
+
+function Largest<T: Ordered>(T a, T b) -> T {
+    return if (a > b) a else b
+}
+
+function Apply(long[] xs, (long) => long f) -> long {
+    long total = 0
+    foreach (x in xs) total += f(x)
+    return total
+}
+
+struct Grid<T, const int N> {
+    public T[N] cells
+}
+
+function Cells<T, const int N>(Grid<T, N> _g) -> int {
+    return N
+}
+
+function main() {
+    var f = Twice<long>
+    print(f(4))                              // 8
+    (double) => double g = Twice<double>
+    print(g(1.25))                           // 2.5
+    long[3] xs = [1, 2, 3]
+    print(Apply(xs[..], Twice<long>))        // 12
+    var big = Largest<int>
+    print(big(3, 9))                         // 9
+    var sq = mathx.Square<int>
+    print(sq(7))                             // 49
+    (int) => int cube = mathx.Cube
+    print(cube(3))                           // 27: a plain function of another module is a value too
+    var cells = Cells<long, 4>
+    Grid<long, 4> grid = Grid<long, 4> { cells = [1, 2, 3, 4] }
+    print(cells(grid))                       // 4
+    bool b = 1 < 2
+    print(b)                                 // true: `<` is still a comparison
+}

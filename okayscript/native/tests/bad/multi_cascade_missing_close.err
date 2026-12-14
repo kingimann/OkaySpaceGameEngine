@@ -1,0 +1,1 @@
+bad/multi_cascade_missing_close.okay:7:20: error OS1002: expected an expression, found ')'

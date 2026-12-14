@@ -172,6 +172,11 @@ public function SetReuseAddress(long s) -> long {
     return SetInt(s, 1, 2, 1)
 }
 
+// SO_BROADCAST (SOL_SOCKET 1, option 6, socket(7)): a UDP socket may send to a broadcast address (255.255.255.255).
+public function SetBroadcast(long s, bool on) -> long {
+    return SetInt(s, 1, 6, if (on) 1 else 0)
+}
+
 // IPV6_V6ONLY (IPPROTO_IPV6 41, option 26): an IPv6 socket takes IPv6 only (the same on every system, not a setting).
 public function SetV6Only(long s) -> long {
     return SetInt(s, 41, 26, 1)
@@ -395,12 +400,12 @@ public function PollerWake(ref PollerData d) -> long {
 }
 
 // What a Waker needs: the eventfd (no address here).
-public unsafe function PollerWakeInfo(ref PollerData d, ptr<unsigned char> address) -> long {
+public unsafe function PollerWakeInfo(ref PollerData d, ptr<unsigned char> address) -> long {  // allow(OS3002): the shape is fixed
     return d.wake
 }
 
 // Wake through the eventfd `wake`: add 1 to its counter. From any thread.
-public unsafe function WakeWith(long wake, ptr<unsigned char> address) -> long {
+public unsafe function WakeWith(long wake, ptr<unsigned char> address) -> long {  // allow(OS3002): the shape is fixed
     unsigned long one = 1
     long r = sys.Syscall3(sys.WRITE, wake, &one as long, 8)
     return if (r == -11 || r > 0) 0 else r  // EAGAIN: the counter is full, a wake is waiting already

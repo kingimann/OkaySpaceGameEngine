@@ -1,0 +1,10 @@
+module atomic_order_store_const
+
+// An Atomic store cannot take Order.Acquire (a store only releases).
+import okay.sync
+
+function main() {
+    var a = sync.Atomic<long>(0)
+    a.Store(5, sync.Order.Acquire)
+    print(a.Load(sync.Order.SeqCst))
+}

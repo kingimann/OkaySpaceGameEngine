@@ -1,0 +1,8 @@
+module b
+
+function Scale<const double K>(double x) -> double {
+    return x
+}
+
+function main() {
+}

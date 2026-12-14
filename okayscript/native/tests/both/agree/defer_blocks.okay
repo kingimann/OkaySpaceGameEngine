@@ -1,0 +1,40 @@
+// `defer` runs its code on every way out of its block, the latest first, on both sides (design note 143): the end,
+// `return`, `continue` and `break`; a `defer { }` block; at the top level, when the program's statements end.
+function Work(long n) -> long {
+    defer print("end of Work")
+    if (n > 2) {
+        defer print("big branch")
+        return n * 2
+    }
+    defer {
+        print("second")
+        print("one more")
+    }
+    return n
+}
+print("start")
+defer print("program ends")
+print(Work(5))
+print(Work(1))
+for i in 0..4 {
+    defer print($"leave {i}")
+    if (i == 1) {
+        continue
+    }
+    if (i == 3) {
+        break
+    }
+    print(i)
+}
+function Clean() {
+    defer {
+        for j in 0..3 {
+            if (j == 1) {
+                break
+            }
+            print($"inner {j}")
+        }
+    }
+    print("body")
+}
+Clean()

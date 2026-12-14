@@ -1,0 +1,10 @@
+module b
+import okay.thread
+
+function Work() {
+}
+
+function Start() {
+    var t = spawn Work()
+    t.Join()
+}

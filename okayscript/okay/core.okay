@@ -1074,11 +1074,6 @@ public function StrEnds(string_view s, string_view t) -> bool {
     }
 }
 
-// Is the byte the continuation byte of a UTF-8 sequence (10xxxxxx)?
-unsafe function IsContinuation(ptr<unsigned char> p, unsigned long i) -> bool {
-    return (p[i] & 192) == 128
-}
-
 // Decode the character at the start of `p` (`left` bytes are left): its code point into `out`, and how many bytes it
 // took. UTF-8 as RFC 3629 says: 1 to 4 bytes, no overlong forms, no surrogates, nothing above U+10FFFF. Bytes that are
 // not valid give U+FFFD and take their "maximal subpart" (Unicode 15, section 3.9, U+FFFD substitution): the bytes of
@@ -1086,6 +1081,9 @@ unsafe function IsContinuation(ptr<unsigned char> p, unsigned long i) -> bool {
 // character. With nothing left (`left` 0) it gives 0 and takes 0 bytes. The one UTF-8 decoder of OkayScript: `foreach`
 // over a string_view, okay.text and the engine's UTF-8 module (okayscript/engine/core/utf8.okay, which gives the same results
 // as the engine's okay::utf8::Next) use it. A string_view made by the compiler is always valid.
+// The second byte has tighter bounds after E0 (no overlong), ED (no surrogate), F0 (no overlong) and F4 (nothing above
+// U+10FFFF); the others are 80..BF. Written with few blocks and no loop, so the optimizer puts it into the loops that
+// call it (opt/inline.cpp; a call per character cost the engine's UTF-8 module 1.2x to 1.6x the C++ time).
 public unsafe function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<unsigned int> out) -> unsigned long {
     unsafe {
         if (left == 0) {
@@ -1097,30 +1095,46 @@ public unsafe function Utf8Decode(ptr<unsigned char> p, unsigned long left, ptr<
             out[0] = b0
             return 1
         }
-        if (b0 >= 194 && b0 <= 223 && left >= 2 && IsContinuation(p, 1)) {
-            out[0] = ((b0 & 31) << 6) | ((p[1] as unsigned int) & 63)
+        out[0] = 65533
+        if ((b0 -% 194) > 50) {
+            return 1  // not C2..F4: a continuation byte alone, C0/C1 (always overlong) or F5..FF
+        }
+        // Each continuation byte in turn, the second one's range computed without branches. No loop and few values
+        // live at once: the function stays small, so the optimizer puts it into the loops that call it, and their
+        // values keep their registers.
+        if (left < 2) {
+            return 1  // cut short
+        }
+        unsigned int b1 = p[1] as unsigned int
+        unsigned int lo = 128 + 32 * ((b0 == 224) as unsigned int) + 16 * ((b0 == 240) as unsigned int)
+        unsigned int hi = 191 - 32 * ((b0 == 237) as unsigned int) - 48 * ((b0 == 244) as unsigned int)
+        if ((b1 -% lo) > hi - lo) {
+            return 1  // outside lo..hi
+        }
+        if (b0 < 224) {
+            out[0] = ((b0 & 31) << 6) | (b1 & 63)
             return 2
         }
-        if (b0 >= 224 && b0 <= 239 && left >= 3 && IsContinuation(p, 1) && IsContinuation(p, 2)) {
-            unsigned int b1 = p[1] as unsigned int
-            bool overlong = b0 == 224 && b1 < 160
-            bool surrogate = b0 == 237 && b1 > 159
-            if (!overlong && !surrogate) {
-                out[0] = ((b0 & 15) << 12) | ((b1 & 63) << 6) | ((p[2] as unsigned int) & 63)
-                return 3
-            }
+        if (left < 3) {
+            return 2
         }
-        if (b0 >= 240 && b0 <= 244 && left >= 4 && IsContinuation(p, 1) && IsContinuation(p, 2) && IsContinuation(p, 3)) {
-            unsigned int b1 = p[1] as unsigned int
-            bool overlong = b0 == 240 && b1 < 144
-            bool tooBig = b0 == 244 && b1 > 143
-            if (!overlong && !tooBig) {
-                out[0] = ((b0 & 7) << 18) | ((b1 & 63) << 12) | (((p[2] as unsigned int) & 63) << 6) | ((p[3] as unsigned int) & 63)
-                return 4
-            }
+        unsigned int b2 = p[2] as unsigned int
+        if ((b2 & 192) != 128) {
+            return 2
         }
-        out[0] = 65533
-        return Utf8BrokenLength(p, left, b0)
+        if (b0 < 240) {
+            out[0] = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)
+            return 3
+        }
+        if (left < 4) {
+            return 3
+        }
+        unsigned int b3 = p[3] as unsigned int
+        if ((b3 & 192) != 128) {
+            return 3
+        }
+        out[0] = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63)
+        return 4
     }
 }
 
@@ -1147,43 +1161,6 @@ public function Utf8EncodeAt(unsigned int cp, unsigned char[] out, unsigned long
         out[at + i] = x
     }
     return n
-}
-
-// How many bytes a broken sequence that starts with `b0` takes (its maximal subpart, at least 1). The second byte has
-// tighter bounds after E0 (no overlong), ED (no surrogate), F0 (no overlong) and F4 (nothing above U+10FFFF); the
-// others are 80..BF.
-unsafe function Utf8BrokenLength(ptr<unsigned char> p, unsigned long left, unsigned int b0) -> unsigned long {
-    if (b0 < 194 || b0 > 244) {
-        return 1  // a continuation byte alone, C0/C1 (always overlong) or F5..FF
-    }
-    unsigned long extra = 1
-    if (b0 >= 240) {
-        extra = 3
-    } else if (b0 >= 224) {
-        extra = 2
-    }
-    unsigned long k = 0
-    while (k < extra && k + 1 < left) {
-        unsigned int b = p[k + 1] as unsigned int
-        unsigned int lo = 128
-        unsigned int hi = 191
-        if (k == 0) {
-            if (b0 == 224) {
-                lo = 160
-            } else if (b0 == 237) {
-                hi = 159
-            } else if (b0 == 240) {
-                lo = 144
-            } else if (b0 == 244) {
-                hi = 143
-            }
-        }
-        if (b < lo || b > hi) {
-            return k + 1
-        }
-        k = k + 1
-    }
-    return k + 1
 }
 
 // ---- Panics (design note 3.2, 4): a failed run-time check lands here. Every check site has a record in read-only
@@ -1374,60 +1351,134 @@ unsafe function PanicStart() {
 // the engine logs them and writes its crash report. The hook gets the failed check's message, file, line and column
 // (the full text with its numbers has already gone to standard error). If the hook returns, the process ends as
 // without it; it may also end the process itself.
+// wasm32 (docs/design/okayscript_wasm.md): a module has no trace table, but the JavaScript engine knows the stack;
+// the loader prints its WebAssembly frames, the module's own function names, as "  at <function>" lines.
+when arch == wasm32 {
+    extern "C" function okay_wasm_trace()
+}
+
 when panic_hook {
     extern "C" function okayscript_panic(ptr<unsigned char> message, unsigned long messageLength, ptr<unsigned char> file,
                                      unsigned long fileLength, long line, long column)
 }
 
-public unsafe function PanicSite(ptr<unsigned long> site, long a, long b, long c) {
-    unsafe {
-        PanicStart()
-        unsigned long kind = site[6]
-        unsigned long shape = kind & 15
-        WriteAll(2, site[0] as ptr<unsigned char>, site[1])
-        if (shape == 1) {
-            ErrStr(" (index ")
-            ErrNumber(a, (kind & 16) != 0)
-            ErrStr(", length ")
-            ErrNumber(b, true)
-            ErrStr(")")
-        } else if (shape == 2) {
-            ErrStr(" (range ")
-            ErrNumber(a, (kind & 16) != 0)
-            ErrStr("..")
-            ErrNumber(b, (kind & 32) != 0)
-            ErrStr(", length ")
-            ErrNumber(c, true)
-            ErrStr(")")
-        } else if (shape == 5) {
-            ErrStr(" (count ")
-            ErrNumber(a, (kind & 16) != 0)
-            ErrStr(")")
-        } else if (shape == 6) {
-            ErrStr(" (value ")
-            ErrNumber(a, (kind & 16) != 0)
-            ErrStr(")")
+// ---- --freestanding builds (design note 123): no operating system, so nothing to write a message to and no process to
+// end. A failed check calls the program's own panic handler, which it sets with SetPanicHandler (its message, file,
+// line and column); until one is set, and if the handler returns, the program stops in a loop that never ends.
+when freestanding {
+    public struct PanicInfo {
+        public string_view message
+        public string_view file
+        public long line
+        public long column
+    }
+
+    function PanicStop(PanicInfo _info) {
+    }
+
+    // The handler's two words (its code and its captures, which are none here: capturing needs the heap). A module
+    // variable cannot hold a function value (it would need cleanup at the end of a main a freestanding program does
+    // not have), so the words are kept as numbers; 0: none set.
+    unsigned long[2] panicHandlerBits = [0, 0]
+
+    // The function a failed check calls from now on (a --freestanding program's own panic handler).
+    public function SetPanicHandler((PanicInfo) => void handler) {
+        unsafe {
+            ptr<unsigned long> from = &handler as ptr<unsigned long>
+            panicHandlerBits[0] = from[0]
+            panicHandlerBits[1] = from[1]
         }
-        ErrStr("\n")
-        ptr<unsigned int> table = sys.TraceTable() as ptr<unsigned int>
-        if ((table as unsigned long) == 0) {
-            // An object linked into a C or C++ program (`--emit obj`, section 21) has no trace table: only the
-            // failed check's own position is shown. The process then ends as it does in an executable.
-            ErrStr("  at ")
-            WriteAll(2, site[2] as ptr<unsigned char>, site[3])
-            ErrStr(":")
-            ErrNumber(site[4] as long, true)
-            ErrStr(":")
-            ErrNumber(site[5] as long, true)
-            ErrStr("\n")
-            when panic_hook {
-                okayscript_panic(site[0] as ptr<unsigned char>, site[1], site[2] as ptr<unsigned char>, site[3], site[4] as long,
-                                 site[5] as long)
+    }
+
+    unsafe function SiteText(unsigned long at, unsigned long length) -> string_view {
+        string_view s = ""
+        ptr<unsigned long> w = &s as ptr<unsigned long>
+        w[0] = at
+        w[1] = length
+        return s
+    }
+
+    public unsafe function PanicSite(ptr<unsigned long> site, long _a, long _b, long _c) {
+        unsafe {
+            string_view message = SiteText(site[0], site[1])
+            if ((site[6] & 15) == 7) {  // `panic(text)` (design note 211): the text is at _a, _b
+                message = SiteText(_a as unsigned long, _b as unsigned long)
             }
-        } else {
-            ErrTrace(site, sys.FramePointer(), table)
+            var info = PanicInfo { message = message, file = SiteText(site[2], site[3]),
+                                   line = site[4] as long, column = site[5] as long }
+            if (panicHandlerBits[0] != 0) {
+                (PanicInfo) => void handler = PanicStop
+                ptr<unsigned long> to = &handler as ptr<unsigned long>
+                to[0] = panicHandlerBits[0]
+                to[1] = panicHandlerBits[1]
+                handler(info)  // never cleaned up: nothing after this returns
+            }
+            while (true) {
+            }
         }
-        sys.Syscall1(sys.EXIT_GROUP, 70)
+    }
+} else {
+    public unsafe function PanicSite(ptr<unsigned long> site, long a, long b, long c) {
+        unsafe {
+            PanicStart()
+            unsigned long kind = site[6]
+            unsigned long shape = kind & 15
+            WriteAll(2, site[0] as ptr<unsigned char>, site[1])
+            if (shape == 7) {  // `panic(text)` with a message worked out while running (design note 211): a, b
+                WriteAll(2, a as ptr<unsigned char>, b as unsigned long)
+            }
+            if (shape == 1) {
+                ErrStr(" (index ")
+                ErrNumber(a, (kind & 16) != 0)
+                ErrStr(", length ")
+                ErrNumber(b, true)
+                ErrStr(")")
+            } else if (shape == 2) {
+                ErrStr(" (range ")
+                ErrNumber(a, (kind & 16) != 0)
+                ErrStr("..")
+                ErrNumber(b, (kind & 32) != 0)
+                ErrStr(", length ")
+                ErrNumber(c, true)
+                ErrStr(")")
+            } else if (shape == 5) {
+                ErrStr(" (count ")
+                ErrNumber(a, (kind & 16) != 0)
+                ErrStr(")")
+            } else if (shape == 6) {
+                ErrStr(" (value ")
+                ErrNumber(a, (kind & 16) != 0)
+                ErrStr(")")
+            }
+            ErrStr("\n")
+            ptr<unsigned int> table = sys.TraceTable() as ptr<unsigned int>
+            if ((table as unsigned long) == 0) {
+                // An object linked into a C or C++ program (`--emit obj`, section 21) has no trace table: only the
+                // failed check's own position is shown. The process then ends as it does in an executable.
+                ErrStr("  at ")
+                WriteAll(2, site[2] as ptr<unsigned char>, site[3])
+                ErrStr(":")
+                ErrNumber(site[4] as long, true)
+                ErrStr(":")
+                ErrNumber(site[5] as long, true)
+                ErrStr("\n")
+                when arch == wasm32 {
+                    okay_wasm_trace()
+                }
+                when panic_hook {
+                    if (shape == 7) {
+                        okayscript_panic(a as ptr<unsigned char>, b as unsigned long, site[2] as ptr<unsigned char>, site[3],
+                                         site[4] as long, site[5] as long)
+                    } else {
+                        okayscript_panic(site[0] as ptr<unsigned char>, site[1], site[2] as ptr<unsigned char>, site[3],
+                                         site[4] as long, site[5] as long)
+                    }
+                }
+            } else {
+                ErrTrace(site, sys.FramePointer(), table)
+            }
+            sys.Syscall1(sys.EXIT_GROUP, 70)
+        }
     }
 }
 
@@ -1868,7 +1919,7 @@ public function TupleText<T>(T value, ref string out) {
 // 64 bits, SD_POW_LO the low 64, SD_POW_B the exponent B. Checked by the script: j = (E2 * 78913) >> 18 is
 // floor(E2 log10 2) for every E2 in [-1076, 969], and B - E2 - 64 lies in [60, 63].
 const long SD_POW_MIN = -324
-unsigned long[616] SD_POW_HI = [
+const unsigned long[616] SD_POW_HI = [
     11392378155556871081, 18227805048890993730, 14582244039112794984, 11665795231290235987, 9332636185032188789,
     14932217896051502063, 11945774316841201651, 9556619453472961320, 15290591125556738113, 12232472900445390490,
     9785978320356312392, 15657565312570099828, 12526052250056079862, 10020841800044863889, 16033346880071782223,
@@ -1994,7 +2045,7 @@ unsigned long[616] SD_POW_HI = [
     17555597020139803786, 14044477616111843029, 11235582092889474423, 17976931348623159077, 14381545078898527261,
     11505236063118821809
 ]
-unsigned long[616] SD_POW_LO = [
+const unsigned long[616] SD_POW_LO = [
     7784369436827535057, 5076293469440235445, 4061034775552188356, 6938176635183661008, 16618587752372659776,
     15521693959570524672, 1349308723430688768, 15836842237712192307, 6892203506629956075, 12892460434787785506,
     10313968347830228405, 1744954097560724156, 8774660907532399971, 18087775170251650946, 17872393828176910545,
@@ -2115,7 +2166,7 @@ unsigned long[616] SD_POW_LO = [
     9442381049670183593, 7729112049988473103, 2493940825248868159, 5684501474941004850, 5405853545163697437,
     15392729280356688919, 8624834609543440812
 ]
-int[616] SD_POW_B = [
+const int[616] SD_POW_B = [
     -949, -945, -942, -939, -936, -932, -929, -926, -922, -919, -916, -912, -909, -906, -902, -899, -896, -892, -889,
     -886, -882, -879, -876, -872, -869, -866, -862, -859, -856, -852, -849, -846, -843, -839, -836, -833, -829, -826,
     -823, -819, -816, -813, -809, -806, -803, -799, -796, -793, -789, -786, -783, -779, -776, -773, -769, -766, -763,

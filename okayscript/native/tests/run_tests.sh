@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # The native compiler's exit test (docs/scripting/okayscript_systems_design.md, stages 2, 3a and 3b, and section 20).
-#   run_tests.sh <okayscript> <check_exe> <check_dwarf> [<arm64_run> <check_pe>]
+#   run_tests.sh <okayscript> <check_exe> <check_dwarf> [<arm64_run> <check_pe> <check_pdb>]
 # OKAYSCRIPT_TARGET picks the target every program is built for (default linux-x64):
 #   linux-arm64  each program is built with --target linux-arm64 and run in OkayCodegen's AArch64 simulator
 #                (arm64_run); check_exe checks an AArch64 ELF, check_dwarf its line table as on x86-64.
 #   windows-x64  each program is built twice: with --windows-stand-ins (the Windows code, adapters and operating
 #                system layer as a Linux ELF whose kernel32 functions are stand-ins, OkayCodegen x64/windows_pe.hpp),
 #                which runs here and must give the same output, exit code and trace; and as the real .exe, which
-#                check_pe checks (PE32+ console program, kernel32.dll imports, and ws2_32.dll for okay.net). The .exe files cannot run here;
+#                check_pe checks (PE32+ console program, kernel32.dll imports, and ws2_32.dll for okay.net), and its PDB, which
+#                check_pdb reads and checks against the .exe's trace table (and NAME.vars). The .exe files cannot run here;
 #                with OKAYSCRIPT_EXE_DIR set they are kept there (the okaycodegen-run workflow runs some on Windows).
 #                The stand-in ELF has no .debug_line, so check_dwarf is not run for it.
 # run/NAME.okay    is compiled with `okayscript build`, the program runs as a real process, and its standard output and
@@ -15,13 +16,20 @@
 #                  executable must pass check_exe (static ELF, no interpreter, no dynamic section, no C library, only our
 #                  own code in the map). run/NAME.flags, if there, holds extra `okayscript build` options (the programs
 #                  that wrap on purpose use --release). run/NAME.only, if there, lists the targets the program is for
-#                  (okay.dylib in a program is Windows only, design note 60); the others leave it out.
+#                  (okay.dylib in a linux-arm64 program is refused, design note 60); the others leave it out.
+#                  run/NAME.strip, if there: on linux-x64 a `strip --strip-all` copy must give the same output and
+#                  exit code.
+#                  run/NAME.hosted, if there, marks a linux-x64 program that loads libraries: check_exe --hosted
+#                  (dynamically linked to the C library) instead of the static check.
 # panic/NAME.okay  is built and run the same way, but must end with exit code 70; its standard error must equal
 #                  panic/NAME.err exactly ("panic: message", then one "  at function (file:line:col)" line per frame,
 #                  innermost first), and its standard output (what it printed before the panic) panic/NAME.out (a missing
 #                  file means nothing printed).
 # bad/NAME.okay    must be refused with exit code 2, and the first line of standard error must equal bad/NAME.err
 #                  (file:line:column: error CODE: message). bad/NAME.flags, if there, holds extra options (a target).
+#                  bad/NAME.errs, if there, is the whole report (every mistake of the run with its source line, caret
+#                  and note, design note 117), which standard error must equal exactly.
+# warn/NAME.okay   is accepted by `okayscript check`, and what it prints must equal warn/NAME.warn (see below).
 # zero_cost/NAME.okay and zero_cost/explicit/NAME.okay: a program file and the same program with module + main, which
 #                  must compile to the same IR and (linux-x64) the same machine code (design note 65).
 # same_code/NAME.okay and same_code/NAME.ref.okay: one program written two ways (an `if` value and a return on each
@@ -35,8 +43,8 @@
 # main.okay imports them.
 # Every executable is also read by check_dwarf: its .debug_line section and the trace table the panic routine walks must
 # agree. A program with a NAME.rows file must have the rows that file lists (a function and line:col per line) inside
-# that function's address range. On linux-x64 a NAME.vars file lists variables the .debug_info must describe, one
-# `FUNCTION VARIABLE TYPE` per line (check_dwarf reads .debug_info and .debug_abbrev of every x86-64 program anyway).
+# that function's address range. On linux-x64 and linux-arm64 a NAME.vars file lists variables the .debug_info must
+# describe, one `FUNCTION VARIABLE TYPE` per line (check_dwarf reads .debug_info and .debug_abbrev of every program anyway).
 # Every program runs with OKAY_TEST_DIR set to an empty folder of its own (okay.fs tests make their files there).
 # OKAYSCRIPT_BUILD_FLAGS adds options to every `okayscript build` (for example --no-opt: the same results without
 # OkayCodegen's optimizer).
@@ -49,12 +57,13 @@ CHECK="${2:-../build/check_exe}"
 DWARF="${3:-../build/check_dwarf}"
 ARM64RUN="${4:-../build/arm64_run}"
 CHECKPE="${5:-../build/check_pe}"
+CHECKPDB="${6:-../build/check_pdb}"
 TARGET="${OKAYSCRIPT_TARGET:-linux-x64}"
 TOOLS=("$OK" "$CHECK" "$DWARF")
 case "$TARGET" in
   linux-x64) ;;
   linux-arm64) TOOLS+=("$ARM64RUN") ;;
-  windows-x64) TOOLS+=("$CHECKPE") ;;
+  windows-x64) TOOLS+=("$CHECKPE" "$CHECKPDB") ;;
   *) echo "FAIL: unknown OKAYSCRIPT_TARGET $TARGET"; exit 1 ;;
 esac
 for tool in "${TOOLS[@]}"; do
@@ -104,6 +113,17 @@ build_and_run() {
     OKAY_TEST_DIR="$exe.dir" "$exe" > "$exe.got" 2> "$exe.goterr"
   fi
   code=$?
+  # run/NAME.strip: a copy of the program stripped by `strip --strip-all` (binutils) must give the same output and exit
+  # code (every loaded byte is in a section, design note 198; strip used to zero the code); skipped without strip
+  if [[ "$TARGET" == linux-x64 && -f "$base.strip" ]] && command -v strip > /dev/null; then
+    cp "$exe" "$exe.stripped" && strip --strip-all "$exe.stripped"
+    rm -rf "$exe.dir" && mkdir -p "$exe.dir"
+    OKAY_TEST_DIR="$exe.dir" "$exe.stripped" > "$exe.sgot" 2> /dev/null
+    local scode=$?
+    if [[ $scode -ne $code ]] || ! cmp -s "$exe.got" "$exe.sgot"; then problem="stripped copy: exit code $scode, output differs or not"; fi
+  fi
+  # a program that loads libraries (okay.dylib) on linux-x64 is hosted: dynamically linked to the C library (note 60)
+  [[ "$TARGET" == linux-x64 && -f "$base.hosted" ]] && machine=(--hosted)
   if ! check_out="$("$CHECK" "$exe" "$exe.map" "${machine[@]}" 2>&1)"; then problem="executable check: $check_out"; fi
   if [[ "$TARGET" == windows-x64 ]]; then
     local pe="$exe.exe"
@@ -112,13 +132,17 @@ build_and_run() {
       problem="$problem; the .exe did not compile: $(head -n 1 "$exe.pecerr")"
     elif ! pe_out="$("$CHECKPE" "$pe" "$exe.pemap" 2>&1)"; then
       problem="$problem; PE check: $pe_out"
+    else
+      local vars=()
+      [[ -f "$base.vars" ]] && vars=("$base.vars")
+      if ! pdb_out="$("$CHECKPDB" "$pe" "${pe%.exe}.pdb" "${vars[@]}" 2>&1)"; then problem="$problem; PDB check: $pdb_out"; fi
     fi
     return 0
   fi
   local rows=()
   [[ -f "$base.rows" ]] && rows=("$base.rows")
-  # x86-64: a NAME.vars file lists variables .debug_info must describe (FUNCTION VARIABLE TYPE per line)
-  [[ -f "$base.vars" && "$TARGET" == linux-x64 ]] && rows+=("$base.vars")
+  # a NAME.vars file lists variables .debug_info must describe (FUNCTION VARIABLE TYPE per line)
+  [[ -f "$base.vars" ]] && rows+=("$base.vars")
   if ! dwarf_out="$("$DWARF" "$exe" "${rows[@]}" 2>&1)"; then problem="$problem; line table check: $dwarf_out"; fi
   return 0
 }
@@ -195,10 +219,42 @@ for base in $(programs bad); do
   elif [[ -e "$exe" ]]; then
     echo "FAIL bad/$name: an executable was written"
     fail=$((fail + 1)); failed+=("bad/$name")
+  elif [[ -f "$base.errs" ]] && ! cmp -s "$exe.err" "$base.errs"; then
+    echo "FAIL bad/$name: the whole report differs from $base.errs: $(diff "$exe.err" "$base.errs" | head -n 6 | tr '\n' '|')"
+    fail=$((fail + 1)); failed+=("bad/$name")
   else
     pass=$((pass + 1))
   fi
 done
+bad_pass=$pass
+bad_fail=$fail
+# Warnings (design note 117): warn/NAME.okay is checked with `okayscript check`; it must be accepted (exit code 0, or
+# the one in warn/NAME.code: 2 with --warnings-as-errors) and everything it prints must equal warn/NAME.warn (an empty
+# file: no warning at all). warn/NAME.flags holds extra options.
+pass=0
+fail=0
+for base in $(programs warn); do
+  name="${base#warn/}"
+  wflags=()
+  [[ -f "$base.flags" ]] && read -r -a wflags < "$base.flags"
+  wantcode=0
+  [[ -f "$base.code" ]] && wantcode="$(cat "$base.code")"
+  "$OK" check "$base.okay" --target "$TARGET" "${wflags[@]}" > "$OUT/warn.out" 2>&1
+  code=$?
+  if [[ "$code" != "$wantcode" ]]; then
+    echo "FAIL warn/$name: exit code $code, expected $wantcode ($(head -n 1 "$OUT/warn.out"))"
+    fail=$((fail + 1)); failed+=("warn/$name")
+  elif ! cmp -s "$OUT/warn.out" "$base.warn"; then
+    echo "FAIL warn/$name: the report differs from $base.warn: $(diff "$OUT/warn.out" "$base.warn" | head -n 6 | tr '\n' '|')"
+    fail=$((fail + 1)); failed+=("warn/$name")
+  else
+    pass=$((pass + 1))
+  fi
+done
+warn_pass=$pass
+warn_fail=$fail
+pass=$bad_pass
+fail=$bad_fail
 # Zero cost of top-level statements (design note 65): zero_cost/NAME.okay (a program file) and zero_cost/explicit/
 # NAME.okay (the same program as `module NAME` + `function main()`) must give the same `--release --ir`, apart from the
 # source positions after each instruction; on linux-x64 also the same `--release --asm` listing of .text (the machine code).
@@ -277,10 +333,11 @@ done
 echo "native programs ($TARGET): $run_pass passed, $run_fail failed"
 echo "panic programs ($TARGET): $panic_pass passed, $panic_fail failed"
 echo "bad programs ($TARGET): $pass passed, $fail failed"
+echo "warnings (warn/) ($TARGET): $warn_pass passed, $warn_fail failed"
 echo "zero cost, top-level code against module + main ($TARGET): $zc_pass the same, $zc_fail different"
 echo "same code, one program written two ways (an if value, interpolation, queries, export lists, safe forms, named arguments, properties; same_code/) ($TARGET): $sc_pass the same, $sc_fail different"
 (( skipped > 0 )) && echo "skipped on $TARGET (their .targets files name other targets): $skipped"
-if (( run_fail + panic_fail + fail + zc_fail + sc_fail > 0 )); then
+if (( run_fail + panic_fail + fail + warn_fail + zc_fail + sc_fail > 0 )); then
   exit 1
 fi
 exit 0

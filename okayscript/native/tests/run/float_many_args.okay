@@ -13,7 +13,7 @@ function ints_and_floats(int a, int b, int c, int d, int e, int f, int g, int h,
     return whole * 1000 + ((x + (y as double) + z) as long)
 }
 
-function last(float a, float b, float c, float d, float e, float f, float g, float h, float i, float j, float k) -> float {
+function last(float a, float b, float c, float d, float e, float f, float g, float h, float i, float j, float k) -> float {  // allow(OS3002): the shape is fixed
     return k - a
 }
 

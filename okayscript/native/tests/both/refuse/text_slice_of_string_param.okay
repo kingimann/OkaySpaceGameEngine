@@ -1,0 +1,5 @@
+// A slice of a `string` parameter is OS2012 on both sides (design note 227).
+function G(string s) {
+    print(s[0..1])
+}
+G(string("ab"))

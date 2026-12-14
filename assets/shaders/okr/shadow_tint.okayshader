@@ -1,0 +1,74 @@
+// OkayRenderer: the shadow tint pass (round 11; docs/rendering/okay_renderer.md "Round 11"): what the see-through
+// casters let through of a light. The depth atlases hold the opaque casters only; a caster with alpha under 1 or with
+// transmission (glass) is drawn here instead, from the light's point of view, into the tint map: a region of the lit
+// program's data picture (LightDataTarget regions 5 and 6: the sun's cascades side by side, the local lights' tiles in
+// the depth atlas's own layout), cleared to white. Each face a light crosses multiplies the map by what it lets through
+// (Blend::Multiply; okay/Render/OkayRenderer/Pbr.hpp ShadowTransmittance: u_stAdd + u_stMul x the surface's picture).
+// A face behind the nearest opaque caster (its depth compared with the depth atlas, one hardware compare: the share of
+// the 2 x 2 nearest texels it is in front of) changes nothing: what is lit there is in front of it. The lit program
+// multiplies the light by the map where it shades an opaque surface.
+// The draw covers the whole region; a fragment outside its own tile is discarded (the map's coordinates 0..1).
+// Round 14: the map's alpha keeps 1 - the nearest see-through face's depth (Blend::MultiplyMax: colour multiplied, alpha
+// the larger; cleared to 0), so a see-through surface can take the tint of the casters in front of it (lit.okayshader).
+// Our own code (the idea of a colour map beside the depth map is the common "translucent shadow map" one).
+// Defines: SKINNED (1: skinned on the GPU, the world position blended from four of bgfx's u_model matrices).
+shader "Okay/ShadowTint";
+program;
+define SKINNED = 0;
+
+attribute vec3 a_position;
+attribute vec2 a_texcoord0;
+attribute vec4 a_indices;
+attribute vec4 a_weight;
+varying vec4 v_map;
+varying vec2 v_uv;
+
+uniform mat4 u_stModel;   // object -> world (not used when SKINNED)
+uniform mat4 u_stClip;    // world -> the tint view's clip space (the light's view-projection, its tile, the device's clip)
+uniform mat4 u_stMap;     // world -> the tile's (u, v, depth), each 0..1: the matrix lit reads the depth atlas with
+uniform vec4 u_stAtlas;   // the tile in the depth atlas: xy its corner, zw its size (texture coordinates)
+uniform vec4 u_stAdd;     // rgb the share let through whatever the picture, w 1: albedoMap is the surface's picture
+uniform vec4 u_stMul;     // rgb the share let through times the picture
+uniform vec4 u_stInfo;    // x the depth bias toward the light, y half a depth texel of the tile (the compare stays inside it)
+uniform vec4 u_stUv;      // xy the picture's tiling, zw its offset
+uniform vec4 u_stCut;     // round 12: x a cut-out caster's level (0: not one), y its opacity, z 1: the picture's alpha
+                          // counts (a see-through caster that is not glass: alpha y x the picture's, colour u_stMul.rgb x
+                          // the picture's, let through (1 - alpha) x mix(1, colour, alpha), Pbr.hpp ShadowTransmittance). It lets nothing through where
+                          // its opacity times the picture's alpha reaches the level and all through its holes (a traced
+                          // frame's sun: the shadow rays cannot read the picture, so they pass it and this map holds it)
+
+texture albedoMap;
+texture depthMap compare;
+
+vertex {
+    vec4 p = vec4(a_position, 1.0);
+    vec4 world = u_stModel * p;
+    if (SKINNED > 0.5) {
+        world = (u_model[a_indices.x] * p) * a_weight.x + (u_model[a_indices.y] * p) * a_weight.y
+              + (u_model[a_indices.z] * p) * a_weight.z + (u_model[a_indices.w] * p) * a_weight.w;
+    }
+    v_map = u_stMap * world;
+    v_uv = a_texcoord0 * u_stUv.xy + u_stUv.zw;
+    clip = u_stClip * world;
+}
+fragment {
+    if (v_map.w < 0.00001) discard;
+    vec3 q = v_map.xyz / v_map.w;
+    if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) discard;
+    vec2 at = clamp(q.xy, vec2(u_stInfo.y), vec2(1.0 - u_stInfo.y));
+    float front = sampleCompare(depthMap, u_stAtlas.xy + at * u_stAtlas.zw, clamp(q.z - u_stInfo.x, 0.0, 1.0));
+    vec4 pic = vec4(1.0);
+    if (u_stAdd.w > 0.5) pic = sample(albedoMap, v_uv);
+    vec3 through = clamp(u_stAdd.rgb + u_stMul.rgb * pic.rgb, vec3(0.0), vec3(1.0));
+    if (u_stCut.z > 0.5) {
+        float pa = clamp(u_stCut.y * pic.a, 0.0, 1.0);
+        through = (1.0 - pa) * mix(vec3(1.0), clamp(u_stMul.rgb * pic.rgb, vec3(0.0), vec3(1.0)), pa);
+    }
+    if (u_stCut.x > 0.0) {
+        if (u_stCut.y * pic.a < u_stCut.x) discard;
+        through = vec3(0.0);
+    }
+    // Round 14: alpha 1 - this face's depth where it is in front of the opaque casters (the view blends it with max, its
+    // clear is 0): the nearest see-through face's depth per texel, which a see-through receiver compares itself with.
+    color = vec4(mix(vec3(1.0), through, front), front > 0.5 ? 1.0 - clamp(q.z, 0.0, 1.0) : 0.0);
+}

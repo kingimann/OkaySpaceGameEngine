@@ -1,0 +1,6 @@
+// A generic struct's literal needs its type arguments (OS2053)
+struct Box<T> {
+    public T v
+}
+var b = Box { v = 2 }
+print(b.v)

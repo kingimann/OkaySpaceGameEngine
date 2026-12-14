@@ -11,7 +11,7 @@ namespace okay {
 /// Holds a 3D mesh to be drawn at the GameObject's Transform. Rendered solid
 /// (flat-shaded, back-face-culled, depth-sorted) by both the editor and the
 /// player; enable `wireframe` for an edges-only view.
-class MeshRenderer : public Component {
+class MeshRenderer final : public Component {
 public:
     Mesh  mesh;
     /// Set by a MeshModifiers stack: the evaluated mesh that is drawn, cast shadows,
@@ -46,7 +46,9 @@ public:
     /// Custom = the surface comes from an .okayshader file (`customShader`), our own shader language
     /// (okay/Render/OkayShader.hpp): every renderer lights it like Standard. A file that does not compile
     /// draws magenta and logs the error.
-    enum class Shader { Standard, Unlit, Toon, Gradient, Fresnel, Iridescent, Hologram, Posterize, Velvet, Custom };
+    /// Hair (round 13; after Custom, so saved values keep their meaning): strands along the Brushed Highlights direction
+    /// (anisotropyRotation from the texture's u), lit by the Kajiya-Kay model with two shifted highlights.
+    enum class Shader { Standard, Unlit, Toon, Gradient, Fresnel, Iridescent, Hologram, Posterize, Velvet, Custom, Hair };
     Shader shader = Shader::Standard;
     /// Custom shader: the .okayshader file, and the material's values for its properties and textures
     /// as text ("speed=0.5;hot=1,0.5,0.1;tex:detail=rock.png", see oshader::ResolveProperties).
@@ -161,6 +163,80 @@ public:
     /// highlight and their environment reflection by the albedo color (so gold
     /// reflects gold). 0 = dielectric (plastic/wood), 1 = pure metal.
     float metallic = 0.0f;
+    /// Roughness [0,1] for the physically based renderer (OkayRenderer): 0 a mirror, 1 fully rough. -1 (every older
+    /// material) means "from `shininess`" (Blinn-Phong exponent n -> roughness (2 / (n + 2))^(1/4)). Model import sets it
+    /// from glTF's roughness so it reads back exactly; with a metal-roughness map it is the factor the map multiplies.
+    float roughness = -1.0f;
+
+    // ---- Richer material models (OkayRenderer, lit.okayshader; docs/rendering/okay_renderer.md "Material models") ----
+    // All 0 / black by default: a material looks as before until one is set. Model import fills them from glTF's
+    // KHR_materials_clearcoat / _sheen / _anisotropy / _emissive_strength / _diffuse_transmission / _volume.
+    /// Clear coat: a second, clear glossy layer on top (car paint, lacquer, varnish). 0 none .. 1 full.
+    float clearCoat = 0.0f;
+    /// The clear coat's own roughness (0 a mirror-like coat .. 1).
+    float clearCoatRoughness = 0.03f;
+    /// Sheen: the soft bright rim of cloth and velvet (its colour; black = none).
+    Color sheenColor = Color{0.0f, 0.0f, 0.0f, 1.0f};
+    /// How widely the sheen spreads (0 a tight rim .. 1 broad).
+    float sheenRoughness = 0.5f;
+    /// Subsurface: light that soaks into the surface and comes out further on (skin, wax, leaves). 0 none .. 1.
+    float subsurface = 0.0f;
+    /// The colour the light takes inside (skin: red).
+    Color subsurfaceColor = Color{1.0f, 0.35f, 0.25f, 1.0f};
+    /// How far light spreads under the surface before it comes out again, in metres (round 13; skin about 1 cm): OkayRenderer
+    /// blurs the light of a Subsurface material across its surface by this times Subsurface, per colour by the Subsurface
+    /// Colour (red light spreads furthest in skin). 0: no blur.
+    float subsurfaceRadius = 0.01f;
+    /// How thick the object is where light passes through it, in metres (thin parts glow when lit from behind).
+    float thickness = 0.1f;
+    /// Anisotropy: highlights stretched along one direction (brushed metal, hair, satin). -1 .. 1 (0 none).
+    float anisotropy = 0.0f;
+    /// The stretch's direction, in degrees from the mesh's tangent (its texture's u direction).
+    float anisotropyRotation = 0.0f;
+    /// Multiplies the emissive colour (glTF's emissive strength): values above 1 glow past white and bloom.
+    float emissiveStrength = 1.0f;
+    /// The glow's brightness in real-world units, nits (candela per square metre: a phone screen about 500, a lamp's
+    /// shade a few thousand), on the same scale as lights in lux and lumens. 0 = off (the colour and strength alone);
+    /// above 0 it multiplies the emissive colour by pi * nits / the scene's reference lux (Lighting.hpp SimpleEmissionFromNits).
+    float emissiveNits = 0.0f;
+    /// Transmission: how much light passes through the surface instead of being diffused (glass, water, thin plastic):
+    /// 0 opaque .. 1 clear. OkayRenderer refracts the scene behind (by `ior` over `thickness`) and blurs it by roughness.
+    float transmission = 0.0f;
+    /// Index of refraction (how strongly the surface bends the light through it: glass 1.5, water 1.33, diamond 2.4).
+    float ior = 1.5f;
+    /// The colour white light takes after `attenuationDistance` inside (tinted glass); with `thickness`, thick parts
+    /// absorb more (Beer-Lambert).
+    Color attenuationColor = Color{1.0f, 1.0f, 1.0f, 1.0f};
+    /// Metres of material after which light has the attenuation colour (0: no absorption).
+    float attenuationDistance = 0.0f;
+    /// Material maps for the models above (glTF's): clear coat strength (red), clear coat roughness (green), sheen colour
+    /// (rgb), sheen roughness (alpha), brushed direction (red-green, -1..1) and strength (blue). OkayRenderer reads them as
+    /// 128 x 128 copies (their pictures share the lit program's data picture). Empty = none.
+    std::string clearCoatMap, clearCoatRoughnessMap, sheenColorMap, sheenRoughnessMap, anisotropyMap;
+
+    // ---- Depth in a flat surface (OkayRenderer: parallax occlusion mapping; docs/rendering/okay_renderer.md "Round 11") ----
+    /// A height picture (its red channel: white the top of the surface, black the deepest part). With one, the surface
+    /// shows real depth as the camera moves, the high parts hiding the low ones, though the mesh stays flat. OkayRenderer
+    /// reads it as a 128 x 128 copy (it shares the lit program's data picture, as the maps above). Empty = flat.
+    std::string heightMap;
+    /// How deep black lies under the surface, as a share of one repeat of the texture (0.05: a twentieth of its width).
+    float heightScale = 0.05f;
+    /// The high parts shade the low parts from the sun (a second march, toward the sun).
+    bool heightShadows = true;
+    /// Cut the surface off where the view ray leaves the texture's 0..1 square before it lands: a real silhouette at the
+    /// edge of a mesh whose texture covers it exactly once (a plane, a wall panel). Leave off where the texture wraps
+    /// around the mesh (a ball, a pipe): the seam would open.
+    bool heightClipEdges = false;
+
+    // ---- Cut-out (alpha-tested) surfaces (OkayRenderer; docs/rendering/okay_renderer.md "Round 12") ----
+    /// Leaves, fences, grass cards: where the colour picture's opacity times `color`'s alpha is under this level the
+    /// surface is cut away (not drawn, casts no shadow, hides nothing); everywhere else it is solid, whatever its alpha.
+    /// 0 = off (the alpha blends, as before). glTF's alphaMode MASK sets it from alphaCutoff (0.5 when not given).
+    float alphaCutoff = 0.0f;
+    /// A cut-out material (alphaCutoff above 0): solid where it is not cut, so it is drawn with the opaque meshes.
+    bool CutOut() const { return alphaCutoff > 0.0f; }
+    /// Drawn blended over what is behind it: alpha under 1 and not a cut-out material.
+    bool Blended() const { return color.a < 0.999f && !CutOut(); }
 
     /// Optional matcap (lit-sphere) image, sampled by the camera-space normal.
     /// This is the technique MakeHuman uses for soft, skin-like shading: it bakes

@@ -1,0 +1,628 @@
+module engine.okayguard.rule_pack
+import okay.text as tx
+
+// OkayGuard's detection rules database in OkayScript (docs/status/okayscript_migration.md, row "OkayGuard"; design
+// note 103 of docs/scripting/okayscript_systems_design.md), a comparative port of the plain parts of our own C++
+// engine/include/okay/AntiCheat/RulePack.hpp: enforcement levels, categories and match kinds with their names, the
+// strict reader of a pack's text (ParseRulePack, with its error texts and line numbers), the canonical text
+// (RulePackText), the built-in rules, a pack merged over them (WithBuiltIns), Find, Matching, OfKind, ForGame, the bytes
+// a signature covers and the pack's storage path. The signature itself is NOT here: signing and checking a pack is
+// Ed25519 through libsodium (rule 18 of CLAUDE.md) and stays in the C++ (VerifyRulePack, SignRulePack, the key lists and
+// RulePackStore with its files); this port reads the signature line's fields and hands them on.
+// tests/okayscript_compare/interop/okayguard_rules_compare.cpp checks both give the same answers. Written from our own
+// C++; our own code.
+
+// Levels, in order: each includes what the ones before it do.
+public const int LOG = 0
+public const int WARN = 1
+public const int BLOCK = 2
+public const int DISCONNECT = 3
+public const int BAN = 4
+
+// Categories.
+public const int INJECTION = 0
+public const int MEMORY = 1
+public const int PROCESS = 2
+public const int FILE = 3
+public const int AUTOMATION = 4
+public const int DRIVER = 5
+public const int DEBUGGER = 6
+public const int GAMEPLAY = 7
+public const int OTHER = 8
+
+// Match kinds.
+public const int MODULE_SHA256 = 0
+public const int MODULE_NAME = 1
+public const int DRIVER_NAME = 2
+public const int DRIVER_SHA256 = 3
+public const int HOLDER_SHA256 = 4
+public const int ACCESS_MASK = 5
+public const int CODE_SECTION = 6
+public const int EXEC_PRIVATE_KIB = 7
+public const int THREAD_OUTSIDE = 8
+public const int TRACER = 9
+public const int FILE_CHANGED = 10
+public const int THRESHOLD = 11
+public const int KIND_COUNT = 12
+
+public const unsigned long MAX_BYTES = 262144
+public const unsigned long MAX_RULES = 2000
+public const unsigned long MAX_MATCHES_PER_RULE = 200
+
+public function Format() -> string_view { return "okayac-rules/1" }
+public function SigContext() -> string_view { return "okayac-rules-sig/1\n" }
+
+public function LevelName(int l) -> string_view {
+    switch (l) {
+        case LOG: return "log"
+        case WARN: return "warn"
+        case BLOCK: return "block"
+        case DISCONNECT: return "disconnect"
+        case BAN: return "ban"
+        default: return "log"
+    }
+}
+public function ParseLevel(string_view s, ref int out) -> bool {
+    for (int i = 0; i < 5; i++) {
+        if (s == LevelName(i)) {
+            out = i
+            return true
+        }
+    }
+    return false
+}
+public function MinLevel(int a, int b) -> int { return if (a <= b) a else b }
+
+public function CategoryName(int c) -> string_view {
+    switch (c) {
+        case INJECTION: return "injection"
+        case MEMORY: return "memory"
+        case PROCESS: return "process"
+        case FILE: return "file"
+        case AUTOMATION: return "automation"
+        case DRIVER: return "driver"
+        case DEBUGGER: return "debugger"
+        case GAMEPLAY: return "gameplay"
+        default: return "other"
+    }
+}
+public function ParseCategory(string_view s, ref int out) -> bool {
+    for (int i = 0; i <= OTHER; i++) {
+        if (s == CategoryName(i)) {
+            out = i
+            return true
+        }
+    }
+    return false
+}
+
+public function MatchKindName(int k) -> string_view {
+    switch (k) {
+        case MODULE_SHA256: return "module_sha256"
+        case MODULE_NAME: return "module_name"
+        case DRIVER_NAME: return "driver_name"
+        case DRIVER_SHA256: return "driver_sha256"
+        case HOLDER_SHA256: return "holder_sha256"
+        case ACCESS_MASK: return "access_mask"
+        case CODE_SECTION: return "code_section"
+        case EXEC_PRIVATE_KIB: return "exec_private_kib"
+        case THREAD_OUTSIDE: return "thread_outside"
+        case TRACER: return "tracer"
+        case FILE_CHANGED: return "file_changed"
+        case THRESHOLD: return "threshold"
+        default: return "?"
+    }
+}
+public function MatchKindFromName(string_view s, ref int out) -> bool {
+    for (int i = 0; i < KIND_COUNT; i++) {
+        if (s == MatchKindName(i)) {
+            out = i
+            return true
+        }
+    }
+    return false
+}
+
+public struct Match : Copying {
+    public int kind = TRACER
+    public string value
+}
+
+public struct Rule : Copying {
+    public string id
+    public int category = OTHER
+    public int severity = 1
+    public int action = LOG
+    public bool devtool = false
+    public int repeat = 1
+    public double window = 300.0
+    public double cooldown = 60.0
+    public string desc
+    public List<Match> matches
+    public bool builtIn = false   // from BuiltInRules (not from a pack)
+}
+
+public struct Pack : Copying {
+    public unsigned long version = 0
+    public string game = string("*")
+    public List<Rule> rules
+    // From the file (empty when built in code):
+    public string body        // every byte before the signature line (what is signed, after the context prefix)
+    public string keyId       // 16 hex of the signing key, as the file says
+    public string signature   // 128 hex
+}
+
+// The index of the rule with this id, or -1.
+public function Find(Pack p, string_view id) -> long {
+    for (unsigned long i = 0; i < p.rules.Length(); i++) {
+        if (p.rules[i].id == id) { return i as long }
+    }
+    return -1
+}
+// Every rule (its index) with a match of this kind and value.
+public function Matching(Pack p, int kind, string_view value) -> List<unsigned long> {
+    List<unsigned long> out = List<unsigned long>()
+    for (unsigned long i = 0; i < p.rules.Length(); i++) {
+        for (unsigned long j = 0; j < p.rules[i].matches.Length(); j++) {
+            if (p.rules[i].matches[j].kind == kind && p.rules[i].matches[j].value == value) {
+                out.Push(i)
+                break
+            }
+        }
+    }
+    return out
+}
+public struct RuleMatch {
+    public unsigned long rule
+    public unsigned long match
+}
+// Every (rule, match) of this kind.
+public function OfKind(Pack p, int kind) -> List<RuleMatch> {
+    List<RuleMatch> out = List<RuleMatch>()
+    for (unsigned long i = 0; i < p.rules.Length(); i++) {
+        for (unsigned long j = 0; j < p.rules[i].matches.Length(); j++) {
+            if (p.rules[i].matches[j].kind == kind) { out.Push(RuleMatch { rule = i, match = j }) }
+        }
+    }
+    return out
+}
+public function ForGame(Pack p, string_view gameId) -> bool { return p.game == "*" || p.game == gameId }
+
+// ---- the value checks (RulePack.hpp's rules_detail)
+
+function Lower(string_view s) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        o.PushByte(if (c >= 65 && c <= 90) c + 32 else c)
+    }
+    return o
+}
+// og::Trim: space, \t, \r and \n off both ends.
+public function Trim(string_view s) -> string_view {
+    unsigned long a = 0
+    unsigned long b = s.length
+    while (a < b && IsTrimmed(s[a])) { a++ }
+    while (b > a && IsTrimmed(s[b - 1])) { b-- }
+    return s.ByteRange(a, b)
+}
+function IsTrimmed(unsigned char c) -> bool { return c == 32 || c == 9 || c == 13 || c == 10 }
+function FindByte(string_view s, unsigned char c) -> long {
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] == c) { return i as long }
+    }
+    return -1
+}
+
+public function ValidId(string_view s) -> bool {
+    if (s.length == 0 || s.length > 64) { return false }
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 46 || c == 95 || c == 45)) { return false }
+    }
+    return true
+}
+public function IsHex(string_view s, unsigned long len) -> bool {
+    if (len != 0 && s.length != len) { return false }
+    if (s.length == 0) { return false }
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) { return false }
+    }
+    return true
+}
+public function ValidFileName(string_view s) -> bool {
+    if (s.length == 0 || s.length > 128 || s == "." || s == "..") { return false }
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c < 33 || c > 126 || c == 47 || c == 92 || c == 58) { return false }
+        if (c >= 65 && c <= 90) { return false }   // names are lower case
+    }
+    return true
+}
+public function ParseUint(string_view s, ref unsigned long out, unsigned long max) -> bool {
+    if (s.length == 0 || s.length > 19) { return false }
+    unsigned long v = 0
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c < 48 || c > 57) { return false }
+        v = v * 10 + ((c - 48) as unsigned long)
+    }
+    if (v > max) { return false }
+    out = v
+    return true
+}
+// Digits, '.', signs and exponents only, all of it read as C's strtod reads it, within [lo, hi] (NaN fails).
+public function ParseNumber(string_view s, ref double out, double lo, double hi) -> bool {
+    if (s.length == 0 || s.length > 24) { return false }
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (!((c >= 48 && c <= 57) || c == 46 || c == 45 || c == 43 || c == 101 || c == 69)) { return false }
+    }
+    double v = 0.0
+    int status = 0
+    if (tx.ReadF64Prefix(s, ref v, ref status) != s.length || !(v >= lo && v <= hi)) { return false }
+    out = v
+    return true
+}
+public function PrintableAscii(string_view s, unsigned long cap) -> bool {
+    if (s.length > cap) { return false }
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] < 32 || s[i] > 126) { return false }
+    }
+    return true
+}
+// Is `v` a right value for a match of this kind? Names and hashes come back lower-cased, a mask without its "0x".
+public function ValidMatchValue(int k, ref string v) -> bool {
+    switch (k) {
+        case MODULE_SHA256, DRIVER_SHA256, HOLDER_SHA256: {
+            v = Lower(v)
+            return IsHex(v, 64)
+        }
+        case MODULE_NAME, DRIVER_NAME: {
+            v = Lower(v)
+            return ValidFileName(v)
+        }
+        case ACCESS_MASK: {
+            v = Lower(v)
+            if (tx.StartsWith(v, "0x")) { v = string(v.AsStr().ByteRange(2, v.Length())) }
+            return IsHex(v, 0) && v.Length() <= 8
+        }
+        case CODE_SECTION: return v.Length() > 0 && v.Length() <= 8 && PrintableAscii(v, 8) && FindByte(v, 32) < 0
+        case EXEC_PRIVATE_KIB: {
+            unsigned long n = 0
+            return ParseUint(v, ref n, 16777216)
+        }
+        case THREAD_OUTSIDE, TRACER, FILE_CHANGED: return v.AsStr() == "1"
+        case THRESHOLD: {
+            long sp = FindByte(v, 32)
+            if (sp < 0) { return false }
+            string_view key = v.AsStr().ByteRange(0, sp as unsigned long)
+            string_view num = v.AsStr().ByteRange((sp + 1) as unsigned long, v.Length())
+            double d = 0.0
+            if (key.length == 0 || key.length > 48 || !PrintableAscii(key, 48) || FindByte(key, 32) >= 0) { return false }
+            return ParseNumber(num, ref d, -1000000000.0, 1000000000.0)
+        }
+        default: return false
+    }
+}
+
+// ---- reading a pack
+
+public struct ParseResult : Copying {
+    public bool ok
+    public string error
+}
+function Fail(ref ParseResult r, unsigned long line, string_view why) -> bool {
+    r.ok = false
+    r.error = string("rule pack line ")
+    r.error.AppendU64(line)
+    r.error.Append(": ")
+    r.error.Append(why)
+    return false
+}
+function Joined3(string_view a, string_view b, string_view c) -> string {
+    string s = string(a)
+    s.Append(b)
+    s.Append(c)
+    return s
+}
+// The words of `s` split on spaces (std::istringstream >> on a printable line).
+function Words(string_view s) -> List<string_view> {
+    List<string_view> out = List<string_view>()
+    unsigned long i = 0
+    while (i < s.length) {
+        while (i < s.length && s[i] == 32) { i++ }
+        if (i == s.length) { break }
+        unsigned long a = i
+        while (i < s.length && s[i] != 32) { i++ }
+        out.Push(s.ByteRange(a, i))
+    }
+    return out
+}
+
+// Parse a pack's text. Strict: an unknown key, a malformed value, a duplicate rule id, a missing "end", anything after
+// the signature line, or a size past the caps is an error (`r.error`, as the C++ writes it). The signature is read but
+// NOT checked here (the C++'s VerifyRulePack does that).
+public function Parse(string_view text, ref Pack out, ref ParseResult r) -> bool {
+    r = ParseResult()
+    if (text.length > MAX_BYTES) { return Fail(ref r, 0, "the file is larger than 256 KiB") }
+    if (FindByte(text, 0) >= 0) { return Fail(ref r, 0, "the file has a NUL byte") }
+    Pack p = Pack()
+    unsigned long pos = 0
+    unsigned long lineNo = 0
+    bool haveFormat = false
+    bool haveVersion = false
+    bool inRule = false
+    bool signedSeen = false
+    Rule cur = Rule()
+    while (pos < text.length) {
+        unsigned long lineStart = pos
+        unsigned long nl = pos
+        while (nl < text.length && text[nl] != 10) { nl++ }
+        string_view line = text.ByteRange(pos, nl)
+        pos = nl + 1
+        lineNo++
+        if (line.length > 0 && line[line.length - 1] == 13) { line = line.ByteRange(0, line.length - 1) }
+        if (signedSeen) {
+            if (Trim(line).length == 0) { continue }
+            return Fail(ref r, lineNo, "text after the signature line")
+        }
+        string_view t = Trim(line)
+        if (t.length == 0 || t[0] == 35) { continue }
+        if (!PrintableAscii(t, 512)) { return Fail(ref r, lineNo, "only printable ASCII, at most 512 characters a line") }
+        long sp = FindByte(t, 32)
+        string_view key = if (sp < 0) t else t.ByteRange(0, sp as unsigned long)
+        string_view val = if (sp < 0) "" else Trim(t.ByteRange((sp + 1) as unsigned long, t.length))
+        if (!haveFormat) {
+            if (t != Format()) { return Fail(ref r, lineNo, Joined3("the first line must be ", Format(), "")) }
+            haveFormat = true
+            continue
+        }
+        if (key == "signature") {
+            if (inRule) { return Fail(ref r, lineNo, "signature inside a rule (missing end)") }
+            List<string_view> w = Words(val)
+            string kid = if (w.Length() > 0) Lower(w[0]) else string()
+            string sig = if (w.Length() > 1) Lower(w[1]) else string()
+            if (!IsHex(kid, 16) || !IsHex(sig, 128) || w.Length() > 2) {
+                return Fail(ref r, lineNo, "signature <16 hex key id> <128 hex>")
+            }
+            p.body = string(text.ByteRange(0, lineStart))
+            p.keyId = kid
+            p.signature = sig
+            signedSeen = true
+            continue
+        }
+        if (!inRule) {
+            if (key == "version") {
+                if (haveVersion || !ParseUint(val, ref p.version, 9007199254740992) || p.version == 0) {
+                    return Fail(ref r, lineNo, "version must be one whole number above 0")
+                }
+                haveVersion = true
+            } else if (key == "game") {
+                if (val != "*" && !ValidId(val)) { return Fail(ref r, lineNo, "game must be * or an id of a-z 0-9 . _ -") }
+                p.game = string(val)
+            } else if (key == "rule") {
+                if (!ValidId(val)) { return Fail(ref r, lineNo, "a rule id is 1-64 characters of a-z 0-9 . _ -") }
+                for (unsigned long i = 0; i < p.rules.Length(); i++) {
+                    if (p.rules[i].id == val) { return Fail(ref r, lineNo, Joined3("rule ", val, " appears twice")) }
+                }
+                if (p.rules.Length() >= MAX_RULES) { return Fail(ref r, lineNo, "too many rules") }
+                cur = Rule()
+                cur.id = string(val)
+                inRule = true
+            } else {
+                return Fail(ref r, lineNo, Joined3("unknown key '", key, "' outside a rule"))
+            }
+            continue
+        }
+        double d = 0.0
+        unsigned long n = 0
+        if (key == "end") {
+            if (val.length > 0) { return Fail(ref r, lineNo, "end takes no value") }
+            p.rules.Push(cur.Copy())
+            inRule = false
+        } else if (key == "category") {
+            if (!ParseCategory(val, ref cur.category)) { return Fail(ref r, lineNo, Joined3("unknown category '", val, "'")) }
+        } else if (key == "severity") {
+            if (!ParseUint(val, ref n, 5) || n < 1) { return Fail(ref r, lineNo, "severity is 1 to 5") }
+            cur.severity = n as int
+        } else if (key == "action") {
+            if (!ParseLevel(val, ref cur.action)) { return Fail(ref r, lineNo, "action is log, warn, block, disconnect or ban") }
+        } else if (key == "devtool") {
+            if (val != "true" && val != "false") { return Fail(ref r, lineNo, "devtool is true or false") }
+            cur.devtool = val == "true"
+        } else if (key == "repeat") {
+            if (!ParseUint(val, ref n, 1000) || n < 1) { return Fail(ref r, lineNo, "repeat is 1 to 1000") }
+            cur.repeat = n as int
+        } else if (key == "window") {
+            if (!ParseNumber(val, ref d, 1.0, 604800.0)) { return Fail(ref r, lineNo, "window is 1 to 604800 seconds") }
+            cur.window = d
+        } else if (key == "cooldown") {
+            if (!ParseNumber(val, ref d, 0.0, 604800.0)) { return Fail(ref r, lineNo, "cooldown is 0 to 604800 seconds") }
+            cur.cooldown = d
+        } else if (key == "desc") {
+            if (!PrintableAscii(val, 200)) { return Fail(ref r, lineNo, "desc is printable ASCII, at most 200 characters") }
+            cur.desc = string(val)
+        } else if (key == "match") {
+            long s2 = FindByte(val, 32)
+            string_view kindName = if (s2 < 0) val else val.ByteRange(0, s2 as unsigned long)
+            int mk = 0
+            if (!MatchKindFromName(kindName, ref mk)) { return Fail(ref r, lineNo, Joined3("unknown match kind '", kindName, "'")) }
+            string mv = if (s2 < 0) string() else string(Trim(val.ByteRange((s2 + 1) as unsigned long, val.length)))
+            if (!ValidMatchValue(mk, ref mv)) { return Fail(ref r, lineNo, Joined3("bad value for match ", MatchKindName(mk), "")) }
+            if (cur.matches.Length() >= MAX_MATCHES_PER_RULE) { return Fail(ref r, lineNo, "too many matches in one rule") }
+            cur.matches.Push(Match { kind = mk, value = mv })
+        } else {
+            string why = Joined3("unknown key '", key, "' in rule ")
+            why.Append(cur.id)
+            return Fail(ref r, lineNo, why)
+        }
+    }
+    if (!haveFormat) { return Fail(ref r, lineNo, "empty file") }
+    if (inRule) {
+        string why = Joined3("rule ", cur.id, " has no end")
+        return Fail(ref r, lineNo, why)
+    }
+    if (!haveVersion) { return Fail(ref r, lineNo, "no version line") }
+    if (!signedSeen) { p.body = string(text) }
+    out = p
+    r.ok = true
+    return true
+}
+
+// The canonical text of a pack (no signature line): numbers as the C++ stream writes them (window and cooldown with
+// six significant digits, %g).
+public function Text(Pack p) -> string {
+    string o = string(Format())
+    o.Append("\nversion ")
+    o.AppendU64(p.version)
+    o.Append("\ngame ")
+    o.Append(p.game)
+    o.Append("\n")
+    for (unsigned long i = 0; i < p.rules.Length(); i++) {
+        Rule r = p.rules[i].Copy()
+        if (r.builtIn) { continue }
+        o.Append("rule ")
+        o.Append(r.id)
+        o.Append("\ncategory ")
+        o.Append(CategoryName(r.category))
+        o.Append("\nseverity ")
+        o.AppendI64(r.severity as long)
+        o.Append("\naction ")
+        o.Append(LevelName(r.action))
+        o.Append("\ndevtool ")
+        o.Append(if (r.devtool) "true" else "false")
+        o.Append("\nrepeat ")
+        o.AppendI64(r.repeat as long)
+        o.Append("\nwindow ")
+        o.AppendGeneral(r.window, 6)
+        o.Append("\ncooldown ")
+        o.AppendGeneral(r.cooldown, 6)
+        o.Append("\n")
+        if (r.desc.Length() > 0) {
+            o.Append("desc ")
+            o.Append(r.desc)
+            o.Append("\n")
+        }
+        for (unsigned long j = 0; j < r.matches.Length(); j++) {
+            o.Append("match ")
+            o.Append(MatchKindName(r.matches[j].kind))
+            o.Append(" ")
+            o.Append(r.matches[j].value)
+            o.Append("\n")
+        }
+        o.Append("end\n")
+    }
+    return o
+}
+
+// The bytes a pack's signature covers: the context prefix, then the body.
+public function SignedBytes(string_view body) -> string {
+    string s = string(SigContext())
+    s.Append(body)
+    return s
+}
+
+// ---- the built-in rules
+
+function R(ref List<Rule> rules, string_view id, int c, int sev, int a, bool dev, int rep, double cool, string_view desc,
+           int mk, string_view mv) {
+    Rule r = Rule()
+    r.id = string(id)
+    r.category = c
+    r.severity = sev
+    r.action = a
+    r.devtool = dev
+    r.repeat = rep
+    r.cooldown = cool
+    r.desc = string(desc)
+    if (mk >= 0) { r.matches.Push(Match { kind = mk, value = string(mv) }) }
+    r.builtIn = true
+    rules.Push(r)
+}
+function Srv(ref List<Rule> rules, string_view kind, int c, int sev, string_view desc) {
+    bool autom = c == AUTOMATION
+    string id = string("srv.")
+    id.Append(kind)
+    R(ref rules, id, c, sev, if (autom) WARN else LOG, false, if (autom) 2 else 1, 120.0, desc, -1, "")
+}
+
+// Always present, so every detector has a rule id to report even with no pack. A pack may change any of them by using
+// the same id and may add matches.
+public function BuiltInRules() -> List<Rule> {
+    List<Rule> rules = List<Rule>()
+    R(ref rules, "ac.process.memory_handle", PROCESS, 2, LOG, false, 2, 300.0,
+      "another program holds a handle to the game that can read or write its memory", ACCESS_MASK, "0038")
+    R(ref rules, "ac.debugger.attached", DEBUGGER, 1, WARN, true, 1, 600.0,
+      "a debugger or tracer is attached to the game (developers do this)", TRACER, "1")
+    R(ref rules, "ac.memory.code_patched", MEMORY, 4, DISCONNECT, false, 2, 120.0,
+      "the game's own code in memory differs from the program file", CODE_SECTION, ".text")
+    R(ref rules, "ac.inject.unknown_module", INJECTION, 1, LOG, false, 1, 3600.0,
+      "a module that is not part of the game or the system is loaded (overlays and tools do this)", -1, "")
+    R(ref rules, "ac.inject.exec_private", INJECTION, 1, LOG, false, 3, 600.0,
+      "executable memory outside every module (just-in-time compilers and overlays do this)", EXEC_PRIVATE_KIB, "64")
+    R(ref rules, "ac.inject.thread_outside", INJECTION, 2, LOG, false, 2, 600.0,
+      "a thread of the game started outside every module", THREAD_OUTSIDE, "1")
+    R(ref rules, "ac.file.changed", FILE, 3, BLOCK, false, 1, 600.0,
+      "a game file changed while the game was running", FILE_CHANGED, "1")
+    R(ref rules, "ac.driver.listed", DRIVER, 3, WARN, false, 1, 3600.0,
+      "a loaded driver is on the rule pack's list (the list itself comes from a pack)", -1, "")
+    // The server's own detectors (CheatDetect's kinds, by their frozen names): "srv.<kind>".
+    Srv(ref rules, "speed_window", GAMEPLAY, 3, "moving faster than the game allows (server)")
+    Srv(ref rules, "speed_burst", GAMEPLAY, 3, "a burst of speed the game does not allow (server)")
+    Srv(ref rules, "teleport", GAMEPLAY, 4, "a jump in position no movement explains (server)")
+    Srv(ref rules, "fly", GAMEPLAY, 3, "staying in the air (server)")
+    Srv(ref rules, "noclip", GAMEPLAY, 4, "moving through solid walls (server)")
+    Srv(ref rules, "wall_climb", GAMEPLAY, 3, "climbing slopes steeper than allowed (server)")
+    Srv(ref rules, "input_mismatch", GAMEPLAY, 2, "moving without input (server)")
+    Srv(ref rules, "jump_rate", GAMEPLAY, 2, "jumping faster than possible (server)")
+    Srv(ref rules, "fire_rate", GAMEPLAY, 3, "firing faster than the weapon allows (server)")
+    Srv(ref rules, "accuracy", GAMEPLAY, 1, "accuracy above the game's limit (server; a statistic)")
+    Srv(ref rules, "headshot", GAMEPLAY, 1, "headshot ratio above the game's limit (server; a statistic)")
+    Srv(ref rules, "aim_snap", GAMEPLAY, 2, "snap-and-shoot aim (server)")
+    Srv(ref rules, "through_wall", GAMEPLAY, 4, "hits through walls (server)")
+    Srv(ref rules, "damage_exceeds", GAMEPLAY, 5, "more damage than the weapon can do (server)")
+    Srv(ref rules, "hit_out_of_reach", GAMEPLAY, 3, "hits beyond reach (server)")
+    Srv(ref rules, "economy_delta", GAMEPLAY, 4, "a resource rose with no cause (server)")
+    Srv(ref rules, "duplicate_item", GAMEPLAY, 5, "the same unique item held twice (server)")
+    Srv(ref rules, "cooldown_bypass", GAMEPLAY, 3, "an ability used before its cooldown (server)")
+    Srv(ref rules, "message_burst", OTHER, 2, "too many messages (server)")
+    Srv(ref rules, "replay", OTHER, 3, "replayed packets (server)")
+    Srv(ref rules, "malformed", OTHER, 2, "malformed packets (server)")
+    Srv(ref rules, "desync_force", GAMEPLAY, 2, "constant server corrections (server)")
+    Srv(ref rules, "time_manipulation", GAMEPLAY, 3, "a game clock that runs too fast or slow (server)")
+    Srv(ref rules, "violation", GAMEPLAY, 2, "a refused message: forged ownership, spawn or variable (server)")
+    Srv(ref rules, "input_regularity", AUTOMATION, 2, "button presses far too regular for a hand (server)")
+    Srv(ref rules, "macro_pattern", AUTOMATION, 3, "the same press sequence replayed with identical timing (server)")
+    return rules
+}
+
+// A pack merged over the built-in rules: the built-in rule with the same id is replaced, the rest are added.
+public function WithBuiltIns(Pack pack) -> Pack {
+    Pack out = pack.Copy()
+    out.rules = List<Rule>()
+    List<Rule> built = BuiltInRules()
+    for (unsigned long i = 0; i < built.Length(); i++) {
+        long o = Find(pack, built[i].id)
+        if (o >= 0) {
+            Rule c = pack.rules[o as unsigned long].Copy()
+            c.builtIn = false
+            out.rules.Push(c)
+        } else {
+            out.rules.Push(built[i].Copy())
+        }
+    }
+    for (unsigned long i = 0; i < pack.rules.Length(); i++) {
+        if (Find(out, pack.rules[i].id) < 0) { out.rules.Push(pack.rules[i].Copy()) }
+    }
+    return out
+}
+
+// Where a game's pack is published in OkayBackend storage (bucket "releases").
+public function ObjectPath(string_view gameId) -> string {
+    string s = string("anticheat/rules/")
+    s.Append(if (ValidId(gameId)) gameId else "default")
+    s.Append(".okayacrules")
+    return s
+}

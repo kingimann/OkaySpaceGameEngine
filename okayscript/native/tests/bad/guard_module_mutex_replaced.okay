@@ -1,0 +1,24 @@
+module guard_module_mutex_replaced
+
+// UH-3 (design note 30.6): a module variable's Mutex is replaced. Any function or thread may hold a Guard of it at
+// that moment (here main's own, while a thread locks the new one: two threads in "one" lock, a data race).
+import okay.sync
+import okay.thread
+
+sync.Mutex<long> m
+
+function W(long n) {
+    for (long i = 0; i < n; i++) {
+        var g = m.Lock()
+        g.At() += 1
+    }
+}
+
+function main() {
+    var g = m.Lock()
+    m = sync.Mutex<long>(0)
+    var h = spawn W(1000)
+    for (long i = 0; i < 1000; i++) { g.At() += 1 }
+    h.Join()
+    print(g.Get())
+}

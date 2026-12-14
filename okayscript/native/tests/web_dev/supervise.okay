@@ -1,0 +1,88 @@
+// okay.http.dev's Backend (W6): a back end built, started, rebuilt and restarted when its source changes, and kept
+// running when a change does not build. Run by run_dev.sh with OKAYSCRIPT (the compiler) and OKAY_DEV_DIR (a fresh
+// folder). The back end writes the port it listens on to a file; this program asks it for its version over HTTP.
+import okay.fs
+import okay.http
+import okay.http.dev
+import okay.os
+
+function Env(string_view name) -> string {
+    string v = string("")
+    os.Env(name, ref v)
+    return v
+}
+
+string dir = Env("OKAY_DEV_DIR")
+string api = fs.Join(dir.AsStr(), "api")
+string source = fs.Join(api.AsStr(), "server.okay")
+string portFile = fs.Join(dir.AsStr(), "port")
+string exe = fs.Join(dir.AsStr(), "server-built")
+
+// The back end's source, answering `say` to every request.
+function Server(string_view portPath, string_view say) -> string {
+    string o = string("import okay.fs\nimport okay.http\nimport okay.net\nimport okay.os\n")
+    o.Append("net.TcpListener l = net.Listen(net.Loopback4(0)) catch net.TcpListener()\n")
+    o.Append("string ps = string(\"\")\n")
+    o.Append("ps.AppendU64((l.LocalAddress() catch net.Any4(0)).port as unsigned long)\n")
+    o.Append("try {\n    try fs.WriteAll(\"")
+    o.Append(portPath)
+    o.Append("\", ps.AsStr())\n} catch (os.IoError e) {\n}\n")
+    o.Append("unsigned long n = http.Serve(l, (http.Request q) => http.NewResponse(200, \"")
+    o.Append(say)
+    o.Append("\"), 0, 5000) catch 0\n")
+    return o
+}
+
+// `text` written to `path` (a failure is shown by what follows).
+function Put(string_view path, string_view text) {
+    try {
+        try fs.WriteAll(path, text)
+    } catch (os.IoError e) {
+        print($"cannot write {path}")
+    }
+}
+
+function Gone(string_view path) {
+    try {
+        try fs.Remove(path)
+    } catch (os.IoError e) {
+    }
+}
+
+// The back end's answer, once it wrote its port (at most 20 s).
+function Ask(string_view portFile) -> string {
+    for (int i = 0; i < 400; i++) {
+        string port = fs.ReadAll(portFile) catch string("")
+        if (port.Length() > 0) {
+            string url = $"http://127.0.0.1:{port.AsStr()}/"
+            http.Response r = http.Get(url.AsStr(), 5000) catch http.Response()
+            if (r.status == 200) {
+                return string(r.body.AsStr())
+            }
+        }
+        os.SleepMs(50)
+    }
+    return string("no answer")
+}
+
+try {
+    try fs.MakeDirs(api.AsStr())
+} catch (os.IoError e) {
+}
+Put(source.AsStr(), Server(portFile.AsStr(), "version 1").AsStr())
+dev.Backend b = dev.Backend(Env("OKAYSCRIPT").AsStr(), source.AsStr(), exe.AsStr(), List<string>())
+print($"started: {b.Start()} [{b.lastError.AsStr()}]")
+print($"answer: {Ask(portFile.AsStr()).AsStr()}")
+print($"no change, no restart: {b.Check()}")
+Gone(portFile.AsStr())
+os.SleepMs(20)
+Put(source.AsStr(), Server(portFile.AsStr(), "version 2, changed").AsStr())
+print($"changed, restarted: {b.Check()}")
+print($"answer: {Ask(portFile.AsStr()).AsStr()}")
+os.SleepMs(20)
+Put(source.AsStr(), "this does not build\n")
+print($"broken, restarted: {b.Check()}; error kept: {b.lastError.Length() > 0}; still running: {b.IsRunning()}")
+print($"answer: {Ask(portFile.AsStr()).AsStr()}")
+print($"builds that worked: {b.builds}")
+b.Stop()
+print($"stopped: {!b.IsRunning()}")

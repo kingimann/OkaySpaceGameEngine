@@ -1,0 +1,1 @@
+bad/time_format_no_pattern.okay:7:13: error OS2005: `DateTime.Format` takes 1 argument, got 0

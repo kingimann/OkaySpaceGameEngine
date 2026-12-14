@@ -1,0 +1,9 @@
+section: OkayScript
+---
+- Three pieces of the engine's sound code now also exist in OkayScript,
+  side by side with the C++ (which stays in use): the WAV file reader,
+  the 3D sound effects (room reverb, Doppler pitch, distance muffling,
+  sound behind walls) and the mixer's arithmetic (distance fade, pan,
+  playing a sound at another speed). Tests show both give exactly the
+  same sound. Try the demo:
+  Tools\okayscript.exe run examples\okayscript_audio\audio_demo.okay

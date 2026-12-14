@@ -1,0 +1,7 @@
+// Design note 151: where an argument tells a type parameter, it decides; the result place does not change it.
+// OS2002.
+function Same<T>(T v) -> T {
+    return v
+}
+string_view s = Same(true)
+print(s)

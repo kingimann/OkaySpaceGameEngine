@@ -12,6 +12,7 @@
 #include "okay/Render/SoftwareRenderer.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Transform.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -31,6 +32,9 @@ struct Cand {
     Mat4 model;
     Bounds box;
     int lod = -1;
+    float fade = 0.0f;                ///< Item::fade of the arriving level (0: no cross-fade)
+    const Mesh* leaving = nullptr;    ///< the mesh of the level being left while it fades
+    int leavingLod = -1;
     bool batchable = false;
     bool dynamic = false;
     std::uint64_t key = 0;
@@ -53,6 +57,20 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
     h = MixF(h, mr.color.r); h = MixF(h, mr.color.g); h = MixF(h, mr.color.b); h = MixF(h, mr.color.a);
     h = MixF(h, mr.emissive.r); h = MixF(h, mr.emissive.g); h = MixF(h, mr.emissive.b);
     h = MixF(h, mr.metallic); h = MixF(h, mr.specular); h = MixF(h, mr.shininess);
+    // Roughness and the richer material values (#1649) only when they differ from their defaults (MeshRenderer.hpp):
+    // then a material that leaves them alone keeps the key it had before they existed. The key is also the draw order's
+    // material id (DrawOrder sorts by it), so mixing unset defaults in reordered every scene's materials and cost cubes400
+    // one more constant set (gpu_frame_bench 1990 > 1989). Each set value is mixed with its place, so two values never swap.
+    if (mr.roughness >= 0.0f) h = MixF(h, mr.roughness);
+    const float rich[][2] = {
+        {mr.clearCoat, 0.0f}, {mr.clearCoatRoughness, 0.03f}, {mr.sheenColor.r, 0.0f}, {mr.sheenColor.g, 0.0f},
+        {mr.sheenColor.b, 0.0f}, {mr.sheenRoughness, 0.5f}, {mr.subsurface, 0.0f}, {mr.subsurfaceColor.r, 1.0f},
+        {mr.subsurfaceColor.g, 0.35f}, {mr.subsurfaceColor.b, 0.25f}, {mr.thickness, 0.1f}, {mr.anisotropy, 0.0f},
+        {mr.anisotropyRotation, 0.0f}, {mr.emissiveStrength, 1.0f}, {mr.emissiveNits, 0.0f}, {mr.transmission, 0.0f},
+        {mr.ior, 1.5f}, {mr.attenuationColor.r, 1.0f}, {mr.attenuationColor.g, 1.0f}, {mr.attenuationColor.b, 1.0f},
+        {mr.attenuationDistance, 0.0f}, {mr.subsurfaceRadius, 0.01f}};   // (round 13's Light Spread last: the older places stay)
+    for (std::uint64_t i = 0; i < sizeof rich / sizeof rich[0]; ++i)
+        if (rich[i][0] != rich[i][1]) { h = Mix(h, i + 1); h = MixF(h, rich[i][0]); }
     h = MixF(h, mr.reflectivity); h = MixF(h, mr.tiling.x); h = MixF(h, mr.tiling.y);
     h = MixF(h, mr.texOffset.x); h = MixF(h, mr.texOffset.y);
     h = Mix(h, std::hash<std::string>{}(mr.texture));
@@ -61,14 +79,28 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
     h = Mix(h, std::hash<std::string>{}(mr.aoMap));
     h = Mix(h, std::hash<std::string>{}(mr.metallicRoughnessMap));
     h = Mix(h, std::hash<std::string>{}(mr.emissiveMap));
+    // The richer models' maps likewise only when set: mixing an empty name's hash in still changes every key (it reordered
+    // cubes400 again, 1990 > 1989, measured). Each set map is mixed with its place.
+    std::uint64_t mapPlace = 100;
+    for (const std::string* m : {&mr.clearCoatMap, &mr.clearCoatRoughnessMap, &mr.sheenColorMap, &mr.sheenRoughnessMap, &mr.anisotropyMap}) {
+        ++mapPlace;
+        if (!m->empty()) { h = Mix(h, mapPlace); h = Mix(h, std::hash<std::string>{}(*m)); }
+    }
+    // Round 11, the height picture: its name and values only when one is set (a material without one keeps its key).
+    if (!mr.heightMap.empty()) {
+        h = Mix(h, 200); h = Mix(h, std::hash<std::string>{}(mr.heightMap)); h = MixF(h, mr.heightScale);
+        h = Mix(h, (mr.heightShadows ? 1u : 0u) | (mr.heightClipEdges ? 2u : 0u));
+    }
+    // Round 12, a cut-out material: its level only when set (a material without one keeps its key).
+    if (mr.alphaCutoff != 0.0f) { h = Mix(h, 300); h = MixF(h, mr.alphaCutoff); }
     return h;
 }
 
 Bounds WorldBox(const GameObject* go, const Mesh& mesh) {
-    Vec3 lo, hi;
-    mesh.Bounds(lo, hi);
     Bounds b;
     if (mesh.vertices.empty() || !go->transform) return b;
+    Vec3 lo, hi;
+    MeshLocalBox(mesh, lo, hi);   // cached (Culling.hpp): Mesh::Bounds reads every vertex
     const Mat4 M = go->transform->LocalToWorldMatrix();
     for (int i = 0; i < 8; ++i)
         b.Encapsulate(M.MultiplyPoint({(i & 1) ? hi.x : lo.x, (i & 2) ? hi.y : lo.y, (i & 4) ? hi.z : lo.z}));
@@ -90,9 +122,11 @@ struct CachedBatch {
 struct Store {
     Frame frame;
     std::unordered_map<const GameObject*, const Mesh*> lodMesh;
+    std::unordered_map<const GameObject*, const Mesh*> shadowMesh;   ///< a coarser level for the shadow passes (ShadowLodBias)
     std::unordered_set<const GameObject*> lodCulled;
     std::unordered_set<const GameObject*> visible;
     std::unordered_map<std::uint64_t, CachedBatch> batches;   ///< item pointers address these meshes
+    std::unordered_map<int, unsigned> viewBuilds;             ///< Build calls per view id (LODGroup::ViewLevel::stamp)
     unsigned builds = 0;
 };
 
@@ -107,19 +141,34 @@ std::uint64_t MemberKey(std::uint64_t h, const Mesh& m, const Mat4& model, bool 
 
 Store& S() { static Store s; return s; }
 
+// What ChooseLod says about a cross-fade: the level being left and how far the fade is (Item::fade).
+struct LodFade {
+    const Mesh* leaving = nullptr;
+    int leavingLod = -1;
+    float t = 0.0f;
+};
+
+// The level one camera draws of `go` (`view`: its id, `stamp`: that view's Build count), with that camera's own
+// hysteresis memory, and the cross-fade when the level just changed (`fade`, null: none wanted).
 const Mesh* ChooseLod(GameObject* go, MeshRenderer* mr, const Vec3& eye, float fovY, int viewH,
-                      int& lodOut, bool& culled) {
+                      int& lodOut, bool& culled, int view, unsigned stamp, LodFade* fade) {
     lodOut = -1;
     culled = false;
     auto* group = go->GetComponent<LODGroup>();
     const Mesh& src = mr->DisplayMesh();
     if (!group || group->levels.empty() || go->GetComponent<SkinnedMesh>() || go->GetComponent<Character>())
         return &src;
-    if (group->forceLevel >= (int)group->levels.size()) { culled = true; group->activeLevel = -1; return nullptr; }
+    LODGroup::ViewLevel& vl = group->LevelFor(view);
+    // The level this view drew on its previous Build (-1: none, so nothing to fade from).
+    const int drawnBefore = stamp > 0u && vl.stamp + 1u == stamp ? vl.level : -1;
+    vl.stamp = stamp;
+    auto none = [&]() { culled = true; group->activeLevel = -1; vl.level = -1; vl.fadeFrom = -1; return nullptr; };
+    if (group->forceLevel >= (int)group->levels.size()) return none();
     if (group->forceLevel >= 0) {
         lodOut = group->forceLevel;
         group->activeLevel = lodOut;
-        group->lodState = lodOut;
+        vl.state = vl.level = lodOut;
+        vl.fadeFrom = -1;
         return group->MeshForLevel(lodOut, mr);
     }
     Vec3 c; float r = 0.5f;
@@ -127,6 +176,7 @@ const Mesh* ChooseLod(GameObject* go, MeshRenderer* mr, const Vec3& eye, float f
         c = go->transform->Position();
         r = 0.5f;
     }
+    const float bias = std::clamp(LodBias(), 0.05f, 20.0f);
     const float dist = (c - eye).Magnitude();
     const int n = std::min((int)group->levels.size(), LODGroup::kMaxLevels);
     optimize::LodSelection sel;
@@ -136,7 +186,7 @@ const Mesh* ChooseLod(GameObject* go, MeshRenderer* mr, const Vec3& eye, float f
         g.hysteresis = group->hysteresis;
         g.fadeMode = optimize::LodFadeMode::None;
         g.levels.resize((std::size_t)n);
-        optimize::LodView view{(float)std::max(viewH, 1), fovY > 1.0f ? fovY : 60.0f};
+        optimize::LodView lodView{(float)std::max(viewH, 1), fovY > 1.0f ? fovY : 60.0f};
         for (int i = 0; i < n; ++i)
             g.levels[(std::size_t)i].screenHeight = i + 1 < n ? group->levels[(std::size_t)i].screenSize : 0.0f;
         g.cullScreenHeight = std::max(0.0f, group->cullScreen);
@@ -147,19 +197,45 @@ const Mesh* ChooseLod(GameObject* go, MeshRenderer* mr, const Vec3& eye, float f
         if (n >= 2 && g.cullScreenHeight >= g.levels[(std::size_t)(n - 2)].screenHeight)
             g.cullScreenHeight = g.levels[(std::size_t)(n - 2)].screenHeight * 0.5f;
         if (!g.Valid()) return &src;
-        sel = optimize::SelectLod(g, dist, view, 1.0f, group->lodState);
+        sel = optimize::SelectLod(g, dist, lodView, bias, vl.state);
     } else {
         // Distance mode compares the camera distance with the typed distances directly, whatever the
         // object's size (issue #888, finding 77: a screen-height conversion clamped short distances away).
         std::vector<float> d((std::size_t)n);
         for (int i = 0; i < n; ++i) d[(std::size_t)i] = group->levels[(std::size_t)i].distance;
-        sel = optimize::SelectLodByDistance(d, group->cullDistance, group->hysteresis, dist, group->lodState);
+        sel = optimize::SelectLodByDistance(d, group->cullDistance, group->hysteresis, dist / bias, vl.state);
     }
-    group->lodState = sel.state;
-    if (sel.culled) { culled = true; group->activeLevel = -1; return nullptr; }
+    vl.state = sel.state;
+    if (sel.culled) return none();
     lodOut = sel.level;
     group->activeLevel = sel.level;
-    return group->MeshForLevel(sel.level, mr);
+    vl.level = sel.level;
+    // The cross-fade: started when this view's level changed since its last frame, one step per Build after that. A
+    // second change while one runs starts again from the level that was arriving (the rest of the older one is dropped).
+    const int frames = fade ? LodFadeFrames() : 0;
+    if (frames <= 0) vl.fadeFrom = -1;
+    else if (drawnBefore >= 0 && drawnBefore != sel.level) { vl.fadeFrom = drawnBefore; vl.fadeStep = 1; }
+    else if (vl.fadeFrom >= 0 && (drawnBefore < 0 || ++vl.fadeStep > frames)) vl.fadeFrom = -1;
+    const Mesh* chosen = group->MeshForLevel(sel.level, mr);
+    if (vl.fadeFrom >= 0 && fade) {
+        const Mesh* old = group->MeshForLevel(vl.fadeFrom, mr);
+        if (old && old != chosen && !old->vertices.empty() && old->triangles.size() >= 3) {
+            fade->leaving = old;
+            fade->leavingLod = vl.fadeFrom;
+            fade->t = (float)vl.fadeStep / (float)(frames + 1);
+        }
+    }
+    return chosen;
+}
+
+// The shadow passes' mesh for an object whose camera level is `level` (ShadowLodBias levels coarser, clamped to the
+// group's last level). Nothing is stored when that is the camera's own level.
+void ShadowLevel(Store& st, const GameObject* go, const MeshRenderer* mr, const LODGroup& group, int level) {
+    const int n = std::min((int)group.levels.size(), LODGroup::kMaxLevels);
+    const int want = std::min(std::max(level, 0) + ShadowLodBias(), n - 1);
+    if (want <= std::max(level, 0)) return;
+    const Mesh* m = group.MeshForLevel(want, mr);
+    if (m && !m->vertices.empty() && m->triangles.size() >= 3) st.shadowMesh[go] = m;
 }
 
 } // namespace
@@ -169,20 +245,44 @@ const Frame& Current() { return S().frame; }
 const Mesh* Frame::ShadowMesh(const GameObject* go, const MeshRenderer* mr) const {
     if (!ready || !go) return mr ? &mr->DisplayMesh() : nullptr;
     if (S().lodCulled.count(go)) return nullptr;
+    auto sh = S().shadowMesh.find(go);
+    if (sh != S().shadowMesh.end()) return sh->second;
     auto it = S().lodMesh.find(go);
     if (it != S().lodMesh.end() && it->second) return it->second;
     return mr ? &mr->DisplayMesh() : nullptr;
 }
 
-const Mesh* Frame::ShadowCaster(const GameObject* go, const GameObject* ignore, const Frustum& lightFr,
-                                const MeshRenderer** mrOut) const {
+const Mesh* Frame::ShadowCasterAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut) const {
+    const MeshRenderer* mr = nullptr;
+    const Mesh* mesh = OpaqueAnyView(go, ignore, &mr);
+    if (!mesh || !mr->castShadows) return nullptr;
+    if (mrOut) *mrOut = mr;
+    return mesh;
+}
+
+const Mesh* Frame::OpaqueAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut) const {
+    const MeshRenderer* mr = nullptr;
+    const Mesh* mesh = SolidAnyView(go, ignore, &mr);
+    if (!mesh || mr->Blended()) return nullptr;   // transparent meshes don't cast (a cut-out one does)
+    if (mrOut) *mrOut = mr;
+    return mesh;
+}
+
+const Mesh* Frame::SolidAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut) const {
     if (!go || !go->ActiveInHierarchy() || go->firstPersonOnly || go->HiddenFromCamera(ignore)) return nullptr;
     const auto* mr = go->GetComponent<MeshRenderer>();
-    if (!mr || mr->wireframe || !mr->enabled || !mr->castShadows) return nullptr;
-    if (mr->color.a < 0.999f) return nullptr;   // transparent meshes don't cast
+    if (!mr || mr->wireframe || !mr->enabled) return nullptr;
     const Mesh* mesh = ShadowMesh(go, mr);
     if (!mesh || mesh->vertices.empty() || mesh->triangles.size() < 3) return nullptr;   // LOD dropped it, or nothing to draw
-    if (CulledByFrustum(lightFr, go, mr)) return nullptr;
+    if (mrOut) *mrOut = mr;
+    return mesh;
+}
+
+const Mesh* Frame::ShadowCaster(const GameObject* go, const GameObject* ignore, const Frustum& lightFr,
+                                const MeshRenderer** mrOut) const {
+    const MeshRenderer* mr = nullptr;
+    const Mesh* mesh = ShadowCasterAnyView(go, ignore, &mr);
+    if (!mesh || CulledByFrustum(lightFr, go, mr)) return nullptr;
     if (mrOut) *mrOut = mr;
     return mesh;
 }
@@ -197,14 +297,24 @@ const Mesh* Frame::MeshFor(const GameObject* go) const {
     return it != S().lodMesh.end() ? it->second : nullptr;
 }
 
+float LodDither(int x, int y) {
+    // The 4 x 4 ordered dither as two 2 x 2 steps: the rank of a cell in a 2 x 2 block is 2 * (x xor y) + y, the low
+    // bits pick the coarse rank (worth 4), the high bits the fine one.
+    auto rank2 = [](int bx, int by) { return 2 * (bx ^ by) + by; };
+    const int lx = x & 1, ly = y & 1, hx = (x >> 1) & 1, hy = (y >> 1) & 1;
+    return ((float)(4 * rank2(lx, ly) + rank2(hx, hy)) + 0.5f) / 16.0f;
+}
+
 const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int viewW, int viewH,
-                   float fovY, const GameObject* ignore) {
+                   float fovY, const GameObject* ignore, int viewId) {
     Store& st = S();
     st.frame = Frame{};
     st.lodMesh.clear();
+    st.shadowMesh.clear();
     st.lodCulled.clear();
     st.visible.clear();
     ++st.builds;
+    const unsigned stamp = ++st.viewBuilds[viewId];
     const Frustum fr = Frustum::FromVP(vp);
     const bool occOn = OcclusionCullingEnabled();
     optimize::OcclusionBuffer occ(160, 90);
@@ -223,7 +333,7 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
                 if (!go || !go->ActiveInHierarchy()) continue;
                 auto* oc = go->GetComponent<Occluder>();
                 auto* mr = go->GetComponent<MeshRenderer>();
-                if (!oc || !mr || !mr->enabled || mr->wireframe || mr->color.a < 0.999f) continue;
+                if (!oc || !mr || !mr->enabled || mr->wireframe || mr->Blended() || mr->CutOut()) continue;
                 if (CulledByFrustum(fr, go, mr)) continue;
                 const Mesh& mesh = mr->DisplayMesh();
                 if (mesh.triangles.size() < 3) continue;
@@ -248,11 +358,24 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
         if (!mr || !mr->enabled || mr->wireframe) continue;
         const Mesh& shown = mr->DisplayMesh();
         if (shown.vertices.empty() || shown.triangles.size() < 3) continue;
-        if (CulledByFrustum(fr, go, mr)) { ++st.frame.frustumCulled; continue; }
+        // Shadow casters with an LOD Group draw a coarser level (ShadowLodBias); a skinned or forced group keeps its own.
+        const LODGroup* group = ShadowLodBias() > 0 ? go->GetComponent<LODGroup>() : nullptr;
+        if (group && (group->levels.empty() || group->forceLevel >= 0 || go->GetComponent<SkinnedMesh>() || go->GetComponent<Character>()))
+            group = nullptr;
+        if (CulledByFrustum(fr, go, mr)) {
+            ++st.frame.frustumCulled;
+            if (group) ShadowLevel(st, go, mr, *group, 0);   // off screen: no camera level this frame
+            continue;
+        }
         int lod = -1; bool lodOff = false;
-        const Mesh* mesh = ChooseLod(go, mr, eye, fovY, viewH, lod, lodOff);
+        // No cross-fade where the two levels cannot both draw with the dither: a see-through material (blended) and a
+        // custom surface's own program; and none in a probe's capture.
+        LodFade lodFade;
+        const bool fadeable = viewId != kViewCapture && mr->color.a >= 0.999f && mr->shader != MeshRenderer::Shader::Custom;
+        const Mesh* mesh = ChooseLod(go, mr, eye, fovY, viewH, lod, lodOff, viewId, stamp, fadeable ? &lodFade : nullptr);
         if (lodOff || !mesh) { ++st.frame.lodCulled; st.lodCulled.insert(go); continue; }
         st.lodMesh[go] = mesh;
+        if (group && lod >= 0) ShadowLevel(st, go, mr, *group, lod);
         if (haveOcc && !go->GetComponent<Occluder>()) {
             const Bounds box = WorldBox(go, *mesh);
             if (!box.IsEmpty() && occ.IsOccluded(box)) { ++st.frame.occluded; continue; }
@@ -260,12 +383,13 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
         Cand c;
         c.go = go; c.mr = mr; c.mesh = mesh; c.model = go->transform->LocalToWorldMatrix();
         c.lod = lod; c.box = WorldBox(go, *mesh);
+        c.fade = lodFade.t; c.leaving = lodFade.leaving; c.leavingLod = lodFade.leavingLod;
         const bool skinned = go->GetComponent<SkinnedMesh>() || go->GetComponent<Character>();
         const bool movingUv = mr->uvScroll.x != 0.0f || mr->uvScroll.y != 0.0f;
-        const bool opaque = mr->color.a >= 0.999f;
+        const bool opaque = !mr->Blended();
         const bool planar = mr->groundShadow && mr->castShadows && !ShadowsEnabled();
         anyPlanar = anyPlanar || planar;
-        c.batchable = opaque && !skinned && !movingUv && !mr->outline && !mr->triplanar && !planar
+        c.batchable = opaque && !skinned && !movingUv && !mr->outline && !mr->triplanar && !planar && !c.leaving
                       && mesh->TriangleCount() > 0 && mesh->TriangleCount() < 20000;
         c.dynamic = c.batchable && !go->isStatic;
         c.batchable = c.batchable && (go->isStatic ? StaticBatchingEnabled() : DynamicBatchingEnabled());
@@ -380,6 +504,12 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
         const Cand& c = cands[(std::size_t)i];
         Item it;
         it.go = c.go; it.mr = c.mr; it.mesh = c.mesh; it.model = c.model; it.lod = c.lod; it.materialKey = c.key; it.box = c.box;
+        if (c.leaving) {   // a cross-fade: this level arrives, the other leaves with the pixels this one does not draw
+            it.fade = c.fade;
+            Item old = it;
+            old.mesh = c.leaving; old.lod = c.leavingLod; old.fade = -c.fade; old.box = WorldBox(c.go, *c.leaving);
+            st.frame.leaving.push_back(old);
+        }
         st.frame.items.push_back(it);
     }
     // Submit order (optimize::DrawOrder, the rules PlanBatches uses): transparents after opaques, back to front, so
@@ -390,7 +520,7 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
         for (std::size_t i = 0; i < keys.size(); ++i) {
             const Item& it = st.frame.items[i];
             optimize::DrawItem& d = keys[i];
-            d.transparent = !(it.mr && it.mr->color.a >= 0.999f);
+            d.transparent = !it.mr || it.mr->Blended();
             d.stateKey = it.mr && it.mr->shader == MeshRenderer::Shader::Custom
                          ? (std::hash<std::string>{}(it.mr->customShader) | 1u) : 0u;   // the program: main, or a custom one
             const std::uint64_t mk = it.materialKey;

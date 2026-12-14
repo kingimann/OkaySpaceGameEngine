@@ -1,0 +1,107 @@
+module engine.okayguard.ban_list_c
+import okay.mem
+import engine.okayguard.ban_list as bl
+import engine.okayinput.text_bytes as tb
+
+// The C interface of ban_list.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The list is
+// a handle; text in is a pointer and a count, text out a buffer and its room (the whole length returned). An entry
+// comes out as its file line ("ident\twhen\tuntil\treason\tby").
+//   okay_guard_bans_new() -> uint64_t, free(h), load(h, text) -> int32_t skipped lines, size(h) -> uint64_t,
+//   is_banned(h, ident, now, out) -> bool, check(h, user, hasV4, v4, ip, device, now, out) -> bool (out: the until),
+//   add(h, ident, now, hours, reason, by) -> bool, remove(h, ident) -> bool, save(h, out),
+//   valid_ident(text) -> bool, kind(text, out), utc(time, out), clean(text, maxBytes, out)
+// Our own code.
+
+function New() -> unsigned long {
+    unsafe {
+        ptr<bl.BanList> h = mem.Alloc(SizeOf<bl.BanList>()) as ptr<bl.BanList>
+        *h = bl.BanList()
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<bl.BanList> p = h as ptr<bl.BanList>
+        bl.BanList t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<bl.BanList>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<bl.BanList> { return h as ptr<bl.BanList> }
+
+function EntryText(bl.Entry e) -> string {
+    string s = e.ident.Copy()
+    s.PushByte(9)
+    s.AppendI64(e.when)
+    s.PushByte(9)
+    s.AppendI64(e.until)
+    s.PushByte(9)
+    s.Append(e.reason)
+    s.PushByte(9)
+    s.Append(e.by)
+    return s
+}
+
+function Load(unsigned long h, unsigned char[] text) -> int {
+    unsafe {
+        bl.LoadText(ref *P(h), tb.FromC(text))
+        return (*P(h)).skipped
+    }
+}
+function Size(unsigned long h) -> unsigned long {
+    unsafe { return (*P(h)).entries.Length() }
+}
+function IsBanned(unsigned long h, unsigned char[] ident, long now, unsigned char[] out) -> bool {
+    bl.Entry e = bl.Entry()
+    bool r = false
+    unsafe { r = bl.IsBanned(*P(h), tb.FromC(ident), now, ref e) }
+    tb.ToC(EntryText(e), out)
+    return r
+}
+function Check(unsigned long h, unsigned char[] user, bool hasV4, unsigned int v4, unsigned char[] ip, unsigned char[] device,
+               long now, unsigned char[] out) -> bool {
+    bl.Query q = bl.Query()
+    q.userId = tb.FromC(user)
+    q.hasV4 = hasV4
+    q.v4 = v4
+    q.ip = tb.FromC(ip)
+    q.device = tb.FromC(device)
+    bl.Entry e = bl.Entry()
+    bool r = false
+    unsafe { r = bl.Check(*P(h), q, now, ref e) }
+    string s = string()
+    s.AppendI64(e.until)
+    tb.ToC(s, out)
+    return r
+}
+function Add(unsigned long h, unsigned char[] ident, long now, double hours, unsigned char[] reason, unsigned char[] by) -> bool {
+    unsafe { return bl.Add(ref *P(h), tb.FromC(ident), now, hours, tb.FromC(reason), tb.FromC(by)) }
+}
+function Remove(unsigned long h, unsigned char[] ident) -> bool {
+    unsafe { return bl.Remove(ref *P(h), tb.FromC(ident)) }
+}
+function Save(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(bl.SaveText(*P(h)), out) }
+}
+function ValidIdent(unsigned char[] text) -> bool { return bl.ValidIdent(tb.FromC(text)) }
+function Kind(unsigned char[] text, unsigned char[] out) -> unsigned long { return tb.ToC(bl.KindName(tb.FromC(text)), out) }
+function Utc(long t, unsigned char[] out) -> unsigned long { return tb.ToC(bl.UtcTimeText(t), out) }
+function Clean(unsigned char[] text, unsigned long maxBytes, unsigned char[] out) -> unsigned long {
+    return tb.ToC(bl.CleanText(tb.FromC(text), maxBytes), out)
+}
+
+export "C" "okay_guard_bans_" {
+    new = New
+    free = Free
+    load = Load
+    size = Size
+    is_banned = IsBanned
+    check = Check
+    add = Add
+    remove = Remove
+    save = Save
+    valid_ident = ValidIdent
+    kind = Kind
+    utc = Utc
+    clean = Clean
+}

@@ -24,7 +24,11 @@ namespace {
 constexpr std::uint64_t kBase = 0x400000;
 constexpr std::size_t kHeader = 64;
 constexpr std::size_t kPhdr = 56;
-constexpr std::size_t kLoadOff = kHeader + kPhdr;
+// Room for 8 program headers between the ELF header and the payload (a hosted program has 6): the table is always
+// right after the ELF header, where `strip` and objcopy put it when they rewrite a file (with the table at the end of
+// the payload, strip wrote it over the first code bytes and the program crashed at its start).
+constexpr std::size_t kPhdrRoom = 8;
+constexpr std::size_t kLoadOff = kHeader + kPhdrRoom * kPhdr;
 
 struct StrTab {
     std::string bytes = std::string(1, '\0');
@@ -130,6 +134,8 @@ std::uint32_t a64RelocType(FixKind k) {
     case FixKind::A64Ldst16: return 284;
     case FixKind::A64Ldst32: return 285;
     case FixKind::A64Ldst64: return 286;
+    case FixKind::A64TlsIeHi21: return 541;  // R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21
+    case FixKind::A64TlsIeLo12: return 542;  // R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC
     default: return 0;
     }
 }
@@ -138,6 +144,12 @@ std::uint32_t a64RelocType(FixKind k) {
 
 bool resolveAll(Image& im) {
     for (const Fix& f : im.fixes) {
+        if (f.kind == FixKind::TlsIe32 || f.kind == FixKind::SecRel32 || f.kind == FixKind::A64TlsIeHi21 ||
+            f.kind == FixKind::A64TlsIeLo12) {
+            im.bad = true;
+            im.why = "thread-local data (" + f.target + ") is only for objects: an executable has no loader that copies it";
+            return false;
+        }
         auto it = im.labels.find(f.target);
         if (it == im.labels.end()) {
             im.bad = true;
@@ -216,6 +228,22 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     if (im.dataEnd > im.dataStart)
         data.assign(im.bytes.begin() + static_cast<std::ptrdiff_t>(im.dataStart),
                     im.bytes.begin() + static_cast<std::ptrdiff_t>(im.dataEnd));
+    // Thread-local items (Image::tlsStart): a .tdata section (SHF_TLS) after every other section, only when there are
+    // any, so other objects keep their bytes. Its symbols are STT_TLS, their values offsets in it (gABI "Thread-Local
+    // Storage"); so are the undefined names the code reaches through a TLS relocation.
+    std::vector<unsigned char> tdata;
+    if (im.tlsEnd > im.tlsStart)
+        tdata.assign(im.bytes.begin() + static_cast<std::ptrdiff_t>(im.tlsStart),
+                     im.bytes.begin() + static_cast<std::ptrdiff_t>(im.tlsEnd));
+    bool anyTls = !tdata.empty();
+    std::set<std::string> tlsNames;
+    for (const Fix& f : im.fixes)
+        if (f.kind == FixKind::TlsIe32 || f.kind == FixKind::A64TlsIeHi21 || f.kind == FixKind::A64TlsIeLo12)
+            tlsNames.insert(f.target);
+    for (const Image::Pub& p : im.pubs) anyTls = anyTls || p.sec == 4;
+    const int tdataIndex = (im.noteGnuStack ? 11 : 10) + (im.unwindTables ? 2 : 0);
+    auto shndxOf = [&](int sec) { return static_cast<std::uint16_t>(sec == 4 ? tdataIndex : sec); };
+    auto symType = [](const Image::Pub& p) { return p.sec == 4 ? 6u : p.func ? 2u : 1u; };  // STT_TLS, FUNC, OBJECT
 
     StrTab strs;
     std::vector<unsigned char> syms;
@@ -237,14 +265,14 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     for (const Image::Pub& p : im.pubs) {
         if (p.global) continue;
         idx[p.name] = static_cast<std::uint32_t>(syms.size() / 24);
-        addSym(strs.add(p.name), 0, p.func ? 2 : 1, static_cast<std::uint16_t>(p.sec), p.off, static_cast<std::uint64_t>(p.size));
+        addSym(strs.add(p.name), 0, symType(p), shndxOf(p.sec), p.off, static_cast<std::uint64_t>(p.size));
     }
     auto firstGlobal = static_cast<std::uint32_t>(syms.size() / 24);
     for (const Image::Pub& p : im.pubs) {
         if (!p.global) continue;
         idx[p.name] = static_cast<std::uint32_t>(syms.size() / 24);
-        addSym(strs.add(p.name), p.weak ? 2 : 1, p.func ? 2 : 1, static_cast<std::uint16_t>(p.sec), p.off,
-               static_cast<std::uint64_t>(p.size), p.hidden);
+        addSym(strs.add(p.name), p.weak ? 2 : 1, symType(p), shndxOf(p.sec), p.off, static_cast<std::uint64_t>(p.size),
+               p.hidden);
     }
     // Module::hiddenRefs: undefined, but defined (hidden) by another object of the same program or shared library.
     const std::set<std::string> hiddenRefs(im.hiddenRefs.begin(), im.hiddenRefs.end());
@@ -252,10 +280,10 @@ std::vector<unsigned char> writeElfObject(Image& im) {
         if (idx.count(name)) return idx[name];
         auto id = static_cast<std::uint32_t>(syms.size() / 24);
         idx[name] = id;
-        addSym(strs.add(name), 1, 0, 0, 0, 0, hiddenRefs.count(name) != 0);
+        addSym(strs.add(name), 1, tlsNames.count(name) ? 6 : 0, 0, 0, 0, hiddenRefs.count(name) != 0);
         return id;
     };
-    std::vector<unsigned char> relaText, relaRo, relaData;
+    std::vector<unsigned char> relaText, relaRo, relaData, relaTdata;
     auto addRela = [&](std::vector<unsigned char>& r, std::uint64_t off, std::uint32_t sym, std::uint32_t type,
                        std::int64_t addend) {
         au64(r, off);
@@ -280,6 +308,19 @@ std::vector<unsigned char> writeElfObject(Image& im) {
         if (p.global && !p.weak && p.sec >= 1 && p.sec <= 3) strong[p.name] = &p;
     for (const Fix& f : im.fixes) {
         if (f.kind == FixKind::Rel32 || isA64Local(f.kind)) continue;
+        if (f.kind == FixKind::TlsIe32 || f.kind == FixKind::A64TlsIeHi21 || f.kind == FixKind::A64TlsIeLo12) {
+            // Initial exec, against the symbol itself (never its section): the linker makes a GOT entry holding the
+            // symbol's offset from the thread pointer, or (making a program) puts the offset into the instruction.
+            // x86-64: R_X86_64_GOTTPOFF (22) on the rip-relative operand of `mov r, [rip+s@gottpoff]`.
+            if (f.at < im.textEnd)
+                addRela(relaText, f.at, ensure(f.target), arm ? a64RelocType(f.kind) : 22u, arm ? 0 : -4);
+            continue;
+        }
+        if (f.kind == FixKind::SecRel32) {
+            im.bad = true;
+            im.why = "a COFF section-relative offset (" + f.target + ") in an ELF object";
+            return {};
+        }
         std::uint32_t sym = ensure(f.target);
         std::int64_t add = 0;
         auto own = strong.find(f.target);
@@ -295,6 +336,8 @@ std::vector<unsigned char> writeElfObject(Image& im) {
                 addRela(relaData, f.at - im.dataStart, sym, abs, add);
             else if (f.at >= im.roStart && f.at < im.roEnd)
                 addRela(relaRo, f.at - im.roStart, sym, abs, add);
+            else if (f.at >= im.tlsStart && f.at < im.tlsEnd)
+                addRela(relaTdata, f.at - im.tlsStart, sym, abs, add);
         } else if (f.at < im.textEnd) {
             if (isA64(f.kind)) {
                 std::uint32_t type = a64RelocType(f.kind);
@@ -338,10 +381,13 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     auto nStr = sh.add(".strtab");
     auto nSh = sh.add(".shstrtab");
     const int nsecBase = im.noteGnuStack ? 11 : 10;
-    const int nsec = nsecBase + (im.unwindTables ? 2 : 0);  // .eh_frame and .rela.eh_frame come last
+    // .eh_frame and .rela.eh_frame, then .tdata and .rela.tdata, come last
+    const int nsec = nsecBase + (im.unwindTables ? 2 : 0) + (anyTls ? 2 : 0);
     auto nStack = im.noteGnuStack ? sh.add(".note.GNU-stack") : 0;
     auto nEh = im.unwindTables ? sh.add(".eh_frame") : 0;
     auto nRelaEh = im.unwindTables ? sh.add(".rela.eh_frame") : 0;
+    auto nTdata = anyTls ? sh.add(".tdata") : 0;
+    auto nRelaTdata = anyTls ? sh.add(".rela.tdata") : 0;
     auto align8 = [](std::size_t n) { return (n + 7) & ~std::size_t{7}; };
     std::size_t off = 64;
     auto place = [&](std::size_t n) {
@@ -361,6 +407,8 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     std::size_t oSh = place(sh.bytes.size());
     std::size_t oEh = place(eh.bytes.size());
     std::size_t oRelaEh = place(relaEh.size());
+    std::size_t oTdata = place(tdata.size());
+    std::size_t oRelaTdata = place(relaTdata.size());
     off = align8(off);
     std::size_t oShdr = off;
     std::vector<unsigned char> out(oShdr + static_cast<std::size_t>(nsec) * 64, 0);
@@ -399,6 +447,8 @@ std::vector<unsigned char> writeElfObject(Image& im) {
     copyStr(oSh, sh.bytes);
     copyAt(oEh, eh.bytes);
     copyAt(oRelaEh, relaEh);
+    copyAt(oTdata, tdata);
+    copyAt(oRelaTdata, relaTdata);
     std::vector<unsigned char> headers;
     shdr(headers, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     shdr(headers, nText, 1, 6, oText, text.size(), 0, 0, 16, 0);
@@ -415,6 +465,11 @@ std::vector<unsigned char> writeElfObject(Image& im) {
         // SHT_X86_64_UNWIND (0x70000001, x86-64 psABI) or SHT_PROGBITS on AArch64; SHF_ALLOC: loaded with the program.
         shdr(headers, nEh, arm ? 1u : 0x70000001u, 2, oEh, eh.bytes.size(), 0, 0, 8, 0);
         shdr(headers, nRelaEh, 4, 0, oRelaEh, relaEh.size(), 7, static_cast<std::uint32_t>(nsecBase), 8, 24);
+    }
+    if (anyTls) {
+        // SHT_PROGBITS with SHF_WRITE | SHF_ALLOC | SHF_TLS (0x403); 16-aligned, so every item keeps its alignment
+        shdr(headers, nTdata, 1, 0x403, oTdata, tdata.size(), 0, 0, 16, 0);
+        shdr(headers, nRelaTdata, 4, 0, oRelaTdata, relaTdata.size(), 7, static_cast<std::uint32_t>(tdataIndex), 8, 24);
     }
     for (std::size_t i = 0; i < headers.size(); ++i) out[oShdr + i] = headers[i];
     return out;
@@ -482,7 +537,10 @@ std::vector<unsigned char> withSections(std::vector<unsigned char> o, const std:
     shdr(headers, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     for (std::size_t i = 0; i < extras.size(); ++i) {
         const ElfExtraSection& e = extras[i];
-        if (e.addr != 0) shdr(headers, nameAt[i], e.type, 2, offsets[i], e.size, 0, 0, 4, 0, e.addr);  // SHF_ALLOC
+        std::uint32_t link = 0;
+        for (std::size_t k = 0; k < extras.size() && !e.link.empty(); ++k)
+            if (extras[k].name == e.link) link = static_cast<std::uint32_t>(k + 1);
+        if (e.addr != 0) shdr(headers, nameAt[i], e.type, e.flags, offsets[i], e.size, link, e.info, 4, e.entsize, e.addr);
         else shdr(headers, nameAt[i], e.type, 0, offsets[i], e.bytes.size(), 0, 0, 1, 0);           // not allocated
     }
     shdr(headers, shstrName, 3, 0, strOff, names.bytes.size(), 0, 0, 1, 0);              // SHT_STRTAB
@@ -527,72 +585,224 @@ std::vector<unsigned char> writeElfExecutable(const Image& im, std::size_t entry
             extras.push_back(std::move(l));
         }
     }
-    if (!options.unwindTables || im.frames.empty()) return writeElfExecutable(im.bytes, entryOff, extras, im.arch);
-    EhFrame eh = ehFrame(im);
-    if (!eh.error.empty()) return writeElfExecutable(im.bytes, entryOff, extras, im.arch);  // a frame it cannot describe
-    // The loaded tail after the code and data: .eh_frame (its pc_begin fields resolved here, 4-byte place-relative), the
-    // 4-byte zero terminator that ends the section, .eh_frame_hdr, then the two program headers.
+    const bool hosted = !options.needed.empty();
+    EhFrame eh;
+    // Every loaded byte in a section: `strip` and objcopy keep a segment's bytes only where a section covers them (they
+    // wrote zeros over the code of a program whose code and data had none, and it crashed at its start).
+    {
+        ElfExtraSection text, data;
+        text.name = ".text";
+        text.addr = executablePayloadAddress();
+        text.size = codeEnd;
+        text.flags = 6;  // SHF_ALLOC | SHF_EXECINSTR
+        data.name = ".data";
+        data.addr = executablePayloadAddress() + codeEnd;
+        data.size = im.bytes.size() - codeEnd;
+        data.flags = 3;  // SHF_ALLOC | SHF_WRITE (read-only data, the trace table and a hosted program's slots too)
+        extras.insert(extras.begin(), data);
+        extras.insert(extras.begin(), text);
+    }
+    const bool unwind = options.unwindTables && !im.frames.empty() && (eh = ehFrame(im)).error.empty();
+    if (!unwind && !hosted) return writeElfExecutable(im.bytes, entryOff, extras, im.arch);
+    // The loaded tail after the code and data, then the program header table at its end (e_phoff points at it; it is
+    // loaded, so AT_PHDR is the address of a mapped table). The code's addresses do not change: the payload still
+    // starts at executablePayloadAddress(), and the one PT_LOAD written at kHeader is copied to the new table.
     const std::uint64_t base = executablePayloadAddress();
     std::vector<unsigned char> payload = im.bytes;
-    while (payload.size() % 8) payload.push_back(0);
-    const std::size_t ehOff = payload.size();
-    payload.insert(payload.end(), eh.bytes.begin(), eh.bytes.end());
-    for (const auto& ref : eh.textRefs) {
-        std::int64_t v = static_cast<std::int64_t>(ref.second) - static_cast<std::int64_t>(ehOff + ref.first);
-        put(payload, ehOff + ref.first, static_cast<std::uint64_t>(v), 4);
+    struct Phdr {
+        std::uint32_t type, flags;
+        std::size_t off, size;
+        std::uint64_t align;
+    };
+    std::vector<Phdr> before, after;  // around the PT_LOAD: PT_PHDR and PT_INTERP must come before it (gABI)
+    if (unwind) {
+        // .eh_frame (its pc_begin fields resolved here, 4-byte place-relative), the 4-byte zero terminator that ends the
+        // section, then .eh_frame_hdr.
+        while (payload.size() % 8) payload.push_back(0);
+        const std::size_t ehOff = payload.size();
+        payload.insert(payload.end(), eh.bytes.begin(), eh.bytes.end());
+        for (const auto& ref : eh.textRefs) {
+            std::int64_t v = static_cast<std::int64_t>(ref.second) - static_cast<std::int64_t>(ehOff + ref.first);
+            put(payload, ehOff + ref.first, static_cast<std::uint64_t>(v), 4);
+        }
+        au32(payload, 0);
+        const std::size_t ehSize = payload.size() - ehOff;
+        // .eh_frame_hdr (Linux Standard Base Core, ".eh_frame_hdr"): version 1; eh_frame_ptr pc-relative sdata4 (0x1b);
+        // fde_count udata4 (0x03); the table data-relative sdata4 (0x3b, from the start of .eh_frame_hdr): one
+        // (initial location, FDE address) pair per FDE, sorted by initial location.
+        const std::size_t hdrOff = payload.size();
+        std::vector<std::pair<std::int64_t, std::int64_t>> table;
+        for (const auto& ref : eh.textRefs)  // an FDE starts 8 bytes before its pc_begin (length, CIE pointer)
+            table.push_back({static_cast<std::int64_t>(ref.second) - static_cast<std::int64_t>(hdrOff),
+                             static_cast<std::int64_t>(ehOff + ref.first - 8) - static_cast<std::int64_t>(hdrOff)});
+        std::sort(table.begin(), table.end());
+        payload.push_back(1);
+        payload.push_back(0x1b);
+        payload.push_back(0x03);
+        payload.push_back(0x3b);
+        ai32(payload, static_cast<std::int64_t>(ehOff) - static_cast<std::int64_t>(hdrOff + 4));
+        au32(payload, static_cast<std::uint32_t>(table.size()));
+        for (const auto& t : table) {
+            ai32(payload, t.first);
+            ai32(payload, t.second);
+        }
+        const std::size_t hdrSize = payload.size() - hdrOff;
+        after.push_back({0x6474e550u, 4, hdrOff, hdrSize, 4});  // PT_GNU_EH_FRAME, read only
+        ElfExtraSection ehs;
+        ehs.name = ".eh_frame";
+        ehs.addr = base + ehOff;
+        ehs.size = ehSize;
+        ehs.type = im.arch == Arch::Arm64 ? 1u : 0x70000001u;  // SHT_X86_64_UNWIND on x86-64 (psABI), PROGBITS on AArch64
+        ElfExtraSection hdr;
+        hdr.name = ".eh_frame_hdr";
+        hdr.addr = base + hdrOff;
+        hdr.size = hdrSize;
+        extras.push_back(ehs);
+        extras.push_back(hdr);
     }
-    au32(payload, 0);
-    const std::size_t ehSize = payload.size() - ehOff;
-    // .eh_frame_hdr (Linux Standard Base Core, ".eh_frame_hdr"): version 1; eh_frame_ptr pc-relative sdata4 (0x1b);
-    // fde_count udata4 (0x03); the table data-relative sdata4 (0x3b, from the start of .eh_frame_hdr): one
-    // (initial location, FDE address) pair per FDE, sorted by initial location.
-    const std::size_t hdrOff = payload.size();
-    std::vector<std::pair<std::int64_t, std::int64_t>> table;
-    for (const auto& ref : eh.textRefs)  // an FDE starts 8 bytes before its pc_begin (length, CIE pointer)
-        table.push_back({static_cast<std::int64_t>(ref.second) - static_cast<std::int64_t>(hdrOff),
-                         static_cast<std::int64_t>(ehOff + ref.first - 8) - static_cast<std::int64_t>(hdrOff)});
-    std::sort(table.begin(), table.end());
-    payload.push_back(1);
-    payload.push_back(0x1b);
-    payload.push_back(0x03);
-    payload.push_back(0x3b);
-    ai32(payload, static_cast<std::int64_t>(ehOff) - static_cast<std::int64_t>(hdrOff + 4));
-    au32(payload, static_cast<std::uint32_t>(table.size()));
-    for (const auto& t : table) {
-        ai32(payload, t.first);
-        ai32(payload, t.second);
+    if (hosted) {
+        // A dynamically linked program (System V gABI chapter 5, "Program Loading and Dynamic Linking"; x86-64 psABI
+        // 4.4 and 5.2): the interpreter's path (PT_INTERP), the dynamic symbols of the imported C functions (undefined,
+        // global functions), their string table with the needed libraries' names, an empty symbol hash table (the
+        // program defines nothing for others: one bucket, no chain), one R_X86_64_GLOB_DAT (6) relocation per slot of
+        // Image::imports, and the dynamic section. Everything is bound when the program is loaded (DF_BIND_NOW, DF_1_NOW),
+        // so a function no library has stops the program before it starts, with the loader's message.
+        auto align8 = [&] {
+            while (payload.size() % 8) payload.push_back(0);
+        };
+        const std::size_t interpOff = payload.size();
+        payload.insert(payload.end(), options.interpreter.begin(), options.interpreter.end());
+        payload.push_back(0);
+        const std::size_t interpSize = payload.size() - interpOff;
+        StrTab dynstr;
+        std::vector<std::uint32_t> neededAt, symName;
+        for (const std::string& n : options.needed) neededAt.push_back(dynstr.add(n));
+        for (const auto& imp : im.imports) symName.push_back(dynstr.add(imp.first));
+        align8();
+        const std::size_t strOff = payload.size();
+        payload.insert(payload.end(), dynstr.bytes.begin(), dynstr.bytes.end());
+        align8();
+        const std::size_t symOff = payload.size();
+        payload.resize(payload.size() + 24, 0);  // symbol 0
+        for (std::uint32_t name : symName) {
+            au32(payload, name);
+            payload.push_back(0x12);  // STB_GLOBAL, STT_FUNC
+            payload.push_back(0);     // STV_DEFAULT
+            payload.push_back(0);     // SHN_UNDEF
+            payload.push_back(0);
+            au64(payload, 0);
+            au64(payload, 0);
+        }
+        const std::size_t hashOff = payload.size();
+        const std::uint32_t nsyms = static_cast<std::uint32_t>(im.imports.size() + 1);
+        au32(payload, 1);      // nbucket
+        au32(payload, nsyms);  // nchain
+        au32(payload, 0);      // bucket[0]: empty
+        for (std::uint32_t i = 0; i < nsyms; ++i) au32(payload, 0);
+        align8();
+        const std::size_t relaOff = payload.size();
+        for (std::size_t i = 0; i < im.imports.size(); ++i) {
+            au64(payload, base + im.imports[i].second);
+            au64(payload, (static_cast<std::uint64_t>(i + 1) << 32) | 6u);
+            au64(payload, 0);
+        }
+        const std::size_t relaSize = payload.size() - relaOff;
+        const std::size_t dynOff = payload.size();
+        auto dyn = [&](std::uint64_t tag, std::uint64_t v) {
+            au64(payload, tag);
+            au64(payload, v);
+        };
+        for (std::uint32_t at : neededAt) dyn(1, at);  // DT_NEEDED
+        dyn(4, base + hashOff);                         // DT_HASH
+        dyn(5, base + strOff);                          // DT_STRTAB
+        dyn(6, base + symOff);                          // DT_SYMTAB
+        dyn(10, dynstr.bytes.size());                   // DT_STRSZ
+        dyn(11, 24);                                    // DT_SYMENT
+        if (relaSize) {
+            dyn(7, base + relaOff);  // DT_RELA
+            dyn(8, relaSize);        // DT_RELASZ
+            dyn(9, 24);              // DT_RELAENT
+        }
+        dyn(21, 0);           // DT_DEBUG: a debugger finds the loader's list of libraries through it
+        dyn(30, 8);           // DT_FLAGS: DF_BIND_NOW
+        dyn(0x6ffffffb, 1);   // DT_FLAGS_1: DF_1_NOW
+        dyn(0, 0);            // DT_NULL
+        const std::size_t dynSize = payload.size() - dynOff;
+        before.push_back({3, 4, interpOff, interpSize, 1});   // PT_INTERP
+        after.insert(after.begin(), Phdr{2, 6, dynOff, dynSize, 8});  // PT_DYNAMIC
+        after.push_back({0x6474e551u, 6, 0, 0, 16});           // PT_GNU_STACK: the stack is not executable
+        ElfExtraSection is, ds;
+        is.name = ".interp";
+        is.addr = base + interpOff;
+        is.size = interpSize;
+        ds.name = ".dynamic";
+        ds.addr = base + dynOff;
+        ds.size = dynSize;
+        ds.type = 6;  // SHT_DYNAMIC
+        ds.flags = 3;
+        ds.link = ".dynstr";
+        ds.entsize = 16;
+        ElfExtraSection str, sym, hash, rela;
+        str.name = ".dynstr";
+        str.addr = base + strOff;
+        str.size = dynstr.bytes.size();
+        str.type = 3;  // SHT_STRTAB
+        sym.name = ".dynsym";
+        sym.addr = base + symOff;
+        sym.size = 24 * static_cast<std::uint64_t>(nsyms);
+        sym.type = 11;  // SHT_DYNSYM; sh_info: the first global symbol
+        sym.link = ".dynstr";
+        sym.info = 1;
+        sym.entsize = 24;
+        hash.name = ".hash";
+        hash.addr = base + hashOff;
+        hash.size = 4 * (3 + static_cast<std::uint64_t>(nsyms));
+        hash.type = 5;  // SHT_HASH
+        hash.link = ".dynsym";
+        hash.entsize = 4;
+        extras.push_back(is);
+        extras.push_back(str);
+        extras.push_back(sym);
+        extras.push_back(hash);
+        if (relaSize) {
+            rela.name = ".rela.dyn";
+            rela.addr = base + relaOff;
+            rela.size = relaSize;
+            rela.type = 4;  // SHT_RELA
+            rela.link = ".dynsym";
+            rela.entsize = 24;
+            rela.flags = 2;
+            extras.push_back(rela);
+        }
+        extras.push_back(ds);
     }
-    const std::size_t hdrSize = payload.size() - hdrOff;
     while (payload.size() % 8) payload.push_back(0);
-    const std::size_t phOff = payload.size();
-    payload.resize(payload.size() + 2 * kPhdr, 0);
+    const std::size_t count = before.size() + after.size() + 1 + (hosted ? 1 : 0);
+    // the table right after the ELF header (kPhdrRoom); its offsets below are file offsets
+    const auto fileOff = [&](std::size_t payloadOff) { return kLoadOff + payloadOff; };
+    if (hosted) before.insert(before.begin(), Phdr{6, 4, 0, count * kPhdr, 8});  // PT_PHDR: the table itself
     std::vector<unsigned char> o = writeElfExecutable(payload, entryOff, std::vector<ElfExtraSection>(), im.arch);
-    // Two program headers at the end of the segment: its PT_LOAD (as written at kHeader, now covering the tail) and
-    // PT_GNU_EH_FRAME (0x6474e550, read only) over .eh_frame_hdr. e_phoff points at them; they are loaded, so AT_PHDR
-    // is the address of a mapped table.
-    const std::size_t at = kLoadOff + phOff;
-    for (std::size_t i = 0; i < kPhdr; ++i) o[at + i] = o[kHeader + i];
-    put(o, at + kPhdr, 0x6474e550u, 4);
-    put(o, at + kPhdr + 4, 4, 4);
-    put(o, at + kPhdr + 8, kLoadOff + hdrOff, 8);
-    put(o, at + kPhdr + 16, base + hdrOff, 8);
-    put(o, at + kPhdr + 24, base + hdrOff, 8);
-    put(o, at + kPhdr + 32, hdrSize, 8);
-    put(o, at + kPhdr + 40, hdrSize, 8);
-    put(o, at + kPhdr + 48, 4, 8);
-    put(o, 32, at, 8);  // e_phoff
-    put(o, 56, 2, 2);   // e_phnum
-    ElfExtraSection ehs;
-    ehs.name = ".eh_frame";
-    ehs.addr = base + ehOff;
-    ehs.size = ehSize;
-    ehs.type = im.arch == Arch::Arm64 ? 1u : 0x70000001u;  // SHT_X86_64_UNWIND on x86-64 (psABI), PROGBITS on AArch64
-    ElfExtraSection hdr;
-    hdr.name = ".eh_frame_hdr";
-    hdr.addr = base + hdrOff;
-    hdr.size = hdrSize;
-    extras.push_back(ehs);
-    extras.push_back(hdr);
+    std::size_t at = kHeader;
+    auto phdr = [&](const Phdr& p) {
+        const bool stack = p.type == 0x6474e551u;
+        const bool table = p.type == 6;
+        const std::uint64_t off = stack ? 0 : table ? kHeader : fileOff(p.off);
+        put(o, at, p.type, 4);
+        put(o, at + 4, p.flags, 4);
+        put(o, at + 8, off, 8);
+        put(o, at + 16, stack ? 0 : kBase + off, 8);
+        put(o, at + 24, stack ? 0 : kBase + off, 8);
+        put(o, at + 32, p.size, 8);
+        put(o, at + 40, p.size, 8);
+        put(o, at + 48, p.align, 8);
+        at += kPhdr;
+    };
+    std::vector<unsigned char> load(o.begin() + kHeader, o.begin() + kHeader + kPhdr);  // the PT_LOAD, covering the tail
+    for (const Phdr& p : before) phdr(p);
+    for (std::size_t i = 0; i < kPhdr; ++i) o[at + i] = load[i];
+    at += kPhdr;
+    for (const Phdr& p : after) phdr(p);
+    put(o, 56, count, 2);  // e_phnum (e_phoff stays kHeader)
     return withSections(std::move(o), extras);
 }
 

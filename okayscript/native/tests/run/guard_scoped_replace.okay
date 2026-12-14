@@ -1,0 +1,31 @@
+module guard_scoped_replace
+
+// UH-3 (design note 30.6): a Mutex variable can be replaced once the Guards of it have ended (a block of their own,
+// or moved away), and a Guard of one Mutex does not stop another variable from changing.
+import okay.sync
+
+struct Counters {
+    public sync.Mutex<long> total
+    public long runs
+}
+
+function main() {
+    var m = sync.Mutex<long>(1)
+    {
+        var g = m.Lock()
+        g.At() += 1
+        print(g.Get())             // 2
+    }
+    m = sync.Mutex<long>(10)
+    var other = sync.Mutex<long>(100)
+    var g = m.Lock()
+    other = sync.Mutex<long>(200)
+    g.At() += 5
+    print(g.Get())                 // 15
+    var h = other.Lock()
+    print(h.Get())                 // 200
+    Counters c = Counters{total = sync.Mutex<long>(7), runs = 0}
+    var t = c.total.Lock()
+    c.runs = 3                     // another field: the Mutex stays
+    print(t.Get() + c.runs)        // 10
+}

@@ -57,10 +57,12 @@ case mapping or normalization (no third-party data tables, by the project's rule
 ## Running and platforms
 
 **Which platforms can I compile for?**
-`--target linux-x64` (default on Linux), `linux-arm64` and `windows-x64`. Status: linux-x64 **Implemented**;
+`--target linux-x64` (default on Linux), `linux-arm64`, `windows-x64` and `wasm32`. Status: linux-x64 **Implemented**;
 linux-arm64 and windows-x64 **Experimental**: every test program runs for them in our own ARM64 simulator and through
 Linux stand-ins for `kernel32.dll`, and 36 programs (plus 11 C interop programs) run on real Windows and ARM64 machines in the
-`okaycodegen-run` workflow. macOS, Windows on ARM, WebAssembly, Android and iOS targets are not started. See
+`okaycodegen-run` workflow. wasm32 (WebAssembly in a browser) is **Experimental** since 2026-12-12: most test programs
+run in headless Chromium, threads included (in Web Workers), without files or sockets. macOS, Windows on ARM, Android and iOS targets are not
+started. See
 [Platform Compatibility](Platform-Compatibility).
 
 **Does a compiled program need a runtime or the C library?**
@@ -174,8 +176,8 @@ Not yet: TLS (encrypted connections), awaiting a socket from `async` code, and r
 Game scripts have no network access. See [Standard Library Reference](Standard-Library-Reference#okaynet).
 
 **What else is not there yet?**
-`const` type parameters, the `~` operator (use `^ -1`), number suffixes, the conditional operator `a ? b : c` (use
-`if` as a value), `repeat`, named arguments and properties in compiled programs, async methods, a cycle collector for
+Number suffixes, the conditional operator `a ? b : c` (use
+`if` as a value), async methods, a cycle collector for
 classes (on purpose: use `weak`). Each is refused with an error rather than half working. Plans and their order:
 [Language Development Roadmap](Language-Development-Roadmap).
 
@@ -194,8 +196,10 @@ and `tools/okayscript-vscode/` is a VS Code extension that starts it. See
 Panics print a stack trace with file, line and column. linux-x64 executables carry DWARF 5 debug information (lines,
 types, functions, parameters and local variables) and unwind tables, so gdb can stop at a line, show `info locals` and
 print a struct (build with `--no-opt` to keep every variable; tested with gdb 15.1 on 2026-12-06; see [Compiler Commands and Options](Compiler-Commands-and-Options#debugging-with-gdb)).
-`okayscript profile` lists the busiest functions and lines (Linux x86-64). Windows programs have no debug information
-yet, and an `okayscript debug` command of our own is **Planned** (stage 12). `okayscript build --ir` prints the compiler's intermediate code, `--asm` the x86-64 assembly, and `--map`
+`okayscript debug <file.okay>` builds with `--no-opt` and opens the program in gdb (Linux, with printers for `List`,
+`Map` and `string`) or in WinDbg or Visual Studio (Windows: every windows-x64 .exe gets a PDB beside it; **not yet tried
+in those debuggers**, see [okayscript debug](Compiler-Commands-and-Options#okayscript-debug)). `okayscript profile`
+lists the busiest functions and lines (Linux x86-64). `okayscript build --ir` prints the compiler's intermediate code, `--asm` the x86-64 assembly, and `--map`
 writes which functions came from which module.
 
 **Why does the compiler stop at the first error?**

@@ -1,0 +1,201 @@
+module pdf_writer
+import okay.pdf
+import okay.time
+
+// okay.pdf on every target: a document of three pages (A4, Letter, a size in points) with text in two fonts, the
+// escapes of '(' ')' '\', Latin-1 text and a character WinAnsiEncoding has not, colours, lines, a rectangle, a path, an
+// RGB and a gray image and the document information. The test reads its own output back as ISO 32000-1 7.5 describes
+// it: the header, startxref pointing at "xref", every cross-reference entry 20 bytes and pointing at "N 0 obj", every
+// stream's /Length equal to the bytes between "stream\n" and "\nendstream", /Count and the number of /Type /Page
+// objects. The expected content streams were written by hand from the operators of ISO 32000-1 8.4, 8.5 and 9.4.
+
+// The decimal number at s[i] (i moves past it); -1 when there is none.
+function Number(string_view s, ref unsigned long i) -> long {
+    long v = 0
+    unsigned long from = i
+    while (i < s.length && s[i] >= 48 && s[i] <= 57) {
+        v = v * 10 + ((s[i] - 48) as long)
+        i++
+    }
+    return if (i == from) -1 else v
+}
+
+// The offset of the first `t` in s at or after `from`, or -1.
+function FindFrom(string_view s, string_view t, unsigned long from) -> long {
+    long at = s[from..s.length].Find(t)
+    return if (at < 0) -1 else at + (from as long)
+}
+
+// How many times `t` is in `s`.
+function Count(string_view s, string_view t) -> long {
+    long n = 0
+    unsigned long from = 0
+    while (true) {
+        long at = FindFrom(s, t, from)
+        if (at < 0) {
+            return n
+        }
+        n++
+        from = (at as unsigned long) + t.length
+    }
+    return n
+}
+
+// The checks of ISO 32000-1 7.5 on the file `f`; prints what it found.
+function Check(string_view f) {
+    print($"header {f.StartsWith("%PDF-1.7\n%")} binary {f[10] >= 128 && f[11] >= 128 && f[12] >= 128 && f[13] >= 128}")
+    print($"ends with %%EOF {f.EndsWith("%%EOF\n")}")
+    // startxref
+    long sx = f.FindLast("startxref\n")
+    unsigned long i = (sx as unsigned long) + 10
+    long xref = Number(f, ref i)
+    bool xrefOk = xref > 0 && f[(xref as unsigned long)..f.length].StartsWith("xref\n")
+    print($"startxref points at xref {xrefOk}")
+    // the subsection header "0 N"
+    i = (xref as unsigned long) + 5
+    long first = Number(f, ref i)
+    i++
+    long n = Number(f, ref i)
+    i++  // the line break
+    print($"xref from {first}, {n} entries")
+    long good = 0
+    for (long k = 0; k < n; k++) {
+        string_view e = f[i..i + 20]
+        i = i + 20
+        if (k == 0) {
+            if (e == "0000000000 65535 f\r\n") {
+                good++
+            }
+            continue
+        }
+        unsigned long j = 0
+        long off = Number(e, ref j)
+        if (j != 10 || e[10..20] != " 00000 n\r\n") {
+            continue
+        }
+        string want = string($"{k} 0 obj\n")
+        if (f[(off as unsigned long)..f.length].StartsWith(want.AsStr())) {
+            good++
+        }
+    }
+    print($"entries that are right: {good}")
+    print($"trailer {f[i..f.length].StartsWith($"trailer\n<< /Size {n} /Root 1 0 R /Info 3 0 R >>".AsStr())}")
+    // every stream's length
+    long streams = 0
+    long lengthsOk = 0
+    unsigned long from = 0
+    while (true) {
+        long at = FindFrom(f, "stream\n", from)
+        if (at < 0) {
+            break
+        }
+        if (at >= 3 && f[(at as unsigned long) - 3..(at as unsigned long)] == "end") {
+            from = (at as unsigned long) + 7
+            continue
+        }
+        streams++
+        long dict = f[0..(at as unsigned long)].FindLast("/Length ")
+        unsigned long j = (dict as unsigned long) + 8
+        long length = Number(f, ref j)
+        unsigned long start = (at as unsigned long) + 7
+        unsigned long end = start + (length as unsigned long)
+        if (end + 11 <= f.length && f[end..end + 11] == "\nendstream\n") {
+            lengthsOk++
+        }
+        from = start
+    }
+    print($"streams {streams}, lengths right {lengthsOk}")
+    print($"pages: /Count {f.Find("/Count 3 >>") > 0}, page objects {Count(f, "/Type /Page /Parent")}")
+}
+
+// The content stream of page `p` (counting from 1).
+function Content(string_view f, long p) -> string_view {
+    unsigned long from = 0
+    for (long k = 0; k < p; k++) {
+        long at = FindFrom(f, "/Type /Page /Parent", from)
+        from = (at as unsigned long) + 1
+    }
+    long s = FindFrom(f, "stream\n", from)
+    long e = FindFrom(f, "\nendstream", from)
+    return f[(s as unsigned long) + 7..(e as unsigned long)]
+}
+
+function main() {
+    pdf.Document d = pdf.Document()
+    d.title = string("Test (1)")
+    d.author = string("Zoë")
+    d.SetCreated(time.FromUnix(1700000000))
+    d.AddPage(pdf.A4_WIDTH, pdf.A4_HEIGHT)
+    unsigned long missing = d.Text(72, 770, "Hello (PDF) \\ world")
+    d.SetFont(pdf.Font.TimesBold, 10.5)
+    d.SetFillColor(1, 0, 0.25)
+    missing = missing + d.Text(72, 750.5, "café €")
+    print($"characters not in WinAnsi: {missing}")
+
+    d.AddPage(pdf.LETTER_WIDTH, pdf.LETTER_HEIGHT)
+    d.SetLineWidth(2)
+    d.SetStrokeColor(0, 0, 1)
+    d.Line(10, 10, 100, 10)
+    d.Rect(20, 30, 40, 50, true, true)
+    d.MoveTo(0, 0)
+    d.LineTo(5, 0)
+    d.CurveTo(6, 1, 7, 2, 8, 3)
+    d.ClosePath()
+    d.Fill()
+
+    d.AddPage(200, 100)
+    // 2 x 1 RGB (red, blue) and 1 x 2 gray; a wrong size is refused
+    long rgb = d.AddImage(2, 1, "\xff\x00\x00\x00\x00\xff")
+    long gray = d.AddImage(1, 2, "\x00\x80", false)
+    print($"images {rgb} {gray}, wrong size {d.AddImage(2, 2, "abc")}, zero {d.AddImage(0, 1, "")}")
+    print($"draw {d.DrawImage(rgb, 10, 20, 64, 32)} {d.DrawImage(gray, 0, 0, 1.5, 3)} missing {d.DrawImage(5, 0, 0, 1, 1)}")
+    print($"pages {d.PageCount()}")
+
+    string file = d.Bytes()
+    string_view f = file.AsStr()
+    Check(f)
+    print("page 1:")
+    print(Content(f, 1))
+    print("page 2:")
+    print(Content(f, 2))
+    print("page 3:")
+    print(Content(f, 3))
+    print($"info {f.Find("3 0 obj\n<< /Title (Test \\(1\\)) /Author <FEFF005A006F00EB> /Producer (OkayScript okay.pdf) /CreationDate (D:20231114221320Z) >>") > 0}")
+    print($"fonts {f.Find("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>") > 0} {f.Find("/BaseFont /Times-Bold /Encoding /WinAnsiEncoding") > 0} {f.Find("/F1 4 0 R /F6 5 0 R") > 0}")
+    print($"image dict {f.Find("<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 6 >>") > 0} {f.Find("/Width 1 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 2 >>") > 0}")
+    print($"media boxes {f.Find("/MediaBox [0 0 595.276 841.89]") > 0} {f.Find("/MediaBox [0 0 612 792]") > 0} {f.Find("/MediaBox [0 0 200 100]") > 0}")
+
+    // numbers and escapes
+    string n = string("")
+    pdf.AppendNumber(ref n, 0.5)
+    n.Append(" ")
+    pdf.AppendNumber(ref n, -0.00001)
+    n.Append(" ")
+    pdf.AppendNumber(ref n, 3.14159)
+    n.Append(" ")
+    pdf.AppendNumber(ref n, -12)
+    print(n.AsStr())
+    string lit = string("")
+    pdf.AppendLiteral(ref lit, "a(b)c\\d\n")
+    print(lit.AsStr())
+    print(pdf.DateText(time.FromUnix(0)).AsStr())
+
+    // wrapping with Courier's one width (600 thousandths): 60 points at size 10 is 10 characters a line
+    print(pdf.TextWidth("Hello", 12, pdf.COURIER_WIDTH))
+    print(pdf.Wrap("The quick brown fox jumps over the lazy dog", 60, 10, pdf.COURIER_WIDTH).Join("|").AsStr())
+    print(pdf.Wrap("abcdefghijklmnopqrstuvwxyz ok", 60, 10, pdf.COURIER_WIDTH).Join("|").AsStr())
+    print(pdf.Wrap("a\n\nb  c", 60, 10, pdf.COURIER_WIDTH).Join("|").AsStr())
+    print(pdf.Wrap("ééééé", 18, 10, pdf.COURIER_WIDTH).Join("|").AsStr())
+    pdf.Document w = pdf.Document()
+    w.AddPage(300, 300)
+    w.SetFont(pdf.Font.Courier, 10)
+    unsigned long lost = 0
+    double below = w.TextLines(10, 100, pdf.Wrap("one two three", 30, 10, pdf.COURIER_WIDTH), 12, ref lost)
+    print($"{below} {lost} {pdf.IsCourier(pdf.Font.CourierBoldOblique)} {pdf.IsCourier(pdf.Font.Symbol)}")
+    print(Content(w.Bytes().AsStr(), 1))
+
+    // an empty document is still a valid file with no pages
+    pdf.Document e = pdf.Document()
+    string empty = e.Bytes()
+    print($"empty: {empty.AsStr().Find("/Kids [] /Count 0") > 0} {empty.AsStr().EndsWith("%%EOF\n")}")
+}

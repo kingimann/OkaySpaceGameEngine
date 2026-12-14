@@ -1,0 +1,7 @@
+// The name `is Has(v)` gives is not seen after the `if` (design note 138): natively an unknown name while compiling,
+// in the VM when the line runs.
+long? x = 5
+if (x is Has(v)) {
+    print(v)
+}
+print(v)

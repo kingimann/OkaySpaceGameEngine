@@ -77,6 +77,14 @@ void smulh(Image& im, int rd, int rn, int rm);
 void umulh(Image& im, int rd, int rn, int rm);
 void sdiv(Image& im, int rd, int rn, int rm, bool is64 = true);
 void udiv(Image& im, int rd, int rn, int rm, bool is64 = true);
+// Data processing, one source (Arm ARM C6.2: RBIT, REV, CLZ) and the rotate by a register (RORV).
+void rbit(Image& im, int rd, int rn, bool is64 = true);  // the bits in the opposite order
+void rev(Image& im, int rd, int rn, bool is64 = true);   // the bytes in the opposite order
+void clz(Image& im, int rd, int rn, bool is64 = true);   // the count of leading 0 bits (the width for 0)
+void rorv(Image& im, int rd, int rn, int rm, bool is64 = true);
+// CNT Vd.16B, Vn.16B (each byte its count of 1 bits) and ADDV Bd, Vn.16B (the sum of the 16 bytes), Arm ARM C7.2.
+void cnt16b(Image& im, int vd, int vn);
+void addv16b(Image& im, int vd, int vn);
 void lslv(Image& im, int rd, int rn, int rm, bool is64 = true);
 void lsrv(Image& im, int rd, int rn, int rm, bool is64 = true);
 void asrv(Image& im, int rd, int rn, int rm, bool is64 = true);
@@ -144,6 +152,10 @@ void adrpRel(Image& im, int rd, std::int32_t pages);
 void adrp(Image& im, int rd, const std::string& symbol);
 void addLo12(Image& im, int rd, int rn, const std::string& symbol);
 void ldrLo12(Image& im, int rt, int rn, const std::string& symbol, int size, bool signExtend = false);
+// rd = the address of this thread's copy of the thread-local `symbol` (Inst::tls), the initial-exec model of ELF for the
+// Arm 64-bit Architecture (TLS relocations): mrs rd, tpidr_el0; adrp scratch, :gottprel:symbol; ldr scratch, [scratch,
+// :gottprel_lo12:symbol] (the symbol's offset from the thread pointer, from its GOT entry); add rd, rd, scratch.
+void leaTls(Image& im, int rd, int scratch, const std::string& symbol);
 void strLo12(Image& im, int rt, int rn, const std::string& symbol, int size);
 
 // System.

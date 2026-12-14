@@ -129,8 +129,9 @@ A **test build** is a build of one branch (or tag, or commit) that the owner can
 request, without a GitHub Release and without a normal release. It exists so the owner can test unmerged work faster ("send releases directly through
 Supabase without waiting for GitHub"). It is **not** a third channel: nobody gets one unless they switch it on, and it never touches "latest" or LTS.
 
-**Who starts one.** Mostly nobody by hand: `.github/workflows/test-build-on-push.yml` dispatches one of `main` on every push to main, and one of a
-pull request's branch whenever that PR's CI run finishes green. Only when the change can alter what ships (owner, 2026-12-05): `scripts/engine_changed.py` reads the changed files, and a change of docs, tests, CI configuration or check scripts only starts no test build, so the launcher offers nothing new. For anything else, anyone who can run workflows can:
+**Who starts one.** Mostly nobody by hand: `.github/workflows/test-build-on-push.yml` dispatches one of `main` on every push to main. A green pull
+request no longer starts one by itself (owner, 2026-12-07: they piled up and made the owner's own test build wait for hours); start one
+by hand for a branch the owner should try. Only when the change can alter what ships (owner, 2026-12-05): `scripts/engine_changed.py` reads the changed files, and a change of docs, tests, CI configuration or check scripts only starts no test build, so the launcher offers nothing new. For anything else, anyone who can run workflows can:
 
 ```bash
 gh workflow run dev-build.yml --ref main -f ref=claude/walk-vs-run -f note="try the new run speed"

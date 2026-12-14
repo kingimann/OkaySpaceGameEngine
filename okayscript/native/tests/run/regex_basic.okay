@@ -1,0 +1,217 @@
+module regex_basic
+import okay.regex
+import okay.os
+
+// okay.regex (design note 121): a pattern compiled once and run in time linear in the text (a Thompson automaton run
+// in step, every thread on the same character; no backtracking). Each case's answer was worked out by hand from the
+// rules in the module's header: leftmost-first (the first alternative and the greedy choice win when both match at the
+// same start), the last iteration of a repeated group keeps its capture, `.` and negated classes take a whole UTF-8
+// character, FindAll skips an empty match right where the previous match ended. The pathological patterns at the end
+// would take 2^n steps in a backtracking matcher; here each is one pass. The refused patterns print the byte where
+// the mistake is and why.
+
+// "s..e g0|g1|..." for the first match, "-" for a group that took no part, or "none".
+function Find(string_view pattern, string_view text) {
+    try {
+        regex.Regex r = try regex.Compile(pattern)
+        regex.Captures c = regex.Captures()
+        if (!r.Find(text, ref c)) {
+            print($"find /{pattern}/ \"{text}\": none")
+            return
+        }
+        string groups = string("")
+        for (unsigned long g = 0; g < c.Count(); g++) {
+            if (g > 0) {
+                groups.Append("|")
+            }
+            if (c.Found(g)) {
+                groups.Append(c.Text(text, g))
+            } else {
+                groups.Append("-")
+            }
+        }
+        print($"find /{pattern}/ \"{text}\": {c.Start(0)}..{c.End(0)} {groups.AsStr()}")
+    } catch (regex.PatternError e) {
+        print($"find /{pattern}/: {regex.Describe(e).AsStr()}")
+    }
+}
+
+function Whole(string_view pattern, string_view text) {
+    try {
+        regex.Regex r = try regex.Compile(pattern)
+        print($"match /{pattern}/ \"{text}\": {r.Match(text)}")
+    } catch (regex.PatternError e) {
+        print($"match /{pattern}/: {regex.Describe(e).AsStr()}")
+    }
+}
+
+function All(string_view pattern, string_view text) {
+    try {
+        regex.Regex r = try regex.Compile(pattern)
+        List<regex.Captures> all = r.FindAll(text)
+        string out = string("")
+        for (unsigned long i = 0; i < all.Length(); i++) {
+            out.Append($" {all.Get(i).Start(0)}..{all.Get(i).End(0)}")
+        }
+        print($"all /{pattern}/ \"{text}\":{out.AsStr()}")
+    } catch (regex.PatternError e) {
+        print($"all /{pattern}/: {regex.Describe(e).AsStr()}")
+    }
+}
+
+function Replace(string_view pattern, string_view text, string_view with) {
+    try {
+        regex.Regex r = try regex.Compile(pattern)
+        print($"replace /{pattern}/ \"{text}\" with \"{with}\": \"{r.Replace(text, with).AsStr()}\" first \"{r.ReplaceFirst(text, with).AsStr()}\"")
+    } catch (regex.PatternError e) {
+        print($"replace /{pattern}/: {regex.Describe(e).AsStr()}")
+    }
+}
+
+function Bad(string_view pattern) {
+    try {
+        regex.Regex r = try regex.Compile(pattern)
+        print($"bad /{pattern}/: compiled ({r.Groups()} groups)")
+    } catch (regex.PatternError e) {
+        print($"bad /{pattern}/: {regex.Describe(e).AsStr()}")
+    }
+}
+
+function main() {
+    // literals, the dot, classes
+    Find("abc", "xxabcxx")
+    Find("a.c", "abc a")
+    Find("a.c", "a\nc")
+    Find("[a-c]+", "xxbcaay")
+    Find("[^0-9]+", "123abc456")
+    Find("\\d+", "ab 2024-12")
+    Find("\\w+", "  hello_9 world")
+    Find("\\s+", "a  b")
+    Find("\\D+", "12ab34")
+    Find("\\W+", "ab, cd")
+    Find("\\S+", "  xy z")
+    Find("[]a]+", "x]a]")
+    Find("[a-]+", "b-a-")
+    Find("[\\d.]+", "v1.25")
+    Find("[^\\s]+", " ab ")
+    Find("\\x41", "zA")
+    Find("\\.\\*\\+\\?\\(\\)\\[\\]\\{\\}\\|\\^\\$\\\\", "x.*+?()[]{}|^$\\")
+    // anchors and word boundaries
+    Find("^ab", "ab ab")
+    Find("^ab", "cab")
+    Find("ab$", "ab ab")
+    Find("^$", "")
+    Find("^$", "a")
+    Find("\\bcat\\b", "concat cat")
+    Find("\\Bcat", "cat concat")
+    // groups, alternation, leftmost-first
+    Find("(\\w+)@(\\w+)\\.com", "mail bob@site.com now")
+    Find("(?:ab)+(c)", "xababcx")
+    Find("cat|dog|bird", "hotdog")
+    Find("a|ab", "ab")
+    Find("ab|a", "ab")
+    Find("(a)|b", "b")
+    Find("(a|b)*c", "abac")
+    Find("(a*)*b", "aaab")
+    Find("x(y(z))?", "xyz")
+    Find("x(y(z))?", "xy")
+    // greedy and lazy, counts
+    Find("a.*b", "aXbYb")
+    Find("a.*?b", "aXbYb")
+    Find("a+?", "aaa")
+    Find("a??b", "ab")
+    Find("a{3}", "aaaa")
+    Find("a{2,}", "aaaa")
+    Find("a{1,2}", "aaa")
+    Find("a{1,2}?", "aaa")
+    Find("x{0}y", "xy")
+    Find("(ab){2}", "abababx")
+    Find("(ab){2,}?", "abababx")
+    // whole characters: `.` and negated classes take a whole UTF-8 character, a literal one is matched whole
+    Find(".", "é")
+    Find("[^a]", "aé")
+    Find("é+", "xééy")
+    Find("a\\W", "aé")
+    // the whole text
+    Whole("\\d{3}-\\d{4}", "555-1234")
+    Whole("\\d{3}-\\d{4}", "555-12345")
+    Whole("\\d{3}-\\d{4}", "x555-1234")
+    Whole("a|ab", "ab")
+    Whole("", "")
+    Whole("(a|b)*", "abba")
+    // every match
+    All("\\d+", "a1b22c333")
+    All("a*", "baaac")
+    All("x", "abc")
+    All("", "ab")
+    // replacing
+    Replace("(\\w+)@(\\w+)", "bob@site, amy@home", "$2 at $1")
+    Replace("a*", "baac", "-")
+    Replace("o", "foo boo", "0")
+    Replace("(\\d)", "a1b2", "<$$${1}0>")
+    Replace("(x)?y", "y", "[$1|$9|$]")
+
+    // pathological for a backtracking matcher: no `b`, so a backtracker tries every way to split the a's
+    string many = string("")
+    for (int i = 0; i < 20000; i++) {
+        many.Append("a")
+    }
+    long started = os.MonotonicNs()
+    try {
+        regex.Regex r1 = try regex.Compile("(a*)*b")
+        regex.Regex r2 = try regex.Compile("(a|aa)+$")
+        regex.Regex r3 = try regex.Compile("(a+)+b")
+        regex.Regex r4 = try regex.Compile("(?:a?){30}a{30}")
+        regex.Captures c = regex.Captures()
+        print($"(a*)*b on 20000 a's: {r1.Find(many.AsStr(), ref c)}")
+        print($"(a|aa)+$ on 20000 a's: {r2.Match(many.AsStr())}")
+        many.Append("c")
+        print($"(a+)+b on 20000 a's and c: {r3.Find(many.AsStr(), ref c)}")
+        print($"(?:a?){{30}}a{{30}} on 30 a's: {r4.Match(many.AsStr()[0..30])}")
+    } catch (regex.PatternError e) {
+        print(regex.Describe(e).AsStr())
+    }
+    // far under a second here; the ARM64 simulator is about 100 times slower, so the limit is loose
+    print($"in time: {os.MonotonicNs() - started < 60000000000}")
+
+    // refused patterns: the byte (from 0) and why
+    Bad("a**")
+    Bad("a*??")
+    Bad("*a")
+    Bad("a|*")
+    Bad("(*)")
+    Bad("^*")
+    Bad("(ab")
+    Bad("a(b(c)")
+    Bad("ab)")
+    Bad("[ab")
+    Bad("[z-a]")
+    Bad("[é]")
+    Bad("a{3,2}")
+    Bad("a{1001}")
+    Bad("a{")
+    Bad("a{2")
+    Bad("a{,2}")
+    Bad("\\1")
+    Bad("\\q")
+    Bad("ab\\")
+    Bad("\\xZZ")
+    Bad("(?=a)")
+    Bad("(a{1000}){1000}")
+    string deep = string("")
+    for (int i = 0; i < 300; i++) {
+        deep.Append("(")
+    }
+    Bad(deep.AsStr())
+    string longPattern = string("")
+    for (int i = 0; i < 20000; i++) {
+        longPattern.Append("a")
+    }
+    try {
+        regex.Regex r = try regex.Compile(longPattern.AsStr())
+        print($"a 20000-byte pattern: compiled ({r.Groups()} groups)")
+    } catch (regex.PatternError e) {
+        print($"a 20000-byte pattern: {regex.Describe(e).AsStr()}")
+    }
+    Bad("(a)(?:b)((c)|d)")
+}

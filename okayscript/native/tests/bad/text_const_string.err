@@ -1,0 +1,1 @@
+bad/text_const_string.okay:3:7: error OS2002: a constant is a number, a bool, a char or a string_view, not string

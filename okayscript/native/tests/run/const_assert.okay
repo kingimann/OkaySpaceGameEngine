@@ -1,0 +1,86 @@
+module const_assert
+
+// design note 116.4: `const assert(condition, "message")` is checked while compiling and leaves nothing in the
+// program. At module level, in a function, and in a generic (checked for each instance it is made for).
+
+struct Header {
+    public unsigned int magic
+    public unsigned short version
+    public unsigned short flags
+}
+
+@packed
+struct Wire {
+    public unsigned char tag
+    public unsigned int length
+}
+
+const int LIMIT = 64
+const int SLOTS = LIMIT / 8
+
+const assert(LIMIT % 8 == 0, "LIMIT must be a multiple of 8")
+const assert(SizeOf<Header>() == 8, "Header is 8 bytes in the file format")
+const assert(SizeOf<Wire>() == 5, "Wire is packed")
+const assert(SLOTS == 8 && LIMIT > SLOTS, "8 slots")
+const assert(IsPowerOfTwo(LIMIT), "LIMIT must be a power of two")   // a function, run while compiling
+const assert(Later() == 7)                                           // no message; a function declared further down
+
+function IsPowerOfTwo(int n) -> bool {
+    int bits = 0
+    int v = n
+    while (v > 0) {
+        bits += v & 1
+        v >>= 1
+    }
+    return bits == 1
+}
+
+function Later() -> int {
+    return 7
+}
+
+// a value of at most one machine word, any type
+function Small<T>(T v) -> T {
+    const assert(SizeOf<T>() <= 8, "Small takes values of at most 8 bytes")
+    return v
+}
+
+struct Pair<T> {
+    public T a
+    public T b
+
+    public function First(this) -> T {
+        const assert(SizeOf<T>() >= 1, "a Pair holds values")
+        return a
+    }
+}
+
+function Checked(int n) -> int {
+    const assert(LIMIT >= 64, "the table below has 64 entries")
+    if (n > 0) {
+        const assert(SizeOf<int>() == 4, "int is 4 bytes on every target")
+    }
+    return n + LIMIT
+}
+
+// only the block `when` chooses is checked
+function Width<T>(T v) -> int {
+    when T == double {
+        const assert(SizeOf<T>() == 8, "a double is 8 bytes")
+        return 8
+    } else {
+        const assert(SizeOf<T>() <= 4, "the rest are small here")
+        return 4
+    }
+}
+
+function main() {
+    print(Small(5))
+    print(Small<unsigned char>(200))
+    print(Small(2.5))
+    Pair<int> p = Pair<int> { a = 3, b = 4 }
+    print(p.First())
+    print(Checked(1))
+    print(SLOTS)
+    print(Width(1.5) + Width(7))
+}

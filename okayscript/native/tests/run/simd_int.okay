@@ -1,6 +1,6 @@
 module simd_int
 
-import okay.math
+
 
 // Every integer vector type and operation of design note 61. Each result is printed as a mix of its lanes
 // (h = h * 1000003 + lane, as unsigned long, wrapping), so one line stands for all lanes; Sum, Any, All and == print

@@ -1,0 +1,1 @@
+bad/bit_not_char.okay:4:11: error OS2012: `~` needs a whole number, found char

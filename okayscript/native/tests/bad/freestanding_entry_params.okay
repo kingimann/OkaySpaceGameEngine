@@ -1,0 +1,5 @@
+module b
+
+function Start(int n) -> int {
+    return n
+}

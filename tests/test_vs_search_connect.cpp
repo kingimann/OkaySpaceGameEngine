@@ -57,7 +57,7 @@ int main() {
     Show("move", move); Show("jump", jump); Show("score", score); Show("wait", wait); Show("say", say);
     Show("sound", sound); Show("spawn", spawn); Show("scene", scene);
     CHECK(!move.empty() && VsIsStarter(move[0].d->type));
-    CHECK(InTop(move, "Translate", 3) || InTop(move, "MoveTowards", 3));
+    CHECK(InTop(move, "MoveByXYZ", 3) || InTop(move, "MoveTowards", 3));
     CHECK(InTop(jump, "GlJump", 5));
     CHECK(InTop(score, "ScoreAdd", 5));
     CHECK(InTop(wait, "Delay", 5) || InTop(wait, "Wait", 5));
@@ -230,12 +230,12 @@ int main() {
     // ---- Old Show / Hide, Move and Turn nodes become the merged blocks when the editor loads a graph (nothing wired in).
     {
         VsEditGraph g;
-        g.fromText("node 1 SetActive self\ndefault 1 0 0\nnode 2 Translate\ndefault 2 0 1\ndefault 2 1 2\ndefault 2 2 3\n"
-                   "node 3 Rotate\ndefault 3 0 90\nnode 4 Translate\nnode 5 Const 3\ndata 4 0 5 0\nexec 2 0 3\n");
+        g.fromText("node 1 SetOn self\ndefault 1 0 0\nnode 2 MoveByXYZ\ndefault 2 0 1\ndefault 2 1 2\ndefault 2 2 3\n"
+                   "node 3 Rotate\ndefault 3 0 90\nnode 4 MoveByXYZ\nnode 5 Const 3\ndata 4 0 5 0\nexec 2 0 3\n");
         CHECK(g.find(1)->type == "QbShowHide" && g.find(1)->pinDefault[0] == "0");
         CHECK(g.find(2)->type == "QbMoveTurnResize" && g.find(2)->pinDefault[1] == "1,2,3");
         CHECK(g.find(3)->type == "QbMoveTurnResize" && g.find(3)->pinDefault[0] == "Rotate");
-        CHECK(g.find(4)->type == "Translate");           // a value is wired in: left as it was
+        CHECK(g.find(4)->type == "MoveByXYZ");           // a value is wired in: left as it was
         CHECK(g.execLinks.size() == 1);                  // the flow wire survives
         // Names: a shared name is listed once, bare.
         VsEditGraph n;

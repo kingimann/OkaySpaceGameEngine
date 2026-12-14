@@ -1,0 +1,8 @@
+module ini_read_without_try
+import okay.ini
+
+// design note 173: Read can fail with a ReadError (a line that is not a setting), so it needs try or catch (OS2090)
+function main() {
+    var cfg = ini.Read("a = 1")
+    print(cfg.Get("", "a"))
+}

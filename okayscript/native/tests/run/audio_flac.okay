@@ -1,0 +1,57 @@
+import okay.audio
+import okay.audio.flac
+
+// okay.audio.flac (the engine's FLAC decoder, moved into the library): a FLAC file written byte by byte from RFC 9639
+// (the fLaC marker, a STREAMINFO block for 8000 Hz, one channel, 16 bits, 4 samples, and one frame: sync code, block
+// size 4 from the 8-bit field, CRC-8 0xB2, a verbatim subframe, CRC-16 0x1C7F, both CRCs worked out from the RFC's
+// polynomials) read back, and damaged copies refused. The samples are the 16-bit ones over 32768.
+
+function Show(audio.Sound s) -> string {
+    string out = string($"{s.channels} ch {s.sampleRate} Hz {s.Frames()} frames:")
+    foreach (v in s.samples.Items()) { out.Append($" {v:.6}") }
+    return out
+}
+
+function TryRead(string_view name, string_view bytes) {
+    try {
+        var s = try flac.ReadFlac(bytes)
+        print($"{name}: {Show(s)}")
+    } catch (audio.AudioError e) {
+        print($"{name}: {audio.Describe(e)}")
+    }
+}
+
+function Bytes(ref string b, unsigned long[] v) {
+    foreach (x in v) { b.PushByte(x as unsigned char) }
+}
+
+function Part(string_view s, unsigned long a, unsigned long b) -> string {
+    string out = string("")
+    for (unsigned long i = a; i < b; i++) { out.PushByte(s[i]) }
+    return out
+}
+
+function main() {
+    string f = string("fLaC")
+    unsigned long[4] blockHead = [0x80, 0, 0, 34]   // the last metadata block, STREAMINFO, 34 bytes
+    Bytes(ref f, blockHead)
+    unsigned long[10] sizes = [0, 4, 0, 4, 0, 0, 0, 0, 0, 0]   // block sizes 4 and 4, frame sizes unknown
+    Bytes(ref f, sizes)
+    unsigned long[8] word = [0x01, 0xF4, 0x00, 0xF0, 0x00, 0x00, 0x00, 0x04]   // 8000 Hz, 1 channel, 16 bits, 4 samples
+    Bytes(ref f, word)
+    for (int i = 0; i < 16; i++) { f.PushByte(0) }   // MD5 not given
+    unsigned long[17] frame = [0xFF, 0xF8, 0x60, 0x08, 0x00, 0x03, 0xB2, 0x02, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00,
+                               0x7F, 0xFF, 0x1C]
+    Bytes(ref f, frame)
+    f.PushByte(0x7F)
+    print($"file: {f.Length()} bytes")
+    TryRead("flac", f.AsStr())
+    TryRead("empty", "")
+    TryRead("not flac", "RIFF0000WAVE")
+    TryRead("metadata cut", Part(f, 0, 20).AsStr())
+    string bad = Part(f, 0, f.Length() - 1)
+    bad.PushByte(0x7E)   // the CRC-16 wrong: the frame is skipped, and no frame is left
+    TryRead("crc-16 wrong", bad.AsStr())
+    unsigned char[6] head = [0xFF, 0xF8, 0x60, 0x08, 0x00, 0x03]
+    print($"crc-8 of the frame header {flac.Crc8(head):x}")
+}

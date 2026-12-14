@@ -1,0 +1,11 @@
+// A struct that implements Solid needs Shape's methods too (OS2063)
+interface Shape {
+    function Area(this) -> double
+}
+interface Solid : Shape {
+    function Volume(this) -> double
+}
+struct Box : Solid {
+    public function Volume(this) -> double { return 1.0 }
+}
+print(1)

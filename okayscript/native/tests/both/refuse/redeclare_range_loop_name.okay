@@ -1,0 +1,5 @@
+// `for i in a..b` may not hide a variable either (OS2004, design note 144).
+long i = 1
+for i in 0..2 {
+    print(i)
+}

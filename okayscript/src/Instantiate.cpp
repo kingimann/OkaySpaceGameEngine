@@ -12,11 +12,12 @@ template class BasicInterpreter<Value>;
 unsigned char TypeKind(const std::string& t) {
     // The C++-style names (owner, 2026-12-04): `signed char`, `unsigned int` ... are two words; the parser gives the
     // whole name here, and DeclKindAhead also asks for `signed` / `unsigned` alone (a whole number, whatever follows).
+    // Each number type has its own kind (2026-12-08); the engine's rules read them through CoarseKind.
     static const std::unordered_map<std::string, unsigned char> k = {
-        {"int", KInt}, {"long", KInt}, {"short", KInt}, {"signed", KInt}, {"unsigned", KInt},
-        {"signed char", KInt}, {"unsigned char", KInt}, {"unsigned short", KInt}, {"unsigned int", KInt},
-        {"unsigned long", KInt},
-        {"float", KFloat}, {"double", KFloat},
+        {"int", KI32}, {"long", KI64}, {"short", KI16}, {"signed", KInt}, {"unsigned", KInt},
+        {"signed char", KI8}, {"unsigned char", KU8}, {"unsigned short", KU16}, {"unsigned int", KU32},
+        {"unsigned long", KU64},
+        {"float", KF32}, {"double", KF64}, {"char", KChar},
         {"bool", KBool}, {"string", KString}, {"string_view", KString}};
     auto it = k.find(t);
     return it == k.end() ? (unsigned char)KAny : it->second;
@@ -38,9 +39,17 @@ std::string RemovedTypeMessage(const std::string& w) {
     const char* now = RemovedTypeWord(w);
     return "`" + w + "` is not a type in OkayScript any more: write `" + (now ? now : "?") + "`";
 }
-const char* KindName(unsigned char k) {
-    switch (k & 0x0F) { case KInt: return "an int"; case KFloat: return "a float"; case KBool: return "a bool";
-                        case KString: return "a string"; default: return "a variable"; }
+const char* KindName(unsigned char k, bool exact) {
+    if (exact) {
+        switch (k & 0x0F) {
+            case KI8: return "a signed char"; case KI16: return "a short"; case KI32: return "an int";
+            case KI64: return "a long"; case KU8: return "an unsigned char"; case KU16: return "an unsigned short";
+            case KU32: return "an unsigned int"; case KU64: return "an unsigned long"; case KF32: return "a float";
+            case KF64: return "a double"; case KChar: return "a char"; default: break;
+        }
+    }
+    switch (CoarseKind(k)) { case KInt: return "an int"; case KFloat: return "a float"; case KBool: return "a bool";
+                             case KString: return "a string"; default: return "a variable"; }
 }
 
 std::string Arity::Describe() const {

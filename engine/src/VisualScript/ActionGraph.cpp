@@ -18,8 +18,8 @@ void ActionTriggerToEvent(int trigger, const std::string& key, std::string& type
         case T::OnCollision:      type = "OnCollision"; break;
         case T::OnClick:          type = "OnClick"; break;
         case T::OnMessage:        type = "OnEvent"; arg = key.empty() ? "Event" : key; break;
-        case T::OnTriggerEnter:   type = "OnTrigger"; break;
-        case T::OnTriggerExit:    type = "OnTriggerExit"; break;
+        case T::OnTriggerEnter:   type = "OnOverlapBegin"; break;
+        case T::OnTriggerExit:    type = "OnOverlapEnd"; break;
         case T::OnMouseEnter:     type = "OnMouseEnter"; break;
         case T::OnMouseExit:      type = "OnMouseExit"; break;
         case T::OnMouseDown:      type = "OnMouseDown"; break;
@@ -29,7 +29,7 @@ void ActionTriggerToEvent(int trigger, const std::string& key, std::string& type
         case T::OnCollisionStay:  type = "OnCollisionStay"; break;
         case T::OnInterval:       type = "OnTimer"; arg = key.empty() ? "1" : key; break;
         case T::OnLateUpdate:     type = "OnLateUpdate"; break;
-        case T::OnTriggerStay:    type = "OnTriggerStay"; break;
+        case T::OnTriggerStay:    type = "OnOverlapContinue"; break;
         default:                 type = "OnStart"; break;
     }
 }
@@ -80,11 +80,11 @@ void EmitHandler(Writer& w, int trigger, const std::string& key, bool once,
     const float dx = 250.0f;
     float x = 40.0f;
     int ev = w.node(type, arg, x, y);
-    if (type == "OnStart" || type == "OnUpdate" || type == "OnCollision" || type == "OnTrigger" ||
-        type == "OnClick" || type == "OnCollisionExit" || type == "OnTriggerExit" ||
+    if (type == "OnStart" || type == "OnUpdate" || type == "OnCollision" || type == "OnOverlapBegin" ||
+        type == "OnClick" || type == "OnCollisionExit" || type == "OnOverlapEnd" ||
         type == "OnMouseEnter" || type == "OnMouseExit" || type == "OnMouseDown" || type == "OnMouseUp" ||
         type == "OnMouseOver" || type == "OnCollisionStay" || type == "OnLateUpdate" ||
-        type == "OnTriggerStay")
+        type == "OnOverlapContinue")
         w.o << "entry " << type << ' ' << ev << "\n";
     else if (type == "OnEvent") w.o << "entry OnEvent:" << Token(arg) << ' ' << ev << "\n";
     else w.o << "entry " << type << ':' << Token(arg) << ' ' << ev << "\n";

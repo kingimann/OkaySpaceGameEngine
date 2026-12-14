@@ -1,4 +1,6 @@
 #include "okay/AntiCheat/CheatDetect.hpp"
+#include "okay/Core/NumberParse.hpp"
+#include "okay/Core/SafeCast.hpp"
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -22,15 +24,17 @@ const char* const kActionNames[] = {"none", "log", "flag", "rate_limit", "shadow
 
 float Ratio(float a, float b) { return b > 1e-6f ? a / b : 1.0f; }
 // For counts that can be off by orders of magnitude (currency, damage): one wild value must not count as a hundred small ones.
-float LogSev(float ratio) { return ratio <= 1.0f ? 1.0f : 1.0f + 0.5f * std::log10(ratio); }
+// The logarithm is taken in double and rounded once to a float: the C libraries' float log10f are not all correctly
+// rounded (glibc's and Microsoft's differ in the last bit), so a severity, and the risk it adds, would differ by platform.
+float LogSev(float ratio) { return ratio <= 1.0f ? 1.0f : 1.0f + 0.5f * (float)std::log10((double)ratio); }
 bool Finite(const Vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 float HDist(const Vec3& a, const Vec3& b) { const float dx = a.x - b.x, dz = a.z - b.z; return std::sqrt(dx * dx + dz * dz); }
 
+// strtof's rules through the engine's own reader (numparse::ReadFloat), so a setting reads the same on every C runtime.
 bool ParseF(const std::string& v, float& out) {
     if (v.empty()) return false;
-    char* end = nullptr;
-    const float f = std::strtof(v.c_str(), &end);
-    if (end != v.c_str() + v.size() || !std::isfinite(f) || f < 0.0f || f > 1e9f) return false;
+    float f = 0.0f;
+    if (numparse::ReadFloat(v, f) != v.size() || !std::isfinite(f) || f < 0.0f || f > 1e9f) return false;
     out = f; return true;
 }
 bool ParseI(const std::string& v, int& out) {
@@ -445,7 +449,7 @@ void CheatDetector::OnPress(std::uint32_t peer, int button, double pressTime, do
         // lower spread = stronger evidence (a spread of 0 counts as severity 2)
         const float sev = 1.0f + (settings.regularityMaxCv - cv) / std::max(settings.regularityMaxCv, 1e-6f);
         Raise(peer, p, DetectKind::InputRegularity, t, cv, settings.regularityMaxCv, sev,
-              "button " + std::to_string(button) + " pressed " + std::to_string(n) + " times, gap " + std::to_string((int)(mean * 1000.0)) + " ms, spread " + std::to_string((int)(cv * 1000.0) / 10.0).substr(0, 4) + "%", false);   // the run of presses is the confirmation
+              "button " + std::to_string(button) + " pressed " + std::to_string(n) + " times, gap " + std::to_string(SafeInt(mean * 1000.0)) + " ms, spread " + std::to_string(SafeInt(cv * 1000.0) / 10.0).substr(0, 4) + "%", false);   // the run of presses is the confirmation
         pr.times.clear(); pr.times.push_back(pressTime);   // a new run has to build up again
     }
 }
@@ -538,7 +542,7 @@ void CheatDetector::OnMove(std::uint32_t peer, const std::string& subject, const
         tr.budget = std::min(cap, tr.budget + refill * (float)dt);
         const float teleportAt = refill * (float)dt + cap + settings.teleportDistance;
         if (hd > teleportAt) {
-            Raise(peer, p, DetectKind::Teleport, t, hd, teleportAt, Ratio(hd, teleportAt), "moved " + std::to_string((int)hd) + " units in " + std::to_string((int)(dt * 1000.0)) + " ms", false);
+            Raise(peer, p, DetectKind::Teleport, t, hd, teleportAt, Ratio(hd, teleportAt), "moved " + std::to_string((int)hd) + " units in " + std::to_string(SafeInt(dt * 1000.0)) + " ms", false);
             tr.budget = 0.0f;
         } else if (hd > tr.budget + 0.05f) {
             Raise(peer, p, DetectKind::SpeedBurst, t, hd, tr.budget, Ratio(hd, tr.budget + 0.25f), "faster than the travel budget", true);
@@ -691,7 +695,7 @@ void CheatDetector::OnShot(std::uint32_t peer, const ShotEvent& s) {
     if (w && w->maxDamage > 0.0f && std::isfinite(s.damage)) {
         const float allowed = w->maxDamage * (s.headshot ? std::max(w->headMultiplier, 1.0f) : 1.0f) * 1.02f;
         if (s.damage > allowed)
-            Raise(peer, p, DetectKind::DamageExceeds, t, s.damage, allowed, LogSev(Ratio(s.damage, allowed)), "damage " + std::to_string((int)s.damage) + " with " + s.weapon, false);
+            Raise(peer, p, DetectKind::DamageExceeds, t, s.damage, allowed, LogSev(Ratio(s.damage, allowed)), "damage " + std::to_string(SafeInt(s.damage)) + " with " + s.weapon, false);
     }
     if (w && w->maxRange > 0.0f && s.distance > w->maxRange * 1.05f)
         Raise(peer, p, DetectKind::HitOutOfReach, t, s.distance, w->maxRange, Ratio(s.distance, w->maxRange), "beyond the weapon's range", true);
@@ -791,7 +795,7 @@ void CheatDetector::OnClaimedValue(std::uint32_t peer, const std::string& key, f
     }
     if (excess > allowed && !InGrace(p, t))
         Raise(peer, p, DetectKind::EconomyDelta, t, excess, std::max(allowed, 1.0f), LogSev(Ratio(excess, std::max(allowed, 1.0f))),
-              key + " rose by " + std::to_string((long long)excess) + " with no cause", false);
+              key + " rose by " + std::to_string(SafeInt64(excess)) + " with no cause", false);
     e->second = value;          // follow the claim: one jump is one record
     p.expectedT[key] = t;
 }
@@ -834,7 +838,7 @@ void CheatDetector::OnAbility(std::uint32_t peer, const std::string& name, doubl
         const float gap = (float)(t - last->second);
         const float need = d->cooldownSeconds * (1.0f - settings.cooldownTolerance) - PingSlack(p);
         if (gap < need)
-            Raise(peer, p, DetectKind::CooldownBypass, t, gap, need, Ratio(need, std::max(gap, 0.05f)), name + " used again after " + std::to_string((int)(gap * 1000.0f)) + " ms", true);
+            Raise(peer, p, DetectKind::CooldownBypass, t, gap, need, Ratio(need, std::max(gap, 0.05f)), name + " used again after " + std::to_string(SafeInt(gap * 1000.0f)) + " ms", true);
     }
     if (p.abilityLast.size() < 128 || last != p.abilityLast.end()) p.abilityLast[name] = t;
 }
@@ -942,7 +946,7 @@ void CheatDetector::OnClock(std::uint32_t peer, double clientSeconds, double t) 
     p.clockC0 = clientSeconds; p.clockS0 = t;
     if (p.clockBad >= 3)
         Raise(peer, p, DetectKind::TimeManipulation, t, (float)std::fabs(rate - 1.0), settings.clockDrift,
-              Ratio((float)std::fabs(rate - 1.0), settings.clockDrift), "game clock runs at " + std::to_string((int)(rate * 100.0)) + "% of real time", false);
+              Ratio((float)std::fabs(rate - 1.0), settings.clockDrift), "game clock runs at " + std::to_string(SafeInt(rate * 100.0)) + "% of real time", false);
 }
 
 void CheatDetector::OnViolation(std::uint32_t peer, const std::string& what, const std::string& detail, double t, float scale) {
@@ -1202,7 +1206,8 @@ struct JReader {
             if (j == e0) return Fail("bad number");
         }
         if (j - i > 40) return Fail("number too long");
-        const double d = std::strtod(s.substr(i, j - i).c_str(), nullptr);
+        double d = 0.0;
+        numparse::ReadDouble(std::string_view(s).substr(i, j - i), d);   // the grammar was checked above
         if (!std::isfinite(d) || std::fabs(d) > 1e15) return Fail("number out of range");
         v.type = JVal::Num; v.n = d; i = j;
         return true;

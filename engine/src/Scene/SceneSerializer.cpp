@@ -488,6 +488,7 @@ std::string SceneSerializer::Serialize(const Scene& scene) {
                 << " " << rs.probes.origin.z << " " << rs.probes.nx << " " << rs.probes.ny << " " << rs.probes.nz << " " << rs.probes.sh.size();
             for (float v : rs.probes.sh) out << " " << v;
             out << "\n";
+            if (!rs.probes.realtime) out << "probegridgpu 0\n";   // after probegrid, which replaces the grid when read (default on)
         }
         // Fog modes, the procedural sky, post-processing and weather: each an
         // append-only record of its own, written only when it differs from the
@@ -503,6 +504,11 @@ std::string SceneSerializer::Serialize(const Scene& scene) {
                 rs.cloudSpeed != d.cloudSpeed || rs.cloudScale != d.cloudScale)
                 out << "skyproc " << rs.skyMode << " " << rs.skySunDisc << " " << rs.skySunHalo << " " << rs.skyHaze << " "
                     << rs.cloudCover << " " << rs.cloudDensity << " " << rs.cloudSpeed << " " << rs.cloudScale << "\n";
+            if (rs.skyAtmosphere != d.skyAtmosphere || rs.skySunStrength != d.skySunStrength ||
+                rs.skyGroundAlbedo.r != d.skyGroundAlbedo.r || rs.skyGroundAlbedo.g != d.skyGroundAlbedo.g ||
+                rs.skyGroundAlbedo.b != d.skyGroundAlbedo.b)
+                out << "skyair " << (rs.skyAtmosphere ? 1 : 0) << " " << rs.skySunStrength << " " << rs.skyGroundAlbedo.r << " "
+                    << rs.skyGroundAlbedo.g << " " << rs.skyGroundAlbedo.b << "\n";
             const auto& p = rs.post; const auto& q = d.post;
             auto same3 = [](const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
             const bool postDefault =
@@ -528,6 +534,19 @@ std::string SceneSerializer::Serialize(const Scene& scene) {
             // Newer quality settings live on their own line so older files and older readers are unaffected.
             if (p.bloomSoftness != q.bloomSoftness || p.ssaoPower != q.ssaoPower)
                 out << "postq " << p.bloomSoftness << " " << p.ssaoPower << "\n";
+            // The camera effects (OkayRenderer), key=value so later ones add keys.
+            if (p.autoExposure != q.autoExposure || p.exposureCompensation != q.exposureCompensation ||
+                p.adaptationSpeed != q.adaptationSpeed || p.gradingLut != q.gradingLut || p.lutStrength != q.lutStrength ||
+                p.dofFStop != q.dofFStop || p.dofFocalLength != q.dofFocalLength || p.dofSensorHeight != q.dofSensorHeight ||
+                p.motionBlur != q.motionBlur || p.motionBlurShutter != q.motionBlurShutter || p.filmGrain != q.filmGrain ||
+                p.grainSize != q.grainSize || p.lensFlare != q.lensFlare || p.lensFlareStrength != q.lensFlareStrength) {
+                out << "postcam";
+                KvOut{out}.b("ae", p.autoExposure)("aeEv", p.exposureCompensation)("aeSpeed", p.adaptationSpeed)
+                    .str("lut", p.gradingLut)("lutStr", p.lutStrength)("fstop", p.dofFStop)("focal", p.dofFocalLength)
+                    ("sensor", p.dofSensorHeight).b("mblur", p.motionBlur)("shutter", p.motionBlurShutter)("grain", p.filmGrain)
+                    ("grainSize", p.grainSize).b("flare", p.lensFlare)("flareStr", p.lensFlareStrength);
+                out << "\n";
+            }
             const auto& w = rs.weather; const auto& dw = d.weather;
             if (w.preset != dw.preset || w.intensity != dw.intensity || w.fade != dw.fade ||
                 !same3(w.wind, dw.wind) || !w.thunderSound.empty())
@@ -559,7 +578,13 @@ std::string SceneSerializer::Serialize(const Scene& scene) {
     };
     std::unordered_map<const GameObject*, int> indexOf;
     indexOf.reserve(objs.size());
-    for (std::size_t i = 0; i < objs.size(); ++i) indexOf[objs[i].get()] = (int)i;
+    // Numbered over the written objects only: with the scene's own positions a skipped object (a plant layer's chunks,
+    // a generated rig) left a gap, so a scene read back from this text was numbered differently and wrote a different
+    // text, and the editor could not redo a step over it (undo and redo replay the scene as text).
+    {
+        int next = 0;
+        for (std::size_t i = 0; i < objs.size(); ++i) if (!skipped(objs[i].get())) indexOf[objs[i].get()] = next++;
+    }
     // Sibling order. Loading attaches children in file order, so a parent whose
     // children were reordered later needs the real position written (`sibling`).
     std::unordered_map<const GameObject*, int> siblingPos;
@@ -586,7 +611,7 @@ std::string SceneSerializer::Serialize(const Scene& scene) {
         GameObject* go = objs[i].get();
         if (skipped(go)) continue;
         Transform* t = go->transform;
-        out << "gameobject " << i << " " << Quote(go->name) << "\n";
+        out << "gameobject " << indexOf[go] << " " << Quote(go->name) << "\n";
         out << "  guid " << Quote(go->Guid()) << "\n";
         out << "  active " << (go->active ? 1 : 0) << "\n";
         if (!go->tag.empty()) out << "  tag " << Quote(go->tag) << "\n";
@@ -596,6 +621,9 @@ std::string SceneSerializer::Serialize(const Scene& scene) {
         if (go->uiDrawOrder != 0) out << "  uiorder " << go->uiDrawOrder << "\n";
         if (!go->sourceScene.empty()) out << "  srcscene " << Quote(go->sourceScene) << "\n";
         if (!go->prefabSource.empty()) out << "  prefab " << Quote(go->prefabSource) << "\n";
+        if (!go->modelRecipe.empty()) out << "  modelrecipe " << Quote(go->modelRecipe) << "\n";
+        if (!go->modelCurve.empty()) out << "  modelcurve " << Quote(go->modelCurve) << "\n";
+        if (!go->modelConstraints.empty()) out << "  modelconstraints " << Quote(go->modelConstraints) << "\n";
         for (const auto& ov : go->prefabOverrides) out << "  override " << ov.object << " " << Quote(ov.line) << "\n";
         int parent = -1;
         if (t->Parent()) { auto pit = indexOf.find(t->Parent()->gameObject); if (pit != indexOf.end()) parent = pit->second; }
@@ -897,6 +925,9 @@ std::string SceneSerializer::SerializeObject(const GameObject& root) {
             if (it != localIndex.end()) pIdx = it->second;
         }
         if (!go->prefabSource.empty()) out << "  prefab " << Quote(go->prefabSource) << "\n";
+        if (!go->modelRecipe.empty()) out << "  modelrecipe " << Quote(go->modelRecipe) << "\n";
+        if (!go->modelCurve.empty()) out << "  modelcurve " << Quote(go->modelCurve) << "\n";
+        if (!go->modelConstraints.empty()) out << "  modelconstraints " << Quote(go->modelConstraints) << "\n";
         for (const auto& ov : go->prefabOverrides) out << "  override " << ov.object << " " << Quote(ov.line) << "\n";
         out << "  parent " << pIdx << "\n";
         WriteComponents(out, go, &localIndex);

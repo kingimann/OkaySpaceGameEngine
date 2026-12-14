@@ -1,0 +1,1 @@
+bad/c_layout_string.okay:6:12: error OS2130: `name` of the @c_layout struct Named cannot be a string: a string owns its bytes on the heap; keep ptr<unsigned char> and a length

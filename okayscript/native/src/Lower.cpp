@@ -118,6 +118,11 @@ struct CArgs {
 };
 
 void ClassifyLeaves(const Program& p, const Type* t, int off, bool hasInt[2], bool hasFloat[2]) {
+    if ((t->kind == Type::Kind::Str || t->kind == Type::Kind::Slice) && off == 0) {
+        // a string_view or a slice of numbers (wasm32's JavaScript boundary): address, length
+        hasInt[0] = hasInt[1] = true;
+        return;
+    }
     if (t->kind == Type::Kind::Struct) {
         for (const FieldInfo& f : p.structs[static_cast<std::size_t>(t->structId)].fields)
             ClassifyLeaves(p, f.type, off + f.offset, hasInt, hasFloat);
@@ -179,7 +184,10 @@ int SysvIndexOfMsPosition(int pos) {
     return -1;
 }
 
-CPlan PlanCCall(const Program& p, const std::vector<const Type*>& params, const Type* result) {
+// byAddress (wasm32, whose C boundary is only the JavaScript loader's): every struct parameter travels as the address of
+// a copy (byRef, an integer place) and a struct result through a hidden first address, whatever their size, so the
+// loader turns a JavaScript object into memory in C's layout and back (docs/design/okayscript_wasm.md section 5).
+CPlan PlanCCall(const Program& p, const std::vector<const Type*>& params, const Type* result, bool byAddress = false) {
     const okaycodegen::x64::SysvCallConv& cc = okaycodegen::x64::sysv();
     okaycodegen::CallConv::Count c;
     CPlan plan;
@@ -191,7 +199,7 @@ CPlan PlanCCall(const Program& p, const std::vector<const Type*>& params, const 
     };
     if (result->IsAggregate()) {
         plan.result.aggregate = true;
-        if (cc.aggregateInMemory(result->size)) {
+        if (cc.aggregateInMemory(result->size) || (byAddress && result->kind == Type::Kind::Struct)) {
             plan.result.memory = true;
             plan.hiddenResult = true;
             c.ints = cc.hiddenResultRegs();
@@ -203,7 +211,12 @@ CPlan PlanCCall(const Program& p, const std::vector<const Type*>& params, const 
     }
     for (const Type* t : params) {
         CValue v;
-        if (t->IsAggregate()) {
+        if (byAddress && t->kind == Type::Kind::Struct) {
+            v.aggregate = true;
+            v.byRef = true;
+            okaycodegen::CallConv::Place pl = cc.placeInt(c, 1, 8);
+            v.pieces.push_back(pl.memory ? CPiece{CPiece::Mem, pl.memOff, 8} : CPiece{CPiece::IntReg, pl.reg, 8});
+        } else if (t->IsAggregate()) {
             v.aggregate = true;
             int n = 0;
             bool sse[2] = {false, false};
@@ -412,6 +425,7 @@ struct LoopLabels {
     std::string breakTo;
     std::string continueTo;  // empty for a switch: `continue` goes on to the loop around it
     std::size_t owned = 0;   // the owned values from before the loop: `break` and `continue` clean up the rest
+    std::string name;        // the loop's name (`rows: for ..`, design note 116.2), or empty
 };
 
 // A value the function owns and must clean up (design note 3.1 rule 1): a variable that needs cleanup, an `own`
@@ -442,6 +456,12 @@ const char* const kArgsGlobal = "__okay_args";
 const int kThreadHeader = 64;
 const char* const kMainBlock = "__okay_main_block";
 const char* const kTlsImageGlobal = "__okay_tls_image";
+// In an object for a C or C++ program (design note 96) the C library owns the thread pointer, so OkayScript's thread
+// pointer is the address of this thread-local item instead: a 64-byte header per thread (the C library makes the copy,
+// zeros, for every thread, also the ones the C or C++ code starts), whose word 2 is the thread's number (okay.thread's
+// ThreadEnter writes it for a thread `spawn` started; 0 for the others). Listed under okay.core, so a shared runtime
+// (design note 78) has the one copy every system object uses.
+const char* const kThreadSelf = "__okay_thread_self";
 struct SpawnLayout {
     int payload = 16;       // bytes, a multiple of 16
     std::vector<int> args;  // each argument's offset in the payload
@@ -669,8 +689,10 @@ public:
     // with the value that holds it (or its address); debugVarTypes[i] is debugVars[i]'s type, made into a debug type by
     // LowerProgram (DebugTypes.hpp). Changes no code.
     std::vector<const Type*> debugVarTypes;
+    const Type* debugResultType = nullptr;
     void DebugVariables() {
         f_.debugName = F.display.empty() ? F.symbol : F.display;
+        if (F.result && F.result->kind != Type::Kind::Void) debugResultType = F.result;
         f_.debugFile = F.file;
         f_.debugLine = F.decl ? F.decl->line : 0;
         for (std::size_t i = 0; i < F.vars.size() && i < varReg_.size(); ++i) {
@@ -883,7 +905,7 @@ private:
             A64Entry(preg);
             return;
         }
-        cplan_ = PlanCCall(P, F.params, F.result);
+        cplan_ = PlanCCall(P, F.params, F.result, opt_.target == Target::Wasm32);
         f_.params = cplan_.ints;
         next_ = cplan_.ints;
         std::vector<int> fpRegs = CEntryStart(cplan_.fps);
@@ -891,7 +913,10 @@ private:
         for (std::size_t i = 0; i < F.params.size(); ++i) {
             const CValue& v = cplan_.params[i];
             const Type* t = F.params[i];
-            if (v.aggregate && v.memory) preg[i] = FrameAddr(argBase + v.memOff);  // the caller's copy in the argument area
+            if (v.byRef)  // wasm32: the address of the caller's copy
+                preg[i] = v.pieces[0].kind == CPiece::Mem ? Load(R(FrameAddr(argBase + v.pieces[0].index)), 8, true)
+                                                          : v.pieces[0].index;
+            else if (v.aggregate && v.memory) preg[i] = FrameAddr(argBase + v.memOff);  // the caller's copy in the argument area
             else if (v.aggregate) preg[i] = CEntryAggregate(v, t, fpRegs);  // at most 16 bytes: a 16-byte local
             else preg[i] = CEntryScalar(v.pieces[0], t, fpRegs, argBase);
         }
@@ -1044,7 +1069,7 @@ private:
         if (MsAbi(g)) return CallMs(e, g, through);
         if (A64Abi(g)) return CallA64(e, g, through);
         const std::vector<const Type*> ps = CParams(e, g);
-        CPlan plan = PlanCCall(P, ps, g.result);
+        CPlan plan = PlanCCall(P, ps, g.result, opt_.target == Target::Wasm32);
         Inst in;
         in.op = Op::Call;
         in.func = g.symbol;
@@ -1067,6 +1092,14 @@ private:
             const CValue& v = plan.params[i - 1];
             const Type* t = ps[i - 1];
             Operand val = Value(*e.kids[i]);
+            if (v.byRef) {  // wasm32: the address of a copy of its own (the JavaScript function may change it)
+                int copy = Local(t->size);
+                Copy(R(copy), val, t->size);
+                const CPiece& pc = v.pieces[0];
+                if (pc.kind == CPiece::Mem) mem[static_cast<std::size_t>(pc.index / 8)] = R(copy);
+                else ints[static_cast<std::size_t>(pc.index)] = R(copy);
+                continue;
+            }
             if (v.aggregate) {
                 // Its eightbytes, read from a copy padded to whole eightbytes.
                 int n = (t->size + 7) / 8;
@@ -1329,11 +1362,25 @@ private:
         int errReg = -1;
         std::size_t mark = 0;
         int slot = -1;  // an error over 8 bytes is written here (design note 52)
+        // design note 211: the other `catch` clauses of the block, one per error type (the first is the fields above)
+        struct Clause {
+            const Type* type = nullptr;
+            std::string catchTo;
+            int errReg = -1;
+            int slot = -1;
+        };
+        const Type* type = nullptr;
+        std::vector<Clause> more;
+        // The clause that takes an error of type `et` (the first when none names it: the checker allows no other).
+        const Clause Pick(const Type* et) const {
+            for (const Clause& c : more) if (c.type == et) return c;
+            return Clause{type, catchTo, errReg, slot};
+        }
     };
     int errSlot_ = -1;  // where this function writes an error over 8 bytes: the caller's slot (or main's own)
     bool MainEntry() const { return F.symbol == "main" && !opt_.objectFile; }
     // The slot an error over 8 bytes that leaves here now is written to: the innermost `try` block's, or the caller's.
-    int TargetSlot() const { return tries_.empty() ? errSlot_ : tries_.back().slot; }
+    int TargetSlot(const Type* et) const { return tries_.empty() ? errSlot_ : tries_.back().Pick(et).slot; }
     std::vector<TryLabels> tries_;
     // Values that need cleanup and are on their way into something that is not made yet: arguments that move into a
     // call, the fields of a struct, enum or array literal. Nothing owns them while the rest of the expression is worked
@@ -1353,8 +1400,8 @@ private:
     std::vector<LoopLabels> loops_;
     std::vector<Owned> owned_;
     std::vector<int> flagOf_;  // per variable: its drop flag (a Local), or -1
-    void PushLoop(const std::string& breakTo, const std::string& continueTo) {
-        loops_.push_back(LoopLabels{breakTo, continueTo, owned_.size()});
+    void PushLoop(const std::string& breakTo, const std::string& continueTo, const std::string& name = std::string()) {
+        loops_.push_back(LoopLabels{breakTo, continueTo, owned_.size(), name});
     }
 
     // ---- emitting
@@ -1410,7 +1457,7 @@ private:
     bool BigError(const Type* et) const { return et && (et->size > 8 || TypeNeedsCleanup(P, et)); }
     Operand ErrorWord(Operand v, const Type* et) {
         if (BigError(et)) {
-            Copy(R(TargetSlot()), v, et);
+            Copy(R(TargetSlot(et)), v, et);
             return I(1);
         }
         Operand raw = et->IsAggregate() ? R(Load(v, et->size, true)) : R(Mov(v, Width(et), true));
@@ -1426,13 +1473,13 @@ private:
     }
     // The error `word` leaves here: to the innermost `try` block's catch, or to the caller (after the cleanups that a
     // return runs).
-    void SendError(Operand word) {
+    void SendError(Operand word, const Type* et) {
         for (std::size_t i = inflight_.size(); i-- > 0;) DropAt(Plus(inflight_[i].base, inflight_[i].offset), inflight_[i].type);
         if (!tries_.empty()) {
-            const TryLabels& t = tries_.back();
-            MovTo(t.errReg, word);
-            CleanTo(t.mark, false);
-            Jump(t.catchTo);
+            const TryLabels::Clause c = tries_.back().Pick(et);
+            MovTo(c.errReg, word);
+            CleanTo(tries_.back().mark, false);
+            Jump(c.catchTo);
             return;
         }
         CleanTo(0, false);
@@ -1611,11 +1658,12 @@ private:
     bool KeepsArgs() const {
         return F.symbol == "main" && P.usesProcessArgs && !opt_.objectFile && opt_.target != Target::WindowsX64;
     }
-    int SymAddr(const std::string& symbol) {
+    int SymAddr(const std::string& symbol, bool tls = false) {
         Inst in;
         in.op = Op::LeaSym;
         in.dst = NewReg();
         in.func = symbol;
+        in.tls = tls;
         return Emit(in).dst;
     }
     // ---- floats: a value is its IEEE 754 bits in a register; operations are the `fp` instructions of the IR
@@ -1752,8 +1800,8 @@ private:
         return R(Load(addr, Width(t), Unsigned(t)));
     }
     // The body of a loop whose `break` goes to `end` and `continue` to `step`; ends by starting the `step` block.
-    void LoopBody(const Stmt& body, const std::string& end, const std::string& step) {
-        PushLoop(end, step);
+    void LoopBody(const Stmt& body, const std::string& end, const std::string& step, const std::string& name) {
+        PushLoop(end, step, name);
         Statement(body);
         loops_.pop_back();
         Jump(step);
@@ -1874,12 +1922,16 @@ private:
     // slot. A program without threads has none, and 0 is the answer (a panic then names no thread).
     Operand ThreadPointer() {
         if (opt_.standIns) return CallNamed("syscall", {I(186)});  // gettid: the stand-ins' threads share fs 0
-        if (!P.usesThreads || opt_.objectFile) return I(0);
+        if (opt_.objectFile) return R(SymAddr(kThreadSelf, true));  // design note 96: this thread's own header
+        if (!P.usesThreads) return I(0);
+        if (P.hosted) return CallNamed("__okay_tp_get_gs", {});  // the C library owns FS (Program::hosted)
         return CallNamed(opt_.target == Target::WindowsX64 ? "__okay_os_tp_get" : "__okay_tp_get", {});
     }
     void SetThreadPointer(Operand block) {
         if (opt_.target == Target::WindowsX64) CallNamed("__okay_os_tp_set", {block}, false);
-        else if (opt_.target == Target::LinuxArm64) CallNamed("__okay_tp_set", {block}, false);
+        else if (P.hosted) CallNamed("syscall", {I(158), I(0x1001), block});  // arch_prctl(ARCH_SET_GS, block)
+        // linux-arm64 (TPIDR_EL0) and wasm32 (the module's thread pointer global, one per worker) set it themselves
+        else if (opt_.target == Target::LinuxArm64 || opt_.target == Target::Wasm32) CallNamed("__okay_tp_set", {block}, false);
         else CallNamed("syscall", {I(158), I(0x1002), block});  // arch_prctl(ARCH_SET_FS, block)
     }
     Operand ThreadBuiltin(const Expr& e) {
@@ -1889,7 +1941,8 @@ private:
         if (b == kSpinHint) return CallNamed("__okay_spin_hint", {}, false);
         if (b == kThreadPointer) return ThreadPointer();
         if (b == kTlsSize) return I(P.tlsSize);
-        if (b == kThreadsUsed) return I(P.usesThreads ? 1 : 0);
+        // an object: the C or C++ program may call in from several threads at once, whether or not this code starts any
+        if (b == kThreadsUsed) return I(P.usesThreads || opt_.objectFile ? 1 : 0);
         if (b == kTlsImage) return P.tlsSize > 0 ? R(SymAddr(kTlsImageGlobal)) : I(0);
         if (b == kOnWindows) return I(opt_.target == Target::WindowsX64 ? 1 : 0);
         if (b == kSetThreadPointer) {
@@ -2098,7 +2151,7 @@ private:
         MovTo(word, I(0));
         int scratch = -1;
         int slot = -1;
-        if (BigError(err)) slot = e.tryKind == 1 && e.errFrom < 0 ? TargetSlot() : (scratch = Local(err->size));
+        if (BigError(err)) slot = e.tryKind == 1 && e.errFrom < 0 ? TargetSlot(err) : (scratch = Local(err->size));
         std::string bad = NewLabel(), join = NewLabel();
         Branch(R(failed), bad, join);
         StartBlock(bad);
@@ -2723,6 +2776,54 @@ private:
         out.push_back(Lend{it->second, write});
         return true;
     }
+    // A view or slice argument (UH-1, design note 30.6): the places inside class objects it may look into, so the call
+    // marks those objects busy (to read) as it does for a place lent to read; otherwise the callee could replace the
+    // place through another reference to the object and free the bytes the view still shows. Mirrors the checker's
+    // ViewRoots/CallArgRoots for places: a string or List read as a view, a slice of one, a call's view result made
+    // from what the call was lent.
+    static bool IsViewType(const Type* t) { return t && (t->kind == Type::Kind::Str || t->kind == Type::Kind::Slice); }
+    static bool IsPlaceExpr(const Expr& e) {
+        return e.kind == ExprKind::Name || e.kind == ExprKind::Field || e.kind == ExprKind::Index;
+    }
+    void ViewPlaces(const Expr& e, std::vector<const Expr*>& out, int depth = 0) {
+        if (!e.ty || depth > 16) return;
+        if (e.toSlice) {  // a List or array used as a slice
+            if (IsPlaceExpr(e)) out.push_back(&e);
+            return;
+        }
+        switch (e.kind) {
+        case ExprKind::Slice:
+            if (!e.kids.empty() && e.kids[0]) {
+                if (IsPlaceExpr(*e.kids[0]) && !IsViewType(e.kids[0]->ty)) out.push_back(e.kids[0].get());
+                else ViewPlaces(*e.kids[0], out, depth + 1);
+            }
+            return;
+        case ExprKind::Cast:
+        case ExprKind::IfExpr:
+        case ExprKind::MatchExpr:
+        case ExprKind::Coalesce:
+            for (const auto& k : e.kids)
+                if (k) ViewPlaces(*k, out, depth + 1);
+            if (e.orElse) ViewPlaces(*e.orElse, out, depth + 1);
+            return;
+        case ExprKind::Call: {
+            if (!IsViewType(e.ty)) return;
+            for (const Expr* a : CallArgsWithReceiver(e)) {
+                if (!a || !a->ty || a->ownArg) continue;
+                if (IsViewType(a->ty)) ViewPlaces(*a, out, depth + 1);
+                else if (IsPlaceExpr(*a)) out.push_back(a);
+            }
+            if (e.orElse) ViewPlaces(*e.orElse, out, depth + 1);
+            return;
+        }
+        default: return;
+        }
+    }
+    void LendViews(const Expr& arg, std::vector<Lend>& out) {
+        std::vector<const Expr*> places;
+        ViewPlaces(arg, places);
+        for (const Expr* p : places) LendOf(*p, false, out);
+    }
     void BusyBegin(Operand obj, bool write) {
         int b = Load(Plus(obj, kBusyAt), 4, false);  // sign-extended: -1 while a call changes a place inside
         if (write) {
@@ -2978,7 +3079,7 @@ private:
             SetVar(static_cast<std::size_t>(s.var), LoadOrAddress(R(Bin(Op::Add, base, Scaled(R(idx), item->size))), item));
         }
         if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
-        LoopBody(*s.loop, end, step);
+        LoopBody(*s.loop, end, step, s.label);
         MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
         Jump(cond);
         StartBlock(end);
@@ -3011,6 +3112,7 @@ private:
         switch (s.kind) {
         case StmtKind::TypeChoice:  // the checker put the chosen block in its place (round E2): never reached
         case StmtKind::FieldLoop:   // the checker put its copies in its place (round E3): never reached
+        case StmtKind::ConstAssert:  // checked while compiling (design note 116.4): no code
             return;
         case StmtKind::Block:
         case StmtKind::Unsafe: Stmts(s); return;
@@ -3166,7 +3268,7 @@ private:
                 bool first = true;
                 CondBranch(*s.expr, body, exit, first);
                 StartBlock(body);
-                PushLoop(exit, step);
+                PushLoop(exit, step, s.label);
                 Statement(*s.loop);
                 loops_.pop_back();
                 Jump(step);
@@ -3185,7 +3287,7 @@ private:
             CleanTo(mark, true);
             Branch(c, body, end);
             StartBlock(body);
-            PushLoop(end, cond);
+            PushLoop(end, cond, s.label);
             Statement(*s.loop);
             loops_.pop_back();
             Jump(cond);
@@ -3196,7 +3298,7 @@ private:
             std::string body = NewLabel(), cond = NewLabel(), end = NewLabel();
             Jump(body);
             StartBlock(body);
-            PushLoop(end, cond);
+            PushLoop(end, cond, s.label);
             Statement(*s.loop);
             loops_.pop_back();
             Jump(cond);
@@ -3223,7 +3325,7 @@ private:
                 Jump(body);
             }
             StartBlock(body);
-            PushLoop(end, step);
+            PushLoop(end, step, s.label);
             Statement(*s.loop);
             loops_.pop_back();
             Jump(step);
@@ -3279,7 +3381,7 @@ private:
                 } else {
                     SetVar(static_cast<std::size_t>(s.var), LoadOrAddress(at, si.targs[1]));
                 }
-                LoopBody(*s.loop, end, step);
+                LoopBody(*s.loop, end, step, s.label);
                 MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
                 Jump(cond);
                 StartBlock(end);
@@ -3308,7 +3410,7 @@ private:
                 MovTo(adv, R(Emit(call).dst));
                 SetVar(item, R(Load(R(slot), 4, true)));
                 if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
-                LoopBody(*s.loop, end, step);
+                LoopBody(*s.loop, end, step, s.label);
                 MovTo(idx, R(Bin(Op::Add, R(idx), R(adv))));
                 Jump(cond);
                 StartBlock(end);
@@ -3319,23 +3421,19 @@ private:
         }
         case StmtKind::Break:
         case StmtKind::Continue: {
-            std::string to;
+            // The loop (or, for a plain `break`, the switch) this leaves: the innermost, or the one of that name
+            // (design note 116.2; the checker made sure there is one). A named one may be several loops out: all that
+            // the loops in between own, and their `defer`s, end here too, the innermost first (owned_ is in that order).
+            std::size_t at = loops_.size();
             for (std::size_t i = loops_.size(); i-- > 0;) {
-                if (s.kind == StmtKind::Break) {
-                    to = loops_[i].breakTo;
-                    break;
-                }
-                if (!loops_[i].continueTo.empty()) {
-                    to = loops_[i].continueTo;
+                if (!s.label.empty() ? loops_[i].name == s.label
+                                     : (s.kind == StmtKind::Break || !loops_[i].continueTo.empty())) {
+                    at = i;
                     break;
                 }
             }
-            for (std::size_t i = loops_.size(); i-- > 0;) {
-                if (s.kind == StmtKind::Break || !loops_[i].continueTo.empty()) {
-                    CleanTo(loops_[i].owned, false);  // what the body owns ends here; the loop's own values stay
-                    break;
-                }
-            }
+            const std::string to = s.kind == StmtKind::Break ? loops_[at].breakTo : loops_[at].continueTo;
+            CleanTo(loops_[at].owned, false);  // what the body owns ends here; the loop's own values stay
             Jump(to);
             StartBlock(NewLabel());  // anything after it is never run
             return;
@@ -3396,35 +3494,56 @@ private:
         case StmtKind::Throw: {  // design note 35
             const Type* et = s.expr->ty;
             Operand word = ErrorWord(Value(*s.expr), et);
-            SendError(word);
+            SendError(word, et);
             StartBlock(NewLabel());  // anything after the throw is never run
             return;
         }
         case StmtKind::TryCatch: {
-            const Type* et = F.vars[static_cast<std::size_t>(s.var)].type;
-            std::string handler = NewLabel(), end = NewLabel();
-            int errReg = NewReg();
-            const int slot = BigError(et) ? Local(et->size) : -1;
-            tries_.push_back(TryLabels{handler, errReg, owned_.size(), slot});
+            // one handler per `catch` clause (design note 211: `catch (A a) { } catch (B b) { }`); an error goes to
+            // the one of its type
+            std::vector<const Stmt*> clauses{&s};
+            for (const auto& c : s.body) clauses.push_back(c.get());
+            TryLabels labels;
+            labels.mark = owned_.size();
+            std::string end = NewLabel();
+            for (std::size_t k = 0; k < clauses.size(); ++k) {
+                const Type* ct = F.vars[static_cast<std::size_t>(clauses[k]->var)].type;
+                TryLabels::Clause c{ct, NewLabel(), NewReg(), BigError(ct) ? Local(ct->size) : -1};
+                if (k == 0) {
+                    labels.type = c.type;
+                    labels.catchTo = c.catchTo;
+                    labels.errReg = c.errReg;
+                    labels.slot = c.slot;
+                } else {
+                    labels.more.push_back(c);
+                }
+            }
+            tries_.push_back(labels);
             Statement(*s.thenS);
             tries_.pop_back();
             Jump(end);
-            StartBlock(handler);
-            pos_ = SrcPos{F.file, s.nameLine, s.nameCol};
-            std::size_t v = static_cast<std::size_t>(s.var);
-            Operand ev = slot >= 0 ? R(slot) : ErrorValue(R(errReg), et);
-            varReg_[v] = ev.reg;
-            varMem_[v] = et->IsAggregate() ? 1 : 0;
-            if (!et->IsAggregate() && F.vars[v].addrTaken) {
-                varReg_[v] = Local(8);
-                varMem_[v] = 1;
-                Store(R(varReg_[v]), ev, Width(et));
+            for (std::size_t k = 0; k < clauses.size(); ++k) {
+                const Stmt& cl = *clauses[k];
+                const TryLabels::Clause c = k == 0 ? TryLabels::Clause{labels.type, labels.catchTo, labels.errReg, labels.slot}
+                                                   : labels.more[k - 1];
+                const Type* et = c.type;
+                StartBlock(c.catchTo);
+                pos_ = SrcPos{F.file, cl.nameLine, cl.nameCol};
+                std::size_t v = static_cast<std::size_t>(cl.var);
+                Operand ev = c.slot >= 0 ? R(c.slot) : ErrorValue(R(c.errReg), et);
+                varReg_[v] = ev.reg;
+                varMem_[v] = et->IsAggregate() ? 1 : 0;
+                if (!et->IsAggregate() && F.vars[v].addrTaken) {
+                    varReg_[v] = Local(8);
+                    varMem_[v] = 1;
+                    Store(R(varReg_[v]), ev, Width(et));
+                }
+                const std::size_t mark = owned_.size();
+                if (TypeNeedsCleanup(P, et)) Own(v, true);  // the caught error is cleaned up at the block's end (note 54)
+                Statement(*cl.elseS);
+                CleanTo(mark, true);
+                Jump(end);
             }
-            const std::size_t mark = owned_.size();
-            if (TypeNeedsCleanup(P, et)) Own(v, true);  // the caught error is cleaned up at the block's end (note 54)
-            Statement(*s.elseS);
-            CleanTo(mark, true);
-            Jump(end);
             StartBlock(end);
             return;
         }
@@ -3572,6 +3691,95 @@ private:
         }
         if (op == "<<") return Fit(Bin(Op::Shl, a, b), t);
         return R(Bin(Op::Shr, a, b, false, !uns));  // >>: arithmetic for signed values, logical for unsigned
+    }
+
+    // One Op::Bit instruction (tools/okaycodegen/ir/ir.hpp): a bit count, a byte swap or a rotate.
+    int BitInst(Inst::BitOp k, Operand a, Operand b = Operand(), int width = 8) {
+        Inst in;
+        in.op = Op::Bit;
+        in.extra = okaycodegen::makeBitExtra(k, width);
+        in.dst = NewReg();
+        in.a = a;
+        in.b = b;
+        return Emit(in).dst;
+    }
+    // math.CountOnes, LeadingZeros, TrailingZeros, SwapBytes, RotateLeft, RotateRight (design note 116.7). Op::Bit works
+    // on 64 bits (and rotates 32); a narrower value is first made a plain 64-bit number of its bits (zero-extended),
+    // and the counts corrected for the width:
+    //   leading zeros of w bits  = those of the 64-bit number, less the 64 - w it gained
+    //   trailing zeros of w bits = those of the number with bit w set, so 0 gives w
+    //   bytes swapped            = the 64-bit swap, moved down from the top
+    //   8 and 16 bit rotates     = two shifts and an OR on the zero-extended value (the count mod the width)
+    Operand BitFunction(const Expr& e) {
+        const Type* t = e.kids[1]->ty;
+        Operand x = Value(*e.kids[1]);
+        Operand n = e.kids.size() > 2 ? Value(*e.kids[2]) : Operand();
+        pos_ = SrcPos{F.file, e.line, e.col};
+        const int w = t->size, bits = w * 8;
+        const bool wide = w == 8;
+        auto zext = [&]() { return wide ? x : R(Mov(x, w, true)); };
+        switch (e.builtin) {
+        case kCountOnes: return R(BitInst(Inst::BitOp::Popcnt, zext()));
+        case kLeadingZeros: {
+            int c = BitInst(Inst::BitOp::Clz, zext());
+            return wide ? R(c) : R(Bin(Op::Sub, R(c), I(64 - bits)));
+        }
+        case kTrailingZeros:
+            if (wide) return R(BitInst(Inst::BitOp::Ctz, x));
+            return R(BitInst(Inst::BitOp::Ctz, R(Bin(Op::Or, zext(), I(std::int64_t{1} << bits)))));
+        case kSwapBytes: {
+            if (w == 1) return x;
+            int s = BitInst(Inst::BitOp::Bswap, x);
+            if (wide) return R(s);
+            return Fit(Bin(Op::Shr, R(s), I(64 - bits)), t);
+        }
+        default: break;
+        }
+        const bool left = e.builtin == kRotateLeft;
+        if (w >= 4) {
+            int r = BitInst(left ? Inst::BitOp::Rotl : Inst::BitOp::Rotr, w == 4 ? zext() : x, n, w);
+            return w == 4 ? Fit(r, t) : R(r);
+        }
+        Operand z = zext();
+        int by = Bin(Op::And, n, I(bits - 1));
+        int back = Bin(Op::And, R(Bin(Op::Sub, I(bits), R(by))), I(bits - 1));
+        int hi = Bin(left ? Op::Shl : Op::Shr, z, R(by));
+        int lo = Bin(left ? Op::Shr : Op::Shl, z, R(back));
+        return Fit(Bin(Op::Or, R(hi), R(lo)), t);
+    }
+
+    // math.AddOverflows(a, b) and the like (design note 116.5): 1 when the exact result is no value of the operands'
+    // type. Under 8 bytes both operands are exact in 64 bits, so is the result, and it fits when cutting it back to
+    // the type changes nothing. For 8 bytes the code generator reads the flags of the operation itself (Op::Bit:
+    // overflow for signed, carry for unsigned; x86-64 SETO/SETC, AArch64 CSET VS/CS). A division has no result for a
+    // zero divisor and for the smallest signed value by -1.
+    Operand IntOverflows(const Expr& e) {
+        const Type* t = e.kids[1]->ty;
+        Operand a = Value(*e.kids[1]);
+        Operand b = Value(*e.kids[2]);
+        pos_ = SrcPos{F.file, e.line, e.col};
+        const bool uns = !t->isSigned;
+        if (e.builtin == kDivOverflows) {
+            int zero = Bin(Op::Ceq, b, I(0));
+            if (uns) return R(zero);
+            const std::int64_t lowest = t->size == 8 ? INT64_MIN : -(std::int64_t{1} << (t->size * 8 - 1));
+            int both = Bin(Op::And, R(Bin(Op::Ceq, b, I(-1))), R(Bin(Op::Ceq, a, I(lowest))));
+            return R(Bin(Op::Or, R(zero), R(both)));
+        }
+        const Op op = e.builtin == kAddOverflows ? Op::Add : e.builtin == kSubOverflows ? Op::Sub : Op::Mul;
+        if (t->size < 8) {
+            int r = Bin(op, a, b);
+            return R(Bin(Op::Cne, R(Mov(R(r), t->size, uns)), R(r)));
+        }
+        Inst in;
+        in.op = Op::Bit;
+        in.extra = okaycodegen::makeBitExtra(e.builtin == kAddOverflows ? Inst::BitOp::AddOv
+                                             : e.builtin == kSubOverflows ? Inst::BitOp::SubOv : Inst::BitOp::MulOv);
+        in.uns = uns;
+        in.dst = NewReg();
+        in.a = a;
+        in.b = b;
+        return R(Emit(in).dst);
     }
 
     // + - * with the overflow panic of a debug build.
@@ -3738,6 +3946,7 @@ private:
                 return Fit(Bin(Op::Sub, I(0), x), e.ty);
             }
             if (e.op == "!") return R(Bin(Op::Xor, Value(k), I(1)));
+            if (e.op == "~") return Fit(Bin(Op::Xor, Value(k), I(-1)), e.ty);  // all bits; Fit cuts to the width
             if (e.op == "*") return LoadOrAddress(Value(k), e.ty);
             {  // `&x`: x's slot may now be kept by anything
                 const Expr* root = &k;
@@ -4185,9 +4394,13 @@ private:
         pos_ = SrcPos{F.file, e.line, e.col};
         switch (e.kind) {
         case ExprKind::Name:
-            if (e.global >= 0 && P.globals[static_cast<std::size_t>(e.global)].tlsOffset >= 0)
-                // a `threadlocal` variable: in this thread's block, after its header (design note 30)
-                return Plus(ThreadPointer(), kThreadHeader + P.globals[static_cast<std::size_t>(e.global)].tlsOffset);
+            if (e.global >= 0 && P.globals[static_cast<std::size_t>(e.global)].tlsOffset >= 0) {
+                // a `threadlocal` variable: in an object its own thread-local item (design note 96), else in this
+                // thread's block, after its header (design note 30)
+                const GlobalInfo& g = P.globals[static_cast<std::size_t>(e.global)];
+                if (opt_.objectFile) return R(SymAddr(g.symbol, true));
+                return Plus(ThreadPointer(), kThreadHeader + g.tlsOffset);
+            }
             if (e.global >= 0) {
                 const GlobalInfo& g = P.globals[static_cast<std::size_t>(e.global)];
                 if (g.mapped) return R(Load(R(SymAddr(g.symbol)), 8, true));  // its memory, mapped by main (note 55)
@@ -4238,6 +4451,16 @@ private:
         const Expr& r = *e.kids[1];
         const std::string& op = e.op;
         if (e.builtin == kVecOp) return VecCall(e);
+        if (e.builtin == kPtrDiff) {
+            // `q - p` (design note 116.6): the bytes between them over the element's size (a signed division: the
+            // optimizer makes it a shift for a power of two; the bytes are a whole number of elements)
+            Operand a = Value(l);
+            Operand b = Value(r);
+            pos_ = SrcPos{F.file, e.line, e.col};
+            const int size = l.ty->elem->size;
+            int bytes = Bin(Op::Sub, a, b);
+            return size == 1 ? R(bytes) : R(Bin(Op::Div, R(bytes), I(size)));
+        }
         if (op == "&&" || op == "||") {
             int res = NewReg();
             Operand a = Value(l);
@@ -4563,9 +4786,13 @@ private:
             return R(SymAddr(kArgsGlobal));
         }
         if (e.builtin == kTraceTable) {
-            if (opt_.objectFile) return I(0);  // no trace table in an object (core.okay's PanicSite checks)
+            // no trace table in an object (core.okay's PanicSite checks), nor yet in a wasm32 module (the failed check's
+            // own position is printed; the browser's own stack trace names the functions, from the module's name section)
+            if (opt_.objectFile || opt_.target == Target::Wasm32) return I(0);
             return R(SymAddr(okaycodegen::kTraceGlobal));
         }
+        if (e.builtin >= kAddOverflows && e.builtin <= kDivOverflows) return IntOverflows(e);
+        if (e.builtin >= kCountOnes && e.builtin <= kSwapBytes) return BitFunction(e);
         if (e.builtin == kMathSqrt || e.builtin == kMathFloor) {
             Operand v = Value(*e.kids[1]);
             const int w = e.kids[1]->ty->size;
@@ -4606,8 +4833,17 @@ private:
             return I(0);
         }
         if (e.builtin == kPanic) {
+            if (e.kids[1]->kind == ExprKind::Str) {
+                pos_ = SrcPos{F.file, e.line, e.col};
+                PanicIf(I(1), 0, e.kids[1]->text);
+                return I(0);
+            }
+            // a message worked out while running (design note 211): okay.core's PanicSite writes the text at a, b
+            // (its address and length) after the site's empty message (shape 7)
+            Operand s = Value(*e.kids[1]);
+            Operand at = R(Load(s, 8, true)), length = R(Load(Plus(s, 8), 8, true));
             pos_ = SrcPos{F.file, e.line, e.col};
-            PanicIf(I(1), 0, e.kids[1]->text);
+            PanicIf(I(1), 7, "", at, length);
             return I(0);
         }
         if (e.builtin == kCheckIndex) {
@@ -4719,6 +4955,8 @@ private:
             in.args.push_back(R(result));
         }
         std::size_t first = 0;
+        // design note 98: the addresses of the places a same-item check compares (kid 0: the receiver)
+        std::vector<Operand> placeAt(e.sameItem.empty() ? 0 : e.kids.size(), I(0));
         std::vector<Lend> lends = std::move(preLends_);  // places inside objects this call uses (design note 38)
         preLends_.clear();
         if (self) {  // `this` given (an interface method's: the struct inside the interface value)
@@ -4735,7 +4973,9 @@ private:
             // the receiver: by its address (a borrow, to read or with `ref this` to change), or a copy with `own this`
             const Expr& recv = *e.kids[0]->kids[0];
             Operand v = g.modes[0] == ParamMode::Own ? Value(recv) : Address(recv);
+            if (!placeAt.empty()) placeAt[0] = v;
             if (g.modes[0] != ParamMode::Own) LendOf(recv, g.modes[0] == ParamMode::Ref, lends);
+            if (IsViewType(g.params[0])) LendViews(recv, lends);
             if (g.modes[0] == ParamMode::Own && RefersToStorage(recv)) {
                 int copy = Local(g.params[0]->size);
                 Copy(R(copy), v, g.params[0]);
@@ -4750,6 +4990,7 @@ private:
             const Type* pt = g.params[first + i - 1];
             if (g.modes[first + i - 1] == ParamMode::Ref) {  // the caller's storage itself
                 in.args.push_back(Address(arg));
+                if (!placeAt.empty()) placeAt[i] = in.args.back();
                 LendOf(arg, true, lends);
                 continue;
             }
@@ -4758,6 +4999,8 @@ private:
                 continue;
             }
             Operand v = Value(arg);
+            if (!placeAt.empty()) placeAt[i] = v;  // an aggregate: its address (before any copy)
+            if (IsViewType(pt)) LendViews(arg, lends);  // UH-1: a view of a place inside an object
             if (g.modes[first + i - 1] == ParamMode::Read && pt->IsAggregate() && RefersToStorage(arg)) LendOf(arg, false, lends);
             if (g.modes[first + i - 1] == ParamMode::Own && pt->IsAggregate()) InFlight(v, 0, pt);  // moves into the call
             // A value that holds a lock (design note 22.1) is lent as itself: a copy would be a second lock.
@@ -4778,7 +5021,7 @@ private:
         }
         int scratch = -1;  // `catch value`: the slot of an error that is not used (dropped there, design note 54)
         if (BigError(err))  // note 52; an error that becomes a `from` case (round E1) is read from a slot of its own
-            in.args.push_back(R(e.tryKind == 1 && e.errFrom < 0 ? TargetSlot() : (scratch = Local(err->size))));
+            in.args.push_back(R(e.tryKind == 1 && e.errFrom < 0 ? TargetSlot(err) : (scratch = Local(err->size))));
         if (env) in.args.push_back(*env);
         bool scalar = g.refResult || (!g.result->IsAggregate() && !hiddenFloat && g.result->kind != Type::Kind::Void);
         if (scalar) in.dst = NewReg();
@@ -4788,6 +5031,11 @@ private:
         }
         if (err) in.b = R(NewReg());  // the error word (design note 35)
         pos_ = SrcPos{F.file, e.line, e.col};
+        for (const SameItemCheck& c : e.sameItem) {  // design note 98: two places that may be one List item
+            int apart = Bin(Op::Sub, placeAt[static_cast<std::size_t>(c.a)], placeAt[static_cast<std::size_t>(c.b)]);
+            PanicIf(R(Bin(Op::Ceq, R(apart), I(c.delta))), 0, kSameItemMessage);
+            pos_ = SrcPos{F.file, e.line, e.col};
+        }
         for (const Lend& l : lends) BusyBegin(l.obj, l.write);
         pos_ = SrcPos{F.file, e.line, e.col};
         int dst = Emit(in).dst;
@@ -4823,9 +5071,9 @@ private:
             ZeroFill(R(tmp), to);
             Store(R(tmp), I(Norm(vi.value, en.tagType)), en.tagType->size);
             StoreValue(Plus(R(tmp), vi.fields[0].offset), ev, err);
-            SendError(ErrorWord(R(tmp), to));
+            SendError(ErrorWord(R(tmp), to), to);
         } else if (e.tryKind == 1) {
-            SendError(word);
+            SendError(word, err);
         } else if (e.orElse->kind == ExprKind::Leave) {
             if (scratch >= 0) DropAt(R(scratch), err);  // the error is not used: it ends here
             Value(*e.orElse);  // `catch return v`, `catch break`, `catch continue` (round E1)
@@ -4863,7 +5111,7 @@ Function AsyncStarter(const Program& p, const FuncInfo& g, int frameSize) {
     return f;
 }
 
-Function SpawnEntry(const Program& p, const FuncInfo& g) {
+Function SpawnEntry(const Program& p, const FuncInfo& g, const LowerOptions& options) {
     using namespace okaycodegen::build;
     const SpawnLayout lay = LayoutSpawn(p, g);
     Function f;
@@ -4872,7 +5120,10 @@ Function SpawnEntry(const Program& p, const FuncInfo& g) {
     f.localSym = true;
     int next = 4;
     std::vector<Inst> code;
-    const int blk = 3;
+    // A Linux object's threads are the C library's (design note 96): pthread_create passes the block as the start
+    // function's first argument.
+    // So does a hosted program's (Program::hosted).
+    const int blk = (options.objectFile || p.hosted) && options.target != Target::WindowsX64 ? 0 : 3;
     code.push_back(call(p.funcs[static_cast<std::size_t>(p.threadFn.at("ThreadEnter"))].symbol, -1, {v(blk)}));
     const int pay = next++;
     code.push_back(op(Op::Add, pay, v(blk), n(kThreadHeader + p.tlsSize)));
@@ -4973,8 +5224,9 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
     for (const auto& file : p.files) m.files.push_back(file->path);
     // the variables' types for debuggers (DebugTypes.hpp), shared by every function of the module
     DebugTypeTable debugTypes(p, m.debugTypes);
-    auto debugTypesOf = [&](okaycodegen::Function& f, const std::vector<const Type*>& types) {
+    auto debugTypesOf = [&](okaycodegen::Function& f, const std::vector<const Type*>& types, const Type* result) {
         for (std::size_t i = 0; i < f.debugVars.size() && i < types.size(); ++i) f.debugVars[i].type = debugTypes.Of(types[i]);
+        if (result) f.debugResult = debugTypes.Of(result);
     };
     StrPool strs;
     SitePool sites;
@@ -4998,7 +5250,7 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         }
         FnLower fl(p, fi, strs, sites, objSites, options);
         m.funcs.push_back(fl.Run());
-        debugTypesOf(m.funcs.back(), fl.debugVarTypes);
+        debugTypesOf(m.funcs.back(), fl.debugVarTypes, fl.debugResultType);
         map.push_back(MapEntry{"func", fi.symbol, fi.module});
         if (fi.decl && fi.decl->isAsync) {  // design note 73: what a call of it calls to make its task block
             m.funcs.push_back(AsyncStarter(p, fi, fl.FrameSize()));
@@ -5016,13 +5268,13 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
         if (!referenced(fi->symbol)) continue;
         FnLower fl(p, *fi, strs, sites, objSites, options);
         m.funcs.push_back(fl.Run());
-        debugTypesOf(m.funcs.back(), fl.debugVarTypes);
+        debugTypesOf(m.funcs.back(), fl.debugVarTypes, fl.debugResultType);
         map.push_back(MapEntry{"func", fi->symbol, fi->module});
     }
     for (int callee : p.spawns) {
         const FuncInfo& g = p.funcs[static_cast<std::size_t>(callee)];
         if (CheckOnly(p, g)) continue;  // a spawn in a generic body checked against its constraints
-        m.funcs.push_back(SpawnEntry(p, g));
+        m.funcs.push_back(SpawnEntry(p, g, options));
         map.push_back(MapEntry{"func", m.funcs.back().name, g.module});
     }
     if (options.target == Target::WindowsX64) {
@@ -5144,13 +5396,25 @@ Module LowerProgram(const Program& p, std::vector<MapEntry>& map, const LowerOpt
             m.globals.push_back(std::move(g));
         }
     }
+    if (options.objectFile && !options.standIns) {
+        Global g;  // OkayScript's thread pointer in an object (kThreadSelf)
+        g.name = kThreadSelf;
+        g.localSym = true;
+        g.tls = true;
+        g.size = kThreadHeader;
+        g.bytes.assign(kThreadHeader, 0);
+        m.globals.push_back(std::move(g));
+        map.push_back(MapEntry{"data", kThreadSelf, "okay.core"});
+    }
     for (const GlobalInfo& gi : p.globals) {
-        if (gi.tlsOffset >= 0) continue;  // a threadlocal variable lives in each thread's block
+        // a threadlocal variable lives in each thread's block; in an object it is a thread-local item (design note 96)
+        if (gi.tlsOffset >= 0 && !options.objectFile) continue;
         if (!p.usesClasses && gi.symbol == "okay.mem.liveObjects" && !referenced(gi.symbol)) continue;  // class run time
         Global g;
         g.name = gi.symbol;
         g.rodata = false;
         g.localSym = true;
+        g.tls = gi.tlsOffset >= 0;
         g.size = gi.mapped ? 8 : gi.type->size > 0 ? gi.type->size : 1;  // mapped: the address main maps (note 55)
         g.bytes.assign(static_cast<std::size_t>(g.size), 0);
         for (const InitItem& it : gi.init) {

@@ -15,9 +15,7 @@ template <class V> BasicInterpreter<V>::BasicInterpreter() {
     m_rt.out = &std::cout;
     m_rt.in = &std::cin;
     m_rt.scriptFunctionsFirst = true;   // a program's own functions are not hidden by the library's
-    m_rt.builtins["__new_list"] = detail::NewList<V>;
-    m_rt.builtins["__new_array"] = detail::NewArray<V>;
-    m_rt.builtins["__new_map"] = detail::NewMap<V>;
+    detail::InstallSyntaxBuiltins<V>(m_rt.builtins);   // what the parser's lowerings call (Support.hpp)
 }
 
 template <class V> void BasicInterpreter<V>::Define(const std::string& name, BasicNativeFn<V> fn, Arity arity) {
@@ -43,7 +41,10 @@ template <class V> bool BasicInterpreter<V>::HasGlobal(const std::string& name) 
 
 template <class V> const Program& BasicInterpreter<V>::Parse(const std::string& source) {
     auto prog = std::make_unique<Program>();
-    LoadProgram(source, *prog);   // source or a bytecode file; SyntaxError on failure: nothing is added
+    {   // read under the typed number model when this run has it: its scope rules are checked while reading (note 144)
+        detail::TypedNumbersScope typed(detail::TypedNumbersOn() || m_rt.limits.nativeNumbers);
+        LoadProgram(source, *prog);   // source or a bytecode file; SyntaxError on failure: nothing is added
+    }
     m_rt.AddProgram(*prog, source);
     m_programs.push_back(std::move(prog));
     return *m_programs.back();
@@ -59,7 +60,9 @@ template <class V> void BasicInterpreter<V>::Run(const std::string& source, cons
     const Program& prog = Parse(source);
     LimitScope limits(m_rt.limits);
     try {
-        m_rt.RunBody(prog.top, prog.topCode);   // `return` (or a stray break) at the top level ends the program
+        // `return` (or a stray break) at the top level ends the program; `return n` gives its exit code (design note 191)
+        m_topReturned = m_rt.RunBody(prog.top, prog.topCode) == Flow::Return;
+        if (m_topReturned) m_topValue = m_rt.retVal;
         m_rt.RunTasks(false);                   // the tasks it started, as far as they can go now (design note 73)
         m_rt.RunDestructors();                  // objects the top-level code let go of
     } catch (RuntimeError& e) {
@@ -73,6 +76,14 @@ template <class V> void BasicInterpreter<V>::Run(const std::string& source, cons
         m_rt.BumpVars();
         throw RuntimeError(e);
     }
+}
+
+template <class V> bool BasicInterpreter<V>::TopReturned(int& code) const {
+    if (!m_topReturned) return false;
+    const std::int64_t* i = detail::IntOf(m_topValue);
+    const std::int64_t n = i ? *i : m_topValue.IsNumber() ? (std::int64_t)m_topValue.AsFloat() : 0;
+    code = (int)(n & 255);
+    return true;
 }
 
 template <class V> void BasicInterpreter<V>::RunTasks(bool waitForDelays) {

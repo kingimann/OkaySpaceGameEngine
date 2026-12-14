@@ -1,0 +1,19 @@
+Two new objects:
+  object 1: Transform#1
+  object 2: Transform#2
+Crate after adding a Rigidbody (a Collider came first):
+  object 1: Transform#1 Collider#3 Rigidbody#4
+Lamp with a BoxCollider, then a Rigidbody (no extra Collider):
+  object 2: Transform#2 BoxCollider#5 Rigidbody#6
+Lamp's first Collider: #5 (the BoxCollider)
+Crate's Collider is needed by: #4 (its Rigidbody)
+Lamp's BoxCollider is needed by: #0 (none)
+Two Lights asked for: #7 and #7 (the same one)
+Lamp after moving the Light up two places:
+  object 2: Transform#2 Light#7 BoxCollider#5 Rigidbody#6
+Lamp with the Rigidbody asked first (the Transform still leads):
+  object 2: Transform#2 Rigidbody#6 Light#7 BoxCollider#5
+Remove the Transform: false
+Crate destroyed:
+  object 1: gone
+The next new object gets id 3

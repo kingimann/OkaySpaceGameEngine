@@ -1,0 +1,31 @@
+bar true status true
+list 2 selected focus [list]
+list 4 top 0
+list 19 top 15
+list 19 opened
+list 15 opened
+list top 12
+list top 15
+caret 1:2 focus [text]
+selected [ne 1
+line]
+dragged [alpha]
+ctx true drawn true
+ctx false [ALPHA beta]
+ctx on the list false
+clipboard [ALPHA]
+pasted [line 29ALPHA] top 25
+text top 3
+text top 8
+log [] still open true
+list unchanged true
+log []
+log [First;]
+scroll 39 of 270
+scroll 220
+entries true name focus [#name]
+error [there is no file missing.txt]
+in sub true
+back true
+name [a.txt]
+chosen true a.txt active false

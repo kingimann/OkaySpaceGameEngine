@@ -1,0 +1,26 @@
+// A list's or map's item type comes from a parameter, a field and `List<T>()` too, not only from the declaration
+// that made it (design note 131): the items are converted to T where they go in, so the sums below are longs.
+class Bag {
+    public List<long> items
+    public List<int> counts = List<int>()
+}
+function Sum(List<long> xs) -> long {
+    return xs[0] + xs[1]
+}
+function Both(Map<string_view, long> m) -> long {
+    return m["a"] + m["b"]
+}
+print(Sum([2147483647, 1]))
+print(Both({"a": 2147483647, "b": 1}))
+var b = Bag { items = [2147483647, 2] }
+print(b.items[0] + b.items[1])
+b.counts.Add(4)
+print(b.counts.Length())
+var made = List<long>()
+made.Add(2147483647)
+made.Add(3)
+print(made[0] + made[1])
+List<long> again = [1]
+again = List<long>()
+again.Add(2147483647)
+print(again[0] + 1)

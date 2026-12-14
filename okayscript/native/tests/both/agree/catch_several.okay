@@ -1,0 +1,41 @@
+// Several `catch` clauses on one `try`, one per error type (design note 211): an error goes to the clause of its type.
+enum ReadError {
+    Missing,
+    TooLong(long length),
+}
+enum ParseError {
+    NotANumber,
+}
+
+function Read(long n) -> long throws ReadError {
+    if (n == 0) {
+        throw ReadError.Missing
+    }
+    if (n > 100) {
+        throw ReadError.TooLong(n)
+    }
+    return n
+}
+
+function Parse(long n) -> long throws ParseError {
+    if (n % 2 == 1) {
+        throw ParseError.NotANumber
+    }
+    return n / 2
+}
+
+function Load(long n) {
+    try {
+        long v = try Read(n)
+        print(try Parse(v))
+    } catch (ReadError e) {
+        print($"read: {e.Name()}")
+    } catch (ParseError e) {
+        print($"parse: {e.Name()}")
+    }
+}
+
+Load(8)
+Load(0)
+Load(500)
+Load(7)

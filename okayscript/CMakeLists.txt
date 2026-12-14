@@ -14,8 +14,13 @@ add_library(okayscript_lang STATIC
     src/Parser.cpp
     src/Instantiate.cpp
     src/Stdlib.cpp
+    src/StdlibModules.cpp   # `import okay.math` and the other library modules in scripts (U-16)
+    src/Dynamic.cpp      # `dynamic` and ParseJson in scripts (design note 236)
+    src/StdlibData.cpp      # okay.csv, okay.ini, okay.toml, okay.xml in scripts (design note 182)
+    src/StdlibSystem.cpp    # okay.fs, okay.os, okay.os.cmdline in the command line's scripts (design note 182)
     src/Complete.cpp
     src/Migrate.cpp      # `okayscript migrate` and the editor's script upgrade (rules: src/MigrateRules.inc)
+    src/MathKernels.cpp  # okay.math's own compiled code for scripts (design note 235; the object: OkayScriptSystems.cmake)
 )
 target_include_directories(okayscript_lang PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(okayscript_lang PUBLIC cxx_std_17)

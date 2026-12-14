@@ -1,0 +1,4 @@
+// A const assert that fails (OS2262; design note 155)
+const int LIMIT = 60
+print("never")
+const assert(LIMIT % 8 == 0, "LIMIT must be a multiple of 8")

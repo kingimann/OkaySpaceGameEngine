@@ -157,13 +157,17 @@ void CheckEditorParticlePath() {
     std::string root = __FILE__;
     root = root.substr(0, root.find_last_of("/\\"));
     root = root.substr(0, root.find_last_of("/\\"));
+    // The Scene view's drawing moved from main.cpp to SceneViews.cpp (#1680): the frame is set up in one, the billboards drawn in the other.
     std::string src;
-    if (FILE* f = std::fopen((root + "/editor/main.cpp").c_str(), "rb")) {
-        char buf[65536]; std::size_t n;
-        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) src.append(buf, n);
-        std::fclose(f);
+    for (const char* name : {"/editor/main.cpp", "/editor/SceneViews.cpp"}) {
+        const std::size_t before = src.size();
+        if (FILE* f = std::fopen((root + name).c_str(), "rb")) {
+            char buf[65536]; std::size_t n;
+            while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) src.append(buf, n);
+            std::fclose(f);
+        }
+        CHECK(src.size() > before);
     }
-    CHECK(!src.empty());
     auto has = [&](const char* t) { return src.find(t) != std::string::npos; };
     CHECK(has("g_glRenderer->SetDrawParticles(true)"));                          // Render3DTexture: the GL renderer draws them
     CHECK(has("g_glRenderer->SetDrawParticles(false)"));                         // Render3DPassPixels: a stack is composited on the CPU

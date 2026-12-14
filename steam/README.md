@@ -10,7 +10,7 @@ set it live, and every player's Steam client patches itself on next launch.
 - `upload.sh` / `upload.bat` — wrappers that run `steamcmd`
 
 The depot content is the Windows distribution in `../build-win-dist/`
-(`OkaySpace.exe` + `SDL2.dll` + `Tools/`), produced by
+(`OkaySpace.exe`, the other programs and `Tools/`; no third-party DLL since SDL2 left on 2026-11-27), produced by
 [`scripts/build-windows-dist.sh`](../scripts/build-windows-dist.sh) — see the
 layout in [../docs/release/packaging.md](../docs/release/packaging.md). `upload.sh` builds it if
 it's missing.
@@ -25,7 +25,6 @@ it's missing.
 
 ## Each release
 ```bash
-export SDL2_MINGW_PREFIX=/path/to/SDL2-<ver>/x86_64-w64-mingw32   # to build the dist
 # Optional — real Steam achievements/cloud (bundles steam_api64.dll automatically):
 # export STEAMWORKS_SDK_PATH=/path/to/steamworks_sdk
 STEAM_USER=your-builder-account ./upload.sh
@@ -44,9 +43,11 @@ STEAM_USER=your-builder-account ./upload.sh
   Players auto-update from there.
 
 ## Auto-publish (skip the manual "set live")
-Set `"setlive" "default"` in `app_build_1172560.vdf` and every upload goes live
-immediately. Many teams instead set `"setlive" "beta"`, test on the beta branch,
-then promote to `default` in the dashboard.
+Steam does not let an upload set the `default` branch live by itself (Valve: "the default branch cannot be set live
+automatically"; it is done in the App Admin panel, or through the Steamworks Web API with a Steam Mobile confirmation).
+`"setlive" "beta"` (or any other beta branch) does work: test on that branch, then set the build live on `default` on the
+Builds page. The launcher's Publishing Manager (`docs/release/publishing_manager.md`) writes these scripts from a product,
+refuses `default` in SetLive, and sets `default` live through the Web API with a typed confirmation.
 
 ## Notes
 - `"preview" "1"` in the app-build VDF = dry run (validate, no upload).

@@ -1,0 +1,9 @@
+module b
+
+@c_layout
+struct Maybe {
+    int? value
+}
+
+function main() {
+}

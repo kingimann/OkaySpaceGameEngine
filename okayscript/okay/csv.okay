@@ -1,0 +1,159 @@
+module okay.csv
+
+// Comma-separated values (design note 173; tracker row L-92), written from RFC 4180 ("Common Format and MIME Type for
+// Comma-Separated Values (CSV) Files"), section 2: records end with CRLF (a lone LF is accepted too, and the last
+// record may have none); fields are separated by the separator (a comma unless another ASCII character is given, such
+// as ';' or a tab); a field that holds the separator, a quote, CR or LF is written in double quotes, and a quote inside
+// one is written twice. Reading is strict where RFC 4180 is: a quote inside an unquoted field, or text between a
+// closing quote and the next separator, is a ReadError with its line and column, and so is a quoted field that never
+// closes. A UTF-8 byte order mark at the start is skipped. Records may have different numbers of fields (RFC 4180 says
+// they should not; Read keeps what is there and the caller decides). Fields are bytes: UTF-8 passes through unchanged.
+// Our own code.
+
+// What Read throws: where (line and column from 1, columns in bytes) and what was wrong.
+public enum ReadError {
+    Invalid(long line, long column, string_view reason)
+}
+
+// "line L, column C: reason".
+public function Describe(ReadError e) -> string {
+    string out = string("")
+    match (e) {
+        Invalid(line, column, reason) => out.Append($"line {line}, column {column}: {reason}")
+    }
+    return out
+}
+
+// The separator as one byte; anything but an ASCII character other than '"', CR and LF is a mistake in the program.
+function SeparatorByte(char separator) -> unsigned char {
+    unsigned int c = separator as unsigned int
+    if (c >= 128 || c == 34 || c == 13 || c == 10) {
+        panic("csv: the separator must be one ASCII character other than '\"', CR and LF")
+    }
+    return c as unsigned char
+}
+
+// Every record of `text`, each a list of its fields. An empty text has no records, and the line break after the last
+// record does not start another; an empty line is a record with one empty field.
+public function Read(string_view text, char separator = ',') -> List<List<string>> throws ReadError {
+    unsigned char sep = SeparatorByte(separator)
+    List<List<string>> rows = List<List<string>>()
+    unsigned long n = text.length
+    unsigned long i = 0
+    if (n >= 3 && text[0] == 239 && text[1] == 187 && text[2] == 191) {
+        i = 3  // the UTF-8 byte order mark
+    }
+    long line = 1
+    unsigned long lineStart = i
+    while (i < n) {
+        List<string> row = List<string>()
+        while (true) {
+            string field = string("")
+            if (i < n && text[i] == 34) {
+                long quoteLine = line
+                long quoteColumn = (i - lineStart + 1) as long
+                i++
+                bool closed = false
+                while (i < n) {
+                    unsigned char c = text[i]
+                    if (c == 34) {
+                        if (i + 1 < n && text[i + 1] == 34) {
+                            field.PushByte(34)
+                            i = i + 2
+                            continue
+                        }
+                        i++
+                        closed = true
+                        break
+                    }
+                    if (c == 10) {
+                        line++
+                        lineStart = i + 1
+                    }
+                    field.PushByte(c)
+                    i++
+                }
+                if (!closed) {
+                    throw ReadError.Invalid(quoteLine, quoteColumn, "a quoted field is not closed")
+                }
+                if (i < n && text[i] != sep && text[i] != 13 && text[i] != 10) {
+                    throw ReadError.Invalid(line, (i - lineStart + 1) as long, "text after a closing quote")
+                }
+            } else {
+                while (i < n && text[i] != sep && text[i] != 13 && text[i] != 10) {
+                    if (text[i] == 34) {
+                        throw ReadError.Invalid(line, (i - lineStart + 1) as long, "a quote inside a field that does not start with one")
+                    }
+                    field.PushByte(text[i])
+                    i++
+                }
+            }
+            row.Push(field)
+            if (i < n && text[i] == sep) {
+                i++
+                continue
+            }
+            break
+        }
+        // the end of the record: CRLF, LF, a lone CR, or the end of the text
+        if (i < n && text[i] == 13) {
+            i++
+        }
+        if (i < n && text[i] == 10) {
+            i++
+        }
+        line++
+        lineStart = i
+        rows.Push(row)
+    }
+    return rows
+}
+
+// Whether a field must be written in quotes: it holds the separator, a quote, CR or LF.
+function NeedsQuotes(string_view field, unsigned char sep) -> bool {
+    for (unsigned long i = 0; i < field.length; i++) {
+        unsigned char c = field[i]
+        if (c == sep || c == 34 || c == 13 || c == 10) {
+            return true
+        }
+    }
+    return false
+}
+
+// One field, quoted when it needs to be (a quote inside written twice).
+public function AppendField(ref string out, string_view field, char separator = ',') {
+    unsigned char sep = SeparatorByte(separator)
+    if (!NeedsQuotes(field, sep)) {
+        out.Append(field)
+        return
+    }
+    out.PushByte(34)
+    for (unsigned long i = 0; i < field.length; i++) {
+        if (field[i] == 34) {
+            out.PushByte(34)
+        }
+        out.PushByte(field[i])
+    }
+    out.PushByte(34)
+}
+
+// One record and its CRLF (an empty list writes an empty line, which reads back as one empty field).
+public function AppendRow(ref string out, List<string> fields, char separator = ',') {
+    unsigned char sep = SeparatorByte(separator)
+    for (unsigned long k = 0; k < fields.Length(); k++) {
+        if (k > 0) {
+            out.PushByte(sep)
+        }
+        AppendField(ref out, fields.Get(k).AsStr(), separator)
+    }
+    out.Append("\r\n")
+}
+
+// Every record, each ended by CRLF: Read gives the same records back.
+public function Write(List<List<string>> rows, char separator = ',') -> string {
+    string out = string("")
+    for (unsigned long r = 0; r < rows.Length(); r++) {
+        AppendRow(ref out, rows.Get(r), separator)
+    }
+    return out
+}

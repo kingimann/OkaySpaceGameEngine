@@ -1,0 +1,9 @@
+warn/hides_name.okay:15:20: warning OS3007: the parameter `Count` hides the function `Count` (line 11) here (rename it, or name it `_Count`)
+    function Scale(int Count) -> int {
+                       ^
+warn/hides_name.okay:20:9: warning OS3007: the variable `Point` hides the type `Point` (line 7) here (rename it, or name it `_Point`)
+        int Point = 3
+            ^
+warn/hides_name.okay:21:9: warning OS3007: the variable `print` hides the built-in `print` here (rename it, or name it `_print`)
+        int print = 4
+            ^

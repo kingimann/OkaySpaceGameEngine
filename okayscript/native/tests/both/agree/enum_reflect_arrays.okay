@@ -1,0 +1,50 @@
+// What a plain enum tells about itself on both sides (design note 154): `E.Count`, `E.Cases()`, `E.FromValue(n)`
+// (an `E?`), `e.Name()` on a case written out; and `T[E]` and `T[N]` arrays, zeros when no value is given.
+enum Color { Red, Green = 5, Blue }
+print(Color.Green.Name())
+print(Color.Count)
+foreach (c in Color.Cases()) {
+    print(c)
+}
+print(Color.Cases())
+match (Color.FromValue(5)) {
+    Has(x) => print(x)
+    None => print("none")
+}
+print(Color.FromValue(6) is None)
+Color? found = Color.FromValue(6)
+print(found)
+long total = 0
+foreach (c in Color.Cases()) {
+    total += c as long
+}
+print(total)
+enum Stat { Health, Mana, Speed }
+struct Unit {
+    public string_view name
+    public double[Stat] stats
+}
+function Total(double[Stat] s) -> double {
+    double t = 0.0
+    foreach (v in s) {
+        t += v
+    }
+    return t
+}
+double[Stat] base = [100.0, 50.0, 1.5]
+print(base[Stat.Mana])
+base[Stat.Speed] = 2.0
+print(base)
+Unit u = Unit { name = "knight", stats = base }
+u.stats[Stat.Health] -= 25.0
+print(u.stats[Stat.Health])
+print(Total(u.stats))
+foreach (s in Stat.Cases()) {
+    print(s.Name())
+    print(u.stats[s])
+}
+long[Stat] counts
+counts[Stat.Mana] += 3
+print(counts)
+long[3] cells
+print(cells)

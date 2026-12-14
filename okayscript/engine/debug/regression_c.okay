@@ -1,0 +1,172 @@
+module engine.debug.regression_c
+import okay.math
+import engine.debug.regression as rg
+import engine.debug.debug_util as du
+import engine.okayinput.text_bytes as tb
+
+// The C interface of regression.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. Text and
+// bytes in are a pointer and a count, text out a buffer and its room (the whole length returned). A golden result comes
+// out as "ok 0x1f updated 0x1f missing 0x1f differences 0x1f message"; an image compare as "match 0x1f size mismatch
+// 0x1f differing 0x1f largest 0x1f mean (the double's 16 hex digits) 0x1f message 0x1f diff width 0x1f diff height 0x1f"
+// and then the diff image's RGBA bytes; a PPM read as "ok 0x1f error 0x1f width 0x1f height 0x1f" and the RGBA bytes.
+// Line lists (the digests) are lines ended by '\n'.
+//   okay_debug_regression_text(actual, expected, normalize, trim, ignoreTrailing, numberTol, relativeTol, maxReported, out),
+//   text_golden(actual, path, normalize, trim, ignoreTrailing, numberTol, relativeTol, maxReported, update, writeOk, readOk,
+//   golden, out), binary(actual, expected, byteTol, maxDiffering, asFloat, floatTol, maxReported, out), binary_golden(actual,
+//   path, byteTol, maxDiffering, asFloat, floatTol, maxReported, update, writeOk, readOk, golden, out), fixed(v, decimals,
+//   out), digest(lines, out), diff(expected lines, actual lines, maxLines, out), images(aw, ah, a, ew, eh, e, tolerance,
+//   fraction, maxPixels, alpha, out), image_golden(aw, ah, a, path, tolerance, fraction, maxPixels, alpha, diffPath,
+//   update, writeOk, loadOk, loadError, gw, gh, g, diffSaved, out), ppm_read(path, readOk, bytes, out), ppm_write(w, h,
+//   rgba, out), has_extension(path, ext) -> bool
+// Our own code.
+
+function Sep(ref string s) { s.PushByte(31) }
+function Flag(ref string s, bool b) { s.PushByte(if (b) 49 else 48) }
+function GoldenText(rg.GoldenResult r) -> string {
+    string s = string()
+    Flag(ref s, r.ok)
+    Sep(ref s)
+    Flag(ref s, r.updated)
+    Sep(ref s)
+    Flag(ref s, r.missing)
+    Sep(ref s)
+    s.AppendU64(r.differences)
+    Sep(ref s)
+    s.Append(r.message)
+    return s
+}
+function TextOpts(bool normalize, bool trim, bool ignoreTrailing, double numberTol, double relativeTol,
+                  unsigned long maxReported) -> rg.TextOptions {
+    rg.TextOptions o = rg.TextOptions()
+    o.normalizeLineEndings = normalize
+    o.trimTrailingWhitespace = trim
+    o.ignoreTrailingNewlines = ignoreTrailing
+    o.numberTolerance = numberTol
+    o.relativeTolerance = relativeTol
+    o.maxReportedDiffs = maxReported
+    return o
+}
+function BinOpts(int byteTol, unsigned long maxDiffering, bool asFloat, float floatTol, unsigned long maxReported) -> rg.BinaryOptions {
+    rg.BinaryOptions o = rg.BinaryOptions()
+    o.byteTolerance = byteTol
+    o.maxDifferingBytes = maxDiffering
+    o.asFloat32 = asFloat
+    o.floatTolerance = floatTol
+    o.maxReportedDiffs = maxReported
+    return o
+}
+function ImgOpts(int tolerance, double fraction, unsigned long maxPixels, bool alpha) -> rg.ImageOptions {
+    rg.ImageOptions o = rg.ImageOptions()
+    o.channelTolerance = tolerance
+    o.maxDifferingFraction = fraction
+    o.maxDifferingPixels = maxPixels
+    o.compareAlpha = alpha
+    return o
+}
+function Img(int w, int h, unsigned char[] rgba) -> rg.Image {
+    rg.Image im = rg.Image()
+    im.width = w
+    im.height = h
+    for (unsigned long i = 0; i < rgba.length; i++) { im.rgba.Push(rgba[i]) }
+    return im
+}
+function AppendImage(ref string s, rg.Image im) {
+    s.AppendI64(im.width as long)
+    Sep(ref s)
+    s.AppendI64(im.height as long)
+    Sep(ref s)
+    for (unsigned long i = 0; i < im.rgba.Length(); i++) { s.PushByte(im.rgba[i]) }
+}
+
+function Text(unsigned char[] actual, unsigned char[] expected, bool normalize, bool trim, bool ignoreTrailing, double numberTol,
+              double relativeTol, unsigned long maxReported, unsigned char[] out) -> unsigned long {
+    rg.TextOptions o = TextOpts(normalize, trim, ignoreTrailing, numberTol, relativeTol, maxReported)
+    return tb.ToC(GoldenText(rg.CompareText(tb.FromC(actual), tb.FromC(expected), o)), out)
+}
+function TextGolden(unsigned char[] actual, unsigned char[] path, bool normalize, bool trim, bool ignoreTrailing, double numberTol,
+                    double relativeTol, unsigned long maxReported, bool update, bool writeOk, bool readOk, unsigned char[] golden,
+                    unsigned char[] out) -> unsigned long {
+    rg.TextOptions o = TextOpts(normalize, trim, ignoreTrailing, numberTol, relativeTol, maxReported)
+    rg.GoldenResult r = rg.TextAgainstGolden(tb.FromC(actual), tb.FromC(path), o, update, writeOk, readOk, tb.FromC(golden))
+    return tb.ToC(GoldenText(r), out)
+}
+function Binary(unsigned char[] actual, unsigned char[] expected, int byteTol, unsigned long maxDiffering, bool asFloat,
+                float floatTol, unsigned long maxReported, unsigned char[] out) -> unsigned long {
+    rg.BinaryOptions o = BinOpts(byteTol, maxDiffering, asFloat, floatTol, maxReported)
+    return tb.ToC(GoldenText(rg.CompareBinary(actual, expected, o)), out)
+}
+function BinaryGolden(unsigned char[] actual, unsigned char[] path, int byteTol, unsigned long maxDiffering, bool asFloat,
+                      float floatTol, unsigned long maxReported, bool update, bool writeOk, bool readOk, unsigned char[] golden,
+                      unsigned char[] out) -> unsigned long {
+    rg.BinaryOptions o = BinOpts(byteTol, maxDiffering, asFloat, floatTol, maxReported)
+    rg.GoldenResult r = rg.BinaryAgainstGolden(actual, tb.FromC(path), o, update, writeOk, readOk, golden)
+    return tb.ToC(GoldenText(r), out)
+}
+function FixedC(double v, int decimals, unsigned char[] out) -> unsigned long { return tb.ToC(rg.Fixed(v, decimals), out) }
+function LinesOf(unsigned char[] text) -> List<string> { return du.Records(tb.FromC(text), 10) }
+function Digest(unsigned char[] lines, unsigned char[] out) -> unsigned long {
+    return tb.ToC(rg.DigestText(rg.DigestOf(LinesOf(lines))), out)
+}
+function Diff(unsigned char[] expected, unsigned char[] actual, unsigned long maxLines, unsigned char[] out) -> unsigned long {
+    rg.SceneDigest e = rg.DigestOf(LinesOf(expected))
+    rg.SceneDigest a = rg.DigestOf(LinesOf(actual))
+    return tb.ToC(rg.DiffDigests(e, a, maxLines), out)
+}
+function Images(int aw, int ah, unsigned char[] a, int ew, int eh, unsigned char[] e, int tolerance, double fraction,
+                unsigned long maxPixels, bool alpha, unsigned char[] out) -> unsigned long {
+    rg.ImageCompare r = rg.CompareImages(Img(aw, ah, a), Img(ew, eh, e), ImgOpts(tolerance, fraction, maxPixels, alpha))
+    string s = string()
+    Flag(ref s, r.match)
+    Sep(ref s)
+    Flag(ref s, r.sizeMismatch)
+    Sep(ref s)
+    s.AppendU64(r.differingPixels)
+    Sep(ref s)
+    s.AppendI64(r.maxChannelDiff as long)
+    Sep(ref s)
+    s.AppendHex(math.Bits(r.meanChannelDiff), 16)
+    Sep(ref s)
+    s.Append(r.message)
+    Sep(ref s)
+    AppendImage(ref s, r.diff)
+    return tb.ToC(s, out)
+}
+function ImageGolden(int aw, int ah, unsigned char[] a, unsigned char[] path, int tolerance, double fraction,
+                     unsigned long maxPixels, bool alpha, unsigned char[] diffPath, bool update, bool writeOk, bool loadOk,
+                     unsigned char[] loadError, int gw, int gh, unsigned char[] g, bool diffSaved, unsigned char[] out) -> unsigned long {
+    rg.GoldenResult r = rg.ImageAgainstGolden(Img(aw, ah, a), tb.FromC(path), ImgOpts(tolerance, fraction, maxPixels, alpha),
+                                              tb.FromC(diffPath), update, writeOk, loadOk, tb.FromC(loadError), Img(gw, gh, g),
+                                              diffSaved)
+    return tb.ToC(GoldenText(r), out)
+}
+function PpmRead(unsigned char[] path, bool readOk, unsigned char[] bytes, unsigned char[] out) -> unsigned long {
+    rg.PpmRead r = rg.ReadPpm(tb.FromC(path), readOk, bytes)
+    string s = string()
+    Flag(ref s, r.ok)
+    Sep(ref s)
+    s.Append(r.error)
+    Sep(ref s)
+    AppendImage(ref s, r.image)
+    return tb.ToC(s, out)
+}
+function PpmWrite(int w, int h, unsigned char[] rgba, unsigned char[] out) -> unsigned long {
+    List<unsigned char> b = rg.WritePpm(Img(w, h, rgba))
+    for (unsigned long i = 0; i < b.Length() && i < out.length; i++) { out[i] = b[i] }
+    return b.Length()
+}
+function HasExtension(unsigned char[] path, unsigned char[] ext) -> bool { return rg.HasExtension(tb.FromC(path), tb.FromC(ext)) }
+
+export "C" "okay_debug_regression_" {
+    text = Text
+    text_golden = TextGolden
+    binary = Binary
+    binary_golden = BinaryGolden
+    fixed = FixedC
+    digest = Digest
+    diff = Diff
+    images = Images
+    image_golden = ImageGolden
+    ppm_read = PpmRead
+    ppm_write = PpmWrite
+    has_extension = HasExtension
+}

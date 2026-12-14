@@ -1,0 +1,75 @@
+// `match` as a statement and as a value on both sides (design note 138): `T?`, whole numbers with ranges, text, bool,
+// char and enum cases; `_`, a name, guards with `if`, `..` and `..=`.
+enum Color { Red, Green, Blue }
+function Describe(long? v) -> string_view {
+    return match (v) {
+        Has(0) => "zero"
+        Has(n) if n < 0 => "negative"
+        Has(_) => "positive"
+        None => "nothing"
+    }
+}
+function Size(int n) {
+    match (n) {
+        0 => print("none")
+        1..5 => print("few")
+        5..=9 => print("several")
+        k if k > 100 => print("huge")
+        _ => print("many")
+    }
+}
+function Kind(char c) -> string_view {
+    return match (c) {
+        'a'..='z' => "letter"
+        '0'..='9' => "digit"
+        _ => "other"
+    }
+}
+print(Describe(0))
+print(Describe(-4))
+print(Describe(9))
+print(Describe(None))
+Size(0)
+Size(3)
+Size(5)
+Size(9)
+Size(500)
+Size(50)
+print(Kind('q'))
+print(Kind('7'))
+print(Kind('#'))
+Color c = Color.Blue
+match (c) {
+    Red => print("red")
+    Color.Green => print("green")
+    Blue => print("blue")
+}
+bool ok = false
+match (ok) {
+    true => print("yes")
+    false => print("no")
+}
+string_view word = "stop"
+var code = match (word) {
+    "go" => 1
+    "stop" => 2
+    _ => 0
+}
+print(code)
+long total = 0
+for i in 0..6 {
+    match (i) {
+        0 => continue
+        4 => break
+        n => total += n
+    }
+}
+print(total)
+long? best = 8
+match (best) {
+    Has(b) => {
+        print(b)
+        print(b * 2)
+    }
+    None => print("none")
+}

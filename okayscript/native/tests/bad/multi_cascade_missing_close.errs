@@ -1,0 +1,6 @@
+bad/multi_cascade_missing_close.okay:7:20: error OS1002: expected an expression, found ')'
+            return a + )
+                       ^
+bad/multi_cascade_missing_close.okay:16:32: error OS1002: expected an expression, found ')'
+        print(First(1) + Second() +)
+                                   ^

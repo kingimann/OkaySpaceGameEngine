@@ -14,6 +14,7 @@
 // time in a request is counted as wrong (checked at the end).
 //
 // No request ever leaves the process: every call goes to the test transport. The address, key, names and tokens are made up.
+#include <cstdint>
 #include "test_framework.hpp"
 #include "okay_backend_golden.hpp"   // the fake server, made-up tokens, RunGolden
 #include "okay/Backend/Backend.hpp"
@@ -43,9 +44,9 @@ using golden::kUrl; using golden::kKey; using golden::Tok; using golden::Fake; u
 using golden::SaveSession;
 
 // ---- Helpers -------------------------------------------------------------------------------------------------------------
-static long g_badSteady = 0;   // clock times in a request that were not near any expected time (checked at the end)
+static std::int64_t g_badSteady = 0;   // clock times in a request that were not near any expected time (checked at the end)
 
-static std::string IsoAt(long t) {
+static std::string IsoAt(std::int64_t t) {
     std::time_t tt = (std::time_t)t;
     std::tm tm{};
 #if defined(_WIN32)
@@ -65,10 +66,10 @@ static std::string Steady(const std::string& log) {
     std::smatch m;
     while (std::regex_search(rest, m, iso)) {
         out += m.prefix().str();
-        const long t = okay::Friends::ParseIso(m[0].str());   // the engine's reader of these times (round 5 uses it too)
-        const long now = (long)std::time(nullptr);
+        const std::int64_t t = okay::Friends::ParseIso(m[0].str());   // the engine's reader of these times (round 5 uses it too)
+        const std::int64_t now = (std::int64_t)std::time(nullptr);
         std::string mark;
-        for (long k : {0L, 30L, 90L, 900L})
+        for (std::int64_t k : {0L, 30L, 90L, 900L})
             if (t >= now - k - 10 && t <= now - k + 10) { mark = k ? "<NOW-" + std::to_string(k) + ">" : "<NOW>"; break; }
         if (mark.empty()) { ++g_badSteady; mark = m[0].str(); }
         out += mark;
@@ -97,7 +98,7 @@ static std::string Cat(std::initializer_list<std::string> parts) {
     for (const std::string& p : parts) s += p;
     return s;
 }
-static std::string L(long v) { return std::to_string(v); }
+static std::string L(std::int64_t v) { return std::to_string(v); }
 static std::string Sup(okay::Messages::Support s) {
     return s == okay::Messages::Support::Yes ? "yes" : s == okay::Messages::Support::Missing ? "missing" : "unknown";
 }
@@ -112,17 +113,17 @@ static std::string Signals(const std::vector<okay::Messages::CallSignal>& v) {
     for (const auto& c : v) s += "  signal " + L(c.id) + " from=[" + c.from + "] [" + c.body + "] " + L(c.when) + "\n";
     return s;
 }
-static std::string Counts(const std::map<long, long>& m) {
+static std::string Counts(const std::map<std::int64_t, std::int64_t>& m) {
     std::string s = "{";
     for (const auto& kv : m) s += (s.size() > 1 ? "|" : "") + L(kv.first) + "=" + L(kv.second);
     return s + "}";
 }
-static std::string Flags(const std::map<long, bool>& m) {
+static std::string Flags(const std::map<std::int64_t, bool>& m) {
     std::string s = "{";
     for (const auto& kv : m) s += (s.size() > 1 ? "|" : "") + L(kv.first) + "=" + B(kv.second);
     return s + "}";
 }
-static std::string EmojiCounts(const std::map<long, std::map<std::string, long>>& m) {
+static std::string EmojiCounts(const std::map<std::int64_t, std::map<std::string, std::int64_t>>& m) {
     std::string s = "{";
     for (const auto& kv : m) {
         s += (s.size() > 1 ? "|" : "") + L(kv.first) + ":";
@@ -130,7 +131,7 @@ static std::string EmojiCounts(const std::map<long, std::map<std::string, long>>
     }
     return s + "}";
 }
-static std::string EmojiSets(const std::map<long, std::set<std::string>>& m) {
+static std::string EmojiSets(const std::map<std::int64_t, std::set<std::string>>& m) {
     std::string s = "{";
     for (const auto& kv : m) {
         s += (s.size() > 1 ? "|" : "") + L(kv.first) + ":";
@@ -221,7 +222,7 @@ static std::vector<Scenario> Scenarios() {
         auto a = SignedIn(d, f, "al ex+\xc3\xa9~");
         okay::Messages m(*a);
         std::string out;
-        long newest = 0;
+        std::int64_t newest = 0;
         out += Cat({"=> ", std::to_string(m.UnreadSince(5, newest)), " newest=", L(newest), "\n"});
         std::vector<okay::Messages::IncomingMessage> in;
         out += Cat({"=> ", std::to_string(m.UnreadSince(5, newest, &in)), " newest=", L(newest), "\n"});
@@ -238,7 +239,7 @@ static std::vector<Scenario> Scenarios() {
         auto a = SignedIn(d, f, "ghost");
         okay::Messages m(*a);
         std::string out;
-        long newest = 0;
+        std::int64_t newest = 0;
         out += Cat({"=> ", std::to_string(m.UnreadSince(5, newest)), " ", L(newest), "\n"});
         out += "=> " + std::to_string(m.Conversations().size()) + "\n";
         out += "=> " + Flags(m.MyLikes()) + "\n";
@@ -284,7 +285,7 @@ static std::vector<Scenario> Scenarios() {
 
     // ---- Messages: typing and read marks ----------------------------------------------------------------------------------
     v.push_back({"messages_typing_and_reads", [](const fs::path& d) {
-        const std::string fresh = "[{\"at\":\"" + IsoAt((long)std::time(nullptr)) + "\"}]";
+        const std::string fresh = "[{\"at\":\"" + IsoAt((std::int64_t)std::time(nullptr)) + "\"}]";
         Fake f; f.queue = {Http(201, ""), Http(404, "{\"code\":\"PGRST205\"}"),
                            Http(200, "[{\"id\":\"u1\"}]"), Http(200, fresh), Http(200, std::string("[{\"at\":\"") + kOld + "\"}]"),
                            Http(201, ""), Http(400, "{\"code\":\"42P01\",\"message\":\"relation does not exist\"}"),
@@ -340,7 +341,7 @@ static std::vector<Scenario> Scenarios() {
                    "] " + g.lastSender + " " + L(g.when) + " " + L(g.lastRead) + "\n";
         for (const auto& id : m.GroupMemberIds(12)) out += "  member " + id + "\n";
         out += "  ids0=" + std::to_string(m.GroupMemberIds(0).size()) + "\n";
-        auto info = [&](long convo) {
+        auto info = [&](std::int64_t convo) {
             for (const auto& g : m.GroupMembersInfo(convo))
                 out += "  info " + g.uid + " user=[" + g.username + "] name=[" + g.name + "] avatar=[" + g.avatar + "] role=[" + g.role + "] read=" +
                        L(g.lastRead) + " seen=" + L(g.lastSeen) + "\n";
@@ -408,7 +409,7 @@ static std::vector<Scenario> Scenarios() {
         auto a = SignedOut(d, f);
         okay::Messages m(*a);
         std::string out;
-        long newest = 3;
+        std::int64_t newest = 3;
         bool more = true, sup = false;
         out += Cat({B(m.Available()), B(m.Send("u-2", "x", 0, kCid1)), B(m.SendGroup(1, "x")), B(m.Delete(1)), B(m.Edit(1, "x")), B(m.Like(1, true)),
                     B(m.React(1, "e", false)), B(m.SetTyping("u-2")), B(m.PeerTyping("u-2")), B(m.MarkRead("u-2", 1)), B(m.EditGroup(1, "x")),
@@ -471,7 +472,7 @@ static std::vector<Scenario> Scenarios() {
         std::string out;
         for (const auto& c : s.Channels(4)) out += "  channel " + L(c.id) + " [" + c.name + "]\n";
         out += "  channels0=" + std::to_string(s.Channels(0).size()) + "\n";
-        auto members = [&](long id) {
+        auto members = [&](std::int64_t id) {
             for (const auto& m : s.Members(id))
                 out += "  member " + m.uid + " [" + m.name + "] [" + m.avatar + "] " + m.role + " online=" + B(m.online) + " seen=" + L(m.lastSeen) + "\n";
             out += "  --\n";
@@ -551,7 +552,7 @@ static std::vector<std::pair<const char*, ProviderFlow>> ProviderFlows() {
         p.Db().From("group_messages").Insert("{\"convo_id\":9,\"body\":\"z\",\"sender_name\":\"al \\\"x\\\"\"}");
     }});
     v.push_back({"messages_pages", [=](ProviderRun& p) {
-        auto page = [&](const std::string& enc, const char* before, long limitPlusOne) {
+        auto page = [&](const std::string& enc, const char* before, std::int64_t limitPlusOne) {
             auto db = p.Db();   // must outlive the Query made from it
             Q q = db.From("messages");
             q.Select(kPage).Or({Q::Cond("sender", "eq", enc, asIs), Q::Cond("recipient", "eq", enc, asIs)});
@@ -648,7 +649,7 @@ static std::vector<std::pair<const char*, ProviderFlow>> ProviderFlows() {
         p.Db().From("message_reactions").Select("target_id,emoji").Eq("scope", "group").Eq("reactor", "u1", asIs).Get();
     }});
     v.push_back({"messages_search_edits_pins", [=](ProviderRun& p) {
-        auto search = [&](const std::string& pattern, long lim) {
+        auto search = [&](const std::string& pattern, std::int64_t lim) {
             p.Db().From("messages").Select("id,sender,recipient,body,created_at").Ilike("body", pattern, asIs).Order("id", true).Limit(lim).Get();
             p.Db().From("group_messages").Select("id,convo_id,sender,sender_name,body,created_at").Ilike("body", pattern, asIs)
                 .Order("id", true).Limit(lim).Get();

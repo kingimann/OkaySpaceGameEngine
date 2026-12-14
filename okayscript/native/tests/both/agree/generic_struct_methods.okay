@@ -1,0 +1,22 @@
+// A generic struct's methods (T-47, design note 213): a `T x` parameter and a `-> T` result take the type the object
+// was made with, on both sides.
+struct Box<T> {
+    public T v
+    public function Set(ref this, T x) {
+        v = x
+    }
+    public function Get(this) -> T {
+        return v
+    }
+    public function Plus(this, T d) -> T {
+        return v + d
+    }
+}
+var b = Box<long> { v = 5 }
+b.Set(7)
+print(b.Get())
+print(b.Plus(3) / 2)
+var c = Box<double> { v = 1.5 }
+c.Set(2)
+print(c.Get())
+print(c.Plus(1) / 2)

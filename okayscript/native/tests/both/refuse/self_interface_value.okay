@@ -1,0 +1,12 @@
+// An interface whose methods use `Self` is a constraint only: a value of it is refused (OS2122, T-45).
+interface Joinable {
+    function Join(this, Self other) -> Self
+}
+struct Span : Joinable {
+    public long from
+    public long to
+    public function Join(this, Span other) -> Span {
+        return Span(from, other.to)
+    }
+}
+Joinable j = Span(1, 2)

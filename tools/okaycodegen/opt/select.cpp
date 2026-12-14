@@ -36,6 +36,7 @@ bool cheap(const Inst& in) {
     switch (in.op) {  // pure, but an address, a conversion, a square root or a division costs more than a cycle
     case Inst::Op::Vec: case Inst::Op::Lea: case Inst::Op::LeaSym: case Inst::Op::LeaFrame: case Inst::Op::Local:
     case Inst::Op::Cvt: case Inst::Op::Sqrt: case Inst::Op::Div: case Inst::Op::Mod:
+    case Inst::Op::Bit:  // a bit count without its instruction is a dozen instructions (x64/select.cpp)
         return false;
     default:
         return true;

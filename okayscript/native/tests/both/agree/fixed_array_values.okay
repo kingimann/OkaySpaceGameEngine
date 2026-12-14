@@ -1,0 +1,39 @@
+// A fixed array `T[N]` is a value (T-29, design note 212): assigning, declaring from, returning one and copying a
+// struct that holds one copy its items, on both sides; `T[N][M]` starts as zeros and its rows are values too.
+struct Grid {
+    public long[2] cells
+}
+
+function Doubled(long[3] x) -> long[3] {
+    long[3] y = x
+    y[0] = y[0] * 2
+    return y
+}
+
+long[3] a = [1, 2, 3]
+long[3] b = a
+b[0] = 10
+print(a[0])
+var c = a
+c[1] = 20
+print(a[1])
+var d = Doubled(a)
+print(a[0])
+print(d[0])
+
+var g = Grid { cells = [1, 2] }
+var h = g
+h.cells[0] = 9
+print(g.cells[0])
+print(h.cells[0])
+
+long[2][3] m
+print(m[1][2])
+m[1][2] = 7
+long[2][3] n = m
+n[1][2] = 8
+print(m[1][2])
+long[2][2] q = [[1, 2], [3, 4]]
+var row = q[1]
+row[0] = 30
+print(q[1][0])

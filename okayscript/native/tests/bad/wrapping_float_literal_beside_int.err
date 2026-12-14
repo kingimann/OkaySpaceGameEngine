@@ -1,0 +1,1 @@
+bad/wrapping_float_literal_beside_int.okay:4:9: error OS2012: `+%` mixes long and double: convert one side with `as`

@@ -1,0 +1,17 @@
+module thread_iface_channel
+
+// CRASH-1: a Channel carries its items to other threads; an I may hold a D, a class that cannot go there.
+import okay.sync
+
+interface I { function V(this) -> long }
+
+class D : I {
+    public long v
+    public constructor() { v = 1 }
+    public function V(this) -> long { return v }
+}
+
+function main() {
+    var ch = sync.Channel<I>(4)
+    print(1)
+}

@@ -1,0 +1,10 @@
+// A method may name its object first, `function Plus(this, V o)` (design note 191): the arguments are the ones after
+// it on both sides (the script VM gave the first argument to `this`, so `o` got nothing).
+struct V {
+    public long x
+    public function Plus(this, V o) -> V { return V { x = x + o.x } }
+    public function Get(this) -> long { return x }
+}
+var a = V { x = 2 }
+print((a + a).x)
+print(a.Get())

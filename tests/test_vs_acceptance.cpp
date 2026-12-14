@@ -36,16 +36,16 @@ int main() {
     RUN_SUITE("vs_acceptance");
     Log::sink = [](Log::Level, const std::string& m) { g_log.push_back(m); };
 
-    // ---- A: On Update -> Axis X * speed * Delta Time -> Translate ----------
+    // ---- A: On Update -> Axis X * speed * Delta Time -> MoveByXYZ ----------
     {
         const char* move = R"VS(
 node 0 OnUpdate
 node 1 AxisX
 node 2 Const 5
 node 3 Mul
-node 4 DeltaTime
+node 4 FrameTime
 node 5 Mul
-node 6 Translate
+node 6 MoveByXYZ
 data 3 0 1 0
 data 3 1 2 0
 data 5 0 3 0
@@ -253,7 +253,7 @@ entry OnStart 0
     // ---- On Fixed Update: 50 steps a second, Delta Time = 0.02 ----------------
     {
         Scene s("Fixed"); GameObject* go = s.CreateGameObject("F");
-        auto* v = Attach(go, "node 0 OnFixedUpdate\nnode 1 AddVar steps\nnode 2 Const 1\nnode 3 DeltaTime\nnode 4 SetVar dt\n"
+        auto* v = Attach(go, "node 0 OnFixedUpdate\nnode 1 AddVar steps\nnode 2 Const 1\nnode 3 FrameTime\nnode 4 SetVar dt\n"
                              "data 1 0 2 0\ndata 4 0 3 0\nexec 0 0 1\nexec 1 0 4\nentry OnFixedUpdate 0\n");
         s.Start();
         Tick(s, 60, 1.0f / 60.0f);
@@ -455,7 +455,7 @@ exec 0 0 2
 entry OnStart 0
 node 10 OnKey space
 node 11 GetVar target
-node 12 Translate
+node 12 MoveByXYZ
 node 13 AddVar after
 node 14 Const 1
 node 15 Branch
@@ -886,7 +886,7 @@ entry OnStart 0
         CHECK(Logged("isn't an axis"));
         CHECK(Logged("still running"));
         CHECK(v->Graph() && v->Graph()->ErrorCount() >= 3);
-        CHECK_NEAR(go->transform->localPosition.x, 0.0f, 1e-6f);   // Translate on a missing Target did nothing
+        CHECK_NEAR(go->transform->localPosition.x, 0.0f, 1e-6f);   // MoveByXYZ on a missing Target did nothing
     }
     // ---- Engine-API graphs survive save -> reload --------------------------------
     {

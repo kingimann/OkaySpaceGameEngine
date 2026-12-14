@@ -1,0 +1,92 @@
+module engine.platform.hid_c
+import engine.platform.hid as hid
+import engine.okayinput.text_bytes as tb
+
+// The C interface of hid.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. A descriptor's
+// bytes go in as a pointer and a count; the answer comes out in a buffer with its room (the whole length returned):
+// "ok ids|" then per field "id offset size count page min max variable constant usage usage ...;", then "|" and per
+// report id seen (in order of first use) "id:bits;", then "|" and the pad layout: "axes:id off size lo hi signed
+// usage;..." "hats:id off size lo hi;..." "buttons:id off;..." and "usable" or "-". The text is written as
+// platform_hid_compare.cpp writes the C++ result.
+//   okay_platform_hid_parse(bytes, out), read_bits(report, bitOffset, bitSize, isSigned) -> int64_t,
+//   normalize(value, lo, hi) -> int16_t, hat_bits(value, lo, hi) -> uint8_t
+// Our own code.
+
+function Num(ref string s, long v, unsigned char sep) {
+    s.AppendI64(v)
+    s.PushByte(sep)
+}
+
+function Parse(unsigned char[] bytes, unsigned char[] out) -> unsigned long {
+    hid.Descriptor d = hid.Parse(bytes)
+    string s = string(if (d.ok) "1 " else "0 ")
+    s.Append(if (d.usesReportIds) "1|" else "0|")
+    List<unsigned char> ids = List<unsigned char>()
+    for (unsigned long i = 0; i < d.fields.Length(); i++) {
+        ref var f = d.fields.Get(i)
+        Num(ref s, f.reportId as long, 32)
+        Num(ref s, f.bitOffset as long, 32)
+        Num(ref s, f.bitSize as long, 32)
+        Num(ref s, f.count as long, 32)
+        Num(ref s, f.usagePage as long, 32)
+        Num(ref s, f.logicalMin as long, 32)
+        Num(ref s, f.logicalMax as long, 32)
+        s.Append(if (f.variable) "1 " else "0 ")
+        s.Append(if (f.constant) "1" else "0")
+        for (unsigned long k = 0; k < f.usages.Length(); k++) {
+            s.PushByte(32)
+            s.AppendI64(f.usages[k] as long)
+        }
+        s.PushByte(59)
+        bool seen = false
+        for (unsigned long k = 0; k < ids.Length(); k++) {
+            if (ids[k] == f.reportId) { seen = true }
+        }
+        if (!seen) { ids.Push(f.reportId) }
+    }
+    s.PushByte(124)
+    for (unsigned long k = 0; k < ids.Length(); k++) {
+        Num(ref s, ids[k] as long, 58)
+        Num(ref s, hid.ReportBits(d, ids[k]) as long, 59)
+    }
+    s.PushByte(124)
+    hid.PadLayout l = hid.LayoutFromFields(d)
+    s.Append("axes:")
+    for (unsigned long k = 0; k < l.axes.Length(); k++) {
+        ref var a = l.axes.Get(k)
+        Num(ref s, a.reportId as long, 32)
+        Num(ref s, a.bitOffset as long, 32)
+        Num(ref s, a.bitSize as long, 32)
+        Num(ref s, a.lo as long, 32)
+        Num(ref s, a.hi as long, 32)
+        s.Append(if (a.isSigned) "1 " else "0 ")
+        Num(ref s, a.usage as long, 59)
+    }
+    s.Append(" hats:")
+    for (unsigned long k = 0; k < l.hats.Length(); k++) {
+        ref var h = l.hats.Get(k)
+        Num(ref s, h.reportId as long, 32)
+        Num(ref s, h.bitOffset as long, 32)
+        Num(ref s, h.bitSize as long, 32)
+        Num(ref s, h.lo as long, 32)
+        Num(ref s, h.hi as long, 59)
+    }
+    s.Append(" buttons:")
+    for (unsigned long k = 0; k < l.buttons.Length(); k++) {
+        ref var b = l.buttons.Get(k)
+        Num(ref s, b.reportId as long, 32)
+        Num(ref s, b.bitOffset as long, 59)
+    }
+    s.Append(if (hid.Usable(l)) " usable" else " -")
+    return tb.ToC(s, out)
+}
+function ReadBits(unsigned char[] report, unsigned int off, unsigned int size, bool isSigned) -> long { return hid.ReadBits(report, off, size, isSigned) }
+function Normalize(long v, int lo, int hi) -> short { return hid.NormalizeAxis(v, lo, hi) }
+function HatBits(long v, int lo, int hi) -> unsigned char { return hid.HatBits(v, lo, hi) }
+
+export "C" "okay_platform_hid_" {
+    parse = Parse
+    read_bits = ReadBits
+    normalize = Normalize
+    hat_bits = HatBits
+}

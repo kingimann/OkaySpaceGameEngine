@@ -1,0 +1,260 @@
+module engine.platform.privacy
+import engine.okayinput.text_bytes as tb
+
+// Server-side blocks and privacy rules in OkayScript (design note 110 of docs/scripting/okayscript_systems_design.md), a
+// comparative port of the pure part of our own C++ engine/include/okay/Platform/Privacy.hpp (okay::privacy): the
+// "table missing" test, the "okay_rule:<why>" refusals and their sentences, the privacy_settings JSON written and read,
+// the block and unblock changes kept while offline and how they lie on the server's list, their launcher.cfg lines and
+// the one-time move of the old list. Not ported: ProfilesGet (a network read). The answer of a call is given as its
+// parts (reached, body). tests/okayscript_compare/interop/platform_social_compare.cpp checks it against the C++. Written
+// from our own C++ and our SQL rules (docs/sql/blocks.sql); our own code.
+
+public function IsMissingTable(long status, string_view body) -> bool {
+    if (status == 404) { return true }
+    if (tb.FindText(body, "PGRST205", 0) >= 0 || tb.FindText(body, "42P01", 0) >= 0) { return status == 400 || status == 404 }
+    if (status == 400 && tb.FindText(body, "relation", 0) >= 0 && tb.FindText(body, "does not exist", 0) >= 0) { return true }
+    return false
+}
+
+public function SetupNote() -> string_view { return "Not set up on the server yet: the server owner must run docs/sql/blocks.sql once." }
+
+// okay::privacy::Rule, numbered as in the C++.
+public const int RULE_NONE = 0
+public const int RULE_YOU_BLOCKED = 1
+public const int RULE_DM_REFUSED = 2
+public const int RULE_DM_FRIENDS_ONLY = 3
+public const int RULE_CALLS_FRIENDS_ONLY = 4
+public const int RULE_CALLS_REFUSED = 5
+public const int RULE_FRIEND_REQUESTS_OFF = 6
+public const int RULE_INVITE_FRIENDS_ONLY = 7
+public const int RULE_RATE_LIMITED = 8
+public const int RULE_TOO_LONG = 9
+public const int RULE_UNKNOWN = 10
+
+function IsWordByte(unsigned char c) -> bool {
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+// `r` starts with `w`, and the byte after it (if any) is not a letter, digit or '_'.
+function IsRule(string_view r, string_view w) -> bool {
+    if (r.length < w.length || !(r.ByteRange(0, w.length) == w)) { return false }
+    return r.length == w.length || !IsWordByte(r[w.length])
+}
+// The rule named by the first "okay_rule:" in `text` (the 24 bytes after it are read); RULE_NONE when there is none.
+public function ParseRule(string_view text) -> int {
+    long p = tb.FindText(text, "okay_rule:", 0)
+    if (p < 0) { return RULE_NONE }
+    unsigned long a = p as unsigned long + 10
+    unsigned long e = if (a + 24 < text.length) a + 24 else text.length
+    string_view r = text.ByteRange(a, e)
+    if (IsRule(r, "you_blocked")) { return RULE_YOU_BLOCKED }
+    if (IsRule(r, "dm_nobody")) { return RULE_DM_REFUSED }
+    if (IsRule(r, "dm_friends")) { return RULE_DM_FRIENDS_ONLY }
+    if (IsRule(r, "calls_friends")) { return RULE_CALLS_FRIENDS_ONLY }
+    if (IsRule(r, "calls_nobody")) { return RULE_CALLS_REFUSED }
+    if (IsRule(r, "friend_requests_off")) { return RULE_FRIEND_REQUESTS_OFF }
+    if (IsRule(r, "invite_friends")) { return RULE_INVITE_FRIENDS_ONLY }
+    if (IsRule(r, "rate_limited")) { return RULE_RATE_LIMITED }
+    if (IsRule(r, "too_long")) { return RULE_TOO_LONG }
+    return RULE_UNKNOWN
+}
+public function RuleText(int r) -> string_view {
+    switch (r) {
+        case RULE_YOU_BLOCKED: return "You blocked this person. Unblock them first."
+        case RULE_DM_REFUSED: return "This person does not accept messages from you."
+        case RULE_DM_FRIENDS_ONLY: return "This person only accepts messages from friends."
+        case RULE_CALLS_FRIENDS_ONLY: return "This person only accepts calls from friends."
+        case RULE_CALLS_REFUSED: return "This person does not accept calls from you."
+        case RULE_FRIEND_REQUESTS_OFF: return "This person is not accepting friend requests from you."
+        case RULE_INVITE_FRIENDS_ONLY: return "You can only invite friends. Add them as a friend first."
+        case RULE_RATE_LIMITED: return "You're sending too fast. Wait a minute and try again."
+        case RULE_TOO_LONG: return "That message is too long (4000 characters at most)."
+        case RULE_UNKNOWN: return "The server refused this because of a privacy rule."
+        default: return ""
+    }
+}
+// `text` is exactly one of the rule sentences.
+public function IsRuleText(string_view text) -> bool {
+    for (int r = RULE_YOU_BLOCKED; r <= RULE_UNKNOWN; r++) {
+        if (text == RuleText(r)) { return true }
+    }
+    return false
+}
+// The sentence for a failed call: the rule's text when a server rule said no, else `fallback` (after "No connection to
+// the server." when the server was not reached).
+public function FailureText(bool reached, string_view body, string_view fallback) -> string {
+    int rule = ParseRule(body)
+    if (rule != RULE_NONE) { return string(RuleText(rule)) }
+    if (!reached) {
+        if (fallback.length == 0) { return string("No connection to the server.") }
+        string s = string("No connection to the server. ")
+        s.Append(fallback)
+        return s
+    }
+    return string(fallback)
+}
+
+// ---- settings: 0 everyone, 1 friends, 2 nobody (friendRequests: 0 or 2)
+
+public struct Settings {
+    public int dmFrom
+    public int profileVis
+    public int onlineVis
+    public int friendRequests
+    public int callsFrom
+}
+public function DefaultSettings() -> Settings {
+    return Settings { dmFrom = 0, profileVis = 0, onlineVis = 0, friendRequests = 0, callsFrom = 1 }
+}
+public function ReachWord(int v) -> string_view { return if (v == 1) "friends" else if (v == 2) "nobody" else "everyone" }
+public function ReachFromWord(string_view w, int def) -> int {
+    if (w == "everyone") { return 0 }
+    if (w == "friends") { return 1 }
+    if (w == "nobody") { return 2 }
+    return def
+}
+public function SettingsJson(Settings s) -> string {
+    string o = string("{\"dm_from\":\"")
+    o.Append(ReachWord(s.dmFrom))
+    o.Append("\",\"profile_visibility\":\"")
+    o.Append(ReachWord(s.profileVis))
+    o.Append("\",\"online_visibility\":\"")
+    o.Append(ReachWord(s.onlineVis))
+    o.Append("\",\"friend_requests\":\"")
+    o.Append(if (s.friendRequests == 2) "nobody" else "everyone")
+    o.Append("\",\"calls_from\":\"")
+    o.Append(ReachWord(s.callsFrom))
+    o.Append("\"}")
+    return o
+}
+// The word after the first "key" (the quoted text after its ':'), read as a reach; `def` when there is none.
+function Word(string_view body, string_view key, int def) -> int {
+    string k = string()
+    k.PushByte(34)
+    k.Append(key)
+    k.PushByte(34)
+    long p = tb.FindText(body, k, 0)
+    if (p < 0) { return def }
+    p = tb.FindByte(body, 58, p as unsigned long + k.Length())
+    if (p < 0) { return def }
+    p = tb.FindByte(body, 34, p as unsigned long)
+    if (p < 0) { return def }
+    long e = tb.FindByte(body, 34, p as unsigned long + 1)
+    if (e < 0) { return def }
+    return ReachFromWord(body.ByteRange(p as unsigned long + 1, e as unsigned long), def)
+}
+// The first row of a privacy_settings answer; false when `body` has no "dm_from".
+public function SettingsFromBody(string_view body, ref Settings out) -> bool {
+    if (tb.FindText(body, "\"dm_from\"", 0) < 0) { return false }
+    Settings s = DefaultSettings()
+    s.dmFrom = Word(body, "dm_from", 0)
+    s.profileVis = Word(body, "profile_visibility", 0)
+    s.onlineVis = Word(body, "online_visibility", 0)
+    s.friendRequests = if (Word(body, "friend_requests", 0) == 2) 2 else 0
+    s.callsFrom = Word(body, "calls_from", 1)
+    out = s
+    return true
+}
+
+// ---- block-list changes kept while offline
+
+public struct PendingOp {
+    public string uid
+    public string name
+    public bool block
+}
+// A newer change for the same person replaces the older one (the first one found is removed, the new one goes last).
+public function QueueOp(ref List<PendingOp> ops, string_view uid, string_view name, bool block) {
+    List<PendingOp> kept = List<PendingOp>()
+    bool removed = false
+    for (unsigned long i = 0; i < ops.Length(); i++) {
+        ref var o = ops.Get(i)
+        string_view u = o.uid
+        if (!removed && u == uid) {
+            removed = true
+            continue
+        }
+        kept.Push(PendingOp { uid = o.uid.Copy(), name = o.name.Copy(), block = o.block })
+    }
+    kept.Push(PendingOp { uid = string(uid), name = string(name), block = block })
+    ops = kept
+}
+
+// Byte order, as std::string compares (unsigned bytes, a prefix first).
+public function Less(string_view a, string_view b) -> bool {
+    unsigned long n = if (a.length < b.length) a.length else b.length
+    for (unsigned long i = 0; i < n; i++) {
+        if (a[i] != b[i]) { return a[i] < b[i] }
+    }
+    return a.length < b.length
+}
+// The place of `s` in the sorted list `set` (where it is, or where it would go), and whether it is there.
+function Place(List<string> set, string_view s, ref bool found) -> unsigned long {
+    unsigned long lo = 0
+    unsigned long hi = set.Length()
+    while (lo < hi) {
+        unsigned long mid = (lo + hi) / 2
+        if (Less(set[mid], s)) { lo = mid + 1 } else { hi = mid }
+    }
+    string_view at = if (lo < set.Length()) set[lo] else ""
+    found = lo < set.Length() && at == s
+    return lo
+}
+// A sorted set of texts (std::set<std::string>): `s` put in once.
+public function SetInsert(ref List<string> set, string_view s) {
+    bool found = false
+    unsigned long at = Place(set, s, ref found)
+    if (found) { return }
+    List<string> out = List<string>()
+    for (unsigned long i = 0; i < at; i++) { out.Push(set[i].Copy()) }
+    out.Push(string(s))
+    for (unsigned long i = at; i < set.Length(); i++) { out.Push(set[i].Copy()) }
+    set = out
+}
+public function SetErase(ref List<string> set, string_view s) {
+    bool found = false
+    unsigned long at = Place(set, s, ref found)
+    if (!found) { return }
+    List<string> out = List<string>()
+    for (unsigned long i = 0; i < set.Length(); i++) {
+        if (i != at) { out.Push(set[i].Copy()) }
+    }
+    set = out
+}
+public function SetHas(List<string> set, string_view s) -> bool {
+    bool found = false
+    Place(set, s, ref found)
+    return found
+}
+// The list to show: the server's (a sorted set) with the unsent changes on top.
+public function ApplyPending(List<string> server, List<PendingOp> ops) -> List<string> {
+    List<string> set = List<string>()
+    for (unsigned long i = 0; i < server.Length(); i++) { SetInsert(ref set, server[i]) }
+    for (unsigned long i = 0; i < ops.Length(); i++) {
+        ref var o = ops.Get(i)
+        if (o.block) { SetInsert(ref set, o.uid) } else { SetErase(ref set, o.uid) }
+    }
+    return set
+}
+// launcher.cfg: "+uid|name" or "-uid|name".
+public function EncodeOp(PendingOp o) -> string {
+    string s = string(if (o.block) "+" else "-")
+    s.Append(o.uid)
+    s.PushByte(124)
+    s.Append(o.name)
+    return s
+}
+public function DecodeOp(string_view s, ref PendingOp o) -> bool {
+    if (s.length < 2 || (s[0] != 43 && s[0] != 45)) { return false }
+    long bar = tb.FindByte(s, 124, 0)
+    o.block = s[0] == 43
+    o.uid = string(if (bar < 0) s.ByteRange(1, s.length) else s.ByteRange(1, bar as unsigned long))
+    o.name = if (bar < 0) string() else string(s.ByteRange(bar as unsigned long + 1, s.length))
+    return o.uid.Length() > 0
+}
+
+// The one-time move of the PC-only list: 0 upload it as the old list, 1 keep it, 2 it is another account's (drop it).
+public function ClassifyLocalList(string_view marker, string_view username) -> int {
+    if (marker.length == 0) { return 0 }
+    if (marker == username) { return 1 }
+    return 2
+}

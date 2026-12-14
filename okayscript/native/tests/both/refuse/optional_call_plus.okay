@@ -1,0 +1,3 @@
+// A call that gives a `T?` used as its item (design note 190): natively "`+` needs integers, found Optional<long>".
+function F() -> long? { return 3 }
+print(F() + 1)

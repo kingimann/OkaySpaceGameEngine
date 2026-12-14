@@ -15,6 +15,7 @@
 #include "AndroidCommands.hpp"
 #include "AndroidManifest.hpp"
 #include "AndroidSigning.hpp"
+#include "okay/Core/FileCopy.hpp"   // okay::CopyFileOver: copy over a file left by an earlier build (MinGW-safe)
 #include "../../shared/AppIcon.hpp"   // okay::AppIconPng: the OkaySpace app logo, drawn at each launcher icon size
 #include <algorithm>
 #include <cstdlib>
@@ -162,7 +163,7 @@ std::vector<Step> PlanBuild(const BuildRequest& r, std::vector<std::string>& pro
             std::error_code ec;
             fs::create_directories(fs::u8path(resPng).parent_path(), ec);
             fs::create_directories(fs::u8path(flatDir), ec);
-            fs::copy_file(fs::u8path(icon), fs::u8path(resPng), fs::copy_options::overwrite_existing, ec);
+            okay::CopyFileOver(fs::u8path(icon), fs::u8path(resPng), ec);
             if (ec) { err = "could not copy the icon " + icon + ": " + ec.message(); return false; }
             return true; }, false});
         steps.push_back({"Compiling the launcher icon", Aapt2Compile(r.sdk, resPng, flatDir), "", nullptr, false});
@@ -197,7 +198,7 @@ std::vector<Step> PlanBuild(const BuildRequest& r, std::vector<std::string>& pro
             std::error_code ec;
             fs::create_directories(fs::u8path(dst).parent_path(), ec);
             if (strip) return true;   // llvm-strip writes it (next step)
-            fs::copy_file(fs::u8path(src), fs::u8path(dst), fs::copy_options::overwrite_existing, ec);
+            okay::CopyFileOver(fs::u8path(src), fs::u8path(dst), ec);
             if (ec) { err = "could not copy " + src + ": " + ec.message(); return false; }
             return true; }, false});
         if (strip) steps.push_back({std::string("Taking the debug information out of the ") + AbiName(l.first) + " library (llvm-strip)",

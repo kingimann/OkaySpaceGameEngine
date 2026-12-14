@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 72 headers, 678 names.
+Back to the [code index](../code_index.md). 82 headers, 812 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -25,22 +25,22 @@ Back to the [code index](../code_index.md). 72 headers, 678 names.
 - `TonemapColor` function, line 130: Apply the scene's tonemap choice to a linear colour.
 - `ExposureScale` function, line 138: The exposure the frame is rendered with: the setting, boosted by a lightning flash.
 - `PostActive` function, line 143: Whether the GPU post chain has anything to do. With everything off / neutral
-- `TonemapFromName` function, line 152: ---- Names <-> values (scripting, presets, the editor) ---------------------------
-- `FogModeFromName` function, line 157
-- `WeatherPresetFromName` function, line 162
-- `WeatherPresetName` function, line 169
-- `PostSet` function, line 176: Set one post-processing value by name (the post_set builtin and
-- `ResetLook` function, line 207: Put the sky, fog, post and weather settings back to their defaults (the
-- `LookPresetNames` function, line 220: The look presets the editor's Lighting panel offers.
-- `ApplyLookPreset` function, line 229: Fill the settings with a ready-made look. Presets that need the sun at a
+- `TonemapFromName` function, line 153: ---- Names <-> values (scripting, presets, the editor) ---------------------------
+- `FogModeFromName` function, line 158
+- `WeatherPresetFromName` function, line 163
+- `WeatherPresetName` function, line 170
+- `PostSet` function, line 177: Set one post-processing value by name (the post_set builtin and
+- `ResetLook` function, line 208: Put the sky, fog, post and weather settings back to their defaults (the
+- `LookPresetNames` function, line 222: The look presets the editor's Lighting panel offers.
+- `ApplyLookPreset` function, line 231: Fill the settings with a ready-made look. Presets that need the sun at a
 
 ## `engine/include/okay/Render/CameraStack.hpp`
 
-- `CameraPixelRect` function, line 26: Pixel rectangle of a camera's viewport inside a framebuffer (origin top-left).
-- `CameraPass` struct, line 40: One camera's slice of a stacked frame.
-- `CameraStackPlan` struct, line 57
-- `CameraTarget` function, line 110: Last picture rendered for a camera that named a render target. Empty when
-- `StoreCameraTarget` function, line 118: Copy an ABGR8888 renderer buffer into the named target (RGBA).
+- `CameraPixelRect` function, line 27: Pixel rectangle of a camera's viewport inside a framebuffer (origin top-left).
+- `CameraPass` struct, line 41: One camera's slice of a stacked frame.
+- `CameraStackPlan` struct, line 58
+- `CameraTarget` function, line 111: Last picture rendered for a camera that named a render target. Empty when
+- `StoreCameraTarget` function, line 119: Copy an ABGR8888 renderer buffer into the named target (RGBA).
 
 ## `engine/include/okay/Render/ColorHSV.hpp`
 
@@ -59,9 +59,10 @@ Back to the [code index](../code_index.md). 72 headers, 678 names.
 - `CullCounters` struct, line 31: Last main-pass counts from whichever renderer drew most recently (Stats panel).
 - `LastCullCounters` function, line 39
 - `Frustum` struct, line 43: Six planes from a view-projection matrix (column-major, clip = vp * p).
-- `MeshLocalSphere` function, line 84: Local-space bounding sphere of a mesh (box centre, farthest vertex), cached.
-- `ObjectWorldSphere` function, line 114: World-space bounding sphere of what a renderer draws for 'go'. False when it
-- `CulledByFrustum` function, line 150: True when 'go' should be skipped for a camera / light frustum.
+- `MeshLocalSphere` function, line 119: Local-space bounding sphere of a mesh (box centre, farthest vertex), cached.
+- `MeshLocalBox` function, line 126: Local-space box of a mesh (the values of Mesh::Bounds), from the same cache: the per-frame callers (the visible list's
+- `ObjectWorldSphere` function, line 133: World-space bounding sphere of what a renderer draws for 'go'. False when it
+- `CulledByFrustum` function, line 169: True when 'go' should be skipped for a camera / light frustum.
 
 ## `engine/include/okay/Render/D3D11Draw2D.hpp`
 
@@ -93,12 +94,17 @@ Back to the [code index](../code_index.md). 72 headers, 678 names.
 
 - `Distance` function, line 50: World distance for a normalised depth 'dn' (sky counts as 4 x far).
 - `Coc` function, line 55: Circle of confusion, 0 (sharp) .. 1 (fully blurred), for world distance 'd'.
-- `Mix` function, line 62: The final mix for one channel.
+- `ThinLensCoc` function, line 66: OkayRenderer's bokeh depth of field (bokeh.okayshader): the thin-lens circle of confusion, as a diameter in pixels of
+- `Mix` function, line 75: The final mix for one channel.
 
 ## `engine/include/okay/Render/DxfReader.hpp`
 
 - `ReadDxfBuffer` function, line 15
 - `ReadDxfFile` function, line 16
+
+## `engine/include/okay/Render/ExpandedVerts.hpp`
+
+- `BoxProjectedUv` function, line 25: The uv a mesh without uvs gets at point 'p' of a face whose unit normal's absolute components are ax, ay, az: the
 
 ## `engine/include/okay/Render/FbxReader.hpp`
 
@@ -160,7 +166,7 @@ Back to the [code index](../code_index.md). 72 headers, 678 names.
 
 ## `engine/include/okay/Render/Gltf.hpp`
 
-- `LoadGLTF` function, line 622: Load a glTF/GLB file into one merged Mesh. 'ok' (optional) reports success;
+- `LoadGLTF` function, line 695: Load a glTF/GLB file into one merged Mesh. 'ok' (optional) reports success;
 
 ## `engine/include/okay/Render/GpuTexture.hpp`
 
@@ -183,12 +189,13 @@ Back to the [code index](../code_index.md). 72 headers, 678 names.
 ## `engine/include/okay/Render/LightProbeBake.hpp`
 
 - `LightProbeBakeResult` struct, line 26
-- `BakeLightProbes` function, line 28
+- `LightProbeSkyScale` function, line 30: The bake's sky scale: the sky colours ('top', 'hor', 'bot') times this give the ambient level 'amb' for a fully open sky.
+- `BakeLightProbes` function, line 36
 
 ## `engine/include/okay/Render/LightProbes.hpp`
 
 - `LightProbeGrid` struct, line 20
-- `ActiveLightProbes` function, line 71: The grid the renderers use this frame (set by ApplySceneLight; null = no probes, the flat/hemisphere ambient is used).
+- `ActiveLightProbes` function, line 77: The grid the renderers use this frame (set by ApplySceneLight; null = no probes, the flat/hemisphere ambient is used).
 
 ## `engine/include/okay/Render/LightSubset.hpp`
 
@@ -202,20 +209,21 @@ Back to the [code index](../code_index.md). 72 headers, 678 names.
 - `DefaultLightDir` function, line 32: The engine's default key light direction (points down-forward-left).
 - `SceneLight` struct, line 38: The active directional light for 3D shading — a single global the player and
 - `LightSample` struct, line 52: One light gathered for a frame: directional, point, or spot. 'dir' points
-- `LightAttenuation` function, line 78: Distance attenuation for a positional light, shared by every shading path so
-- `AreaWrap` function, line 89: Wrap-diffuse for Area lights: softens N·L so a broad panel fills shadows.
-- `SpotCone` function, line 94: Smooth spot cone: 1 inside the soft inner angle, 0 outside the outer angle, smoothstep between (no visible ring where
-- `SoftClipLight` function, line 107: Brightness roll-off for the summed light: exactly as before up to 1.0 (so ordinary lighting does not change), and above 1.0 a
-- `LuxFromLumens` function, line 117
-- `SimpleIntensityFromLux` function, line 123
-- `AutoReferenceLux` function, line 128: Auto brightness: the reference illuminance for a scene is that of its brightest light as seen from 2 m (a sun counts
-- `LightCookie` struct, line 134: A mask a light shines through (a window, blinds, leaves). 0 = blocked, 1 = open. Small grayscale grids, built in code
-- `LightCookies` struct, line 153
-- `CookieAt` function, line 224: How much of the light's mask is open at world point 'p' (1 when the light has no mask). Spot: the mask fits the cone.
-- `RectLightTerm` function, line 243: Area light as a real rectangle: the panel is sampled on a 3x3 grid; each sample lights the point like a small
-- `LightDiffuseTerm` function, line 262: One light's diffuse factor at point 'p' with unit normal 'nn': N.L (or the panel's average), distance falloff, spot cone and
-- `LightSpecularSetup` function, line 285: Direction to the light ('ld') and its strength at 'p' for the Blinn-Phong highlight; false when no light arrives.
-- `SceneLights` struct, line 305: Multi-light shading: the player/editor fill this list from the scene's Light
+- `LightAttenuation` function, line 82: Distance attenuation for a positional light, shared by every shading path so
+- `AreaWrap` function, line 93: Wrap-diffuse for Area lights: softens N·L so a broad panel fills shadows.
+- `SpotCone` function, line 98: Smooth spot cone: 1 inside the soft inner angle, 0 outside the outer angle, smoothstep between (no visible ring where
+- `SoftClipLight` function, line 111: Brightness roll-off for the summed light: exactly as before up to 1.0 (so ordinary lighting does not change), and above 1.0 a
+- `LuxFromLumens` function, line 121
+- `SimpleIntensityFromLux` function, line 127
+- `SimpleEmissionFromNits` function, line 132: A glowing surface's luminance in nits (candela per square metre) in the same scale: a white matte surface lit by E lux
+- `AutoReferenceLux` function, line 137: Auto brightness: the reference illuminance for a scene is that of its brightest light as seen from 2 m (a sun counts
+- `LightCookie` struct, line 143: A mask a light shines through (a window, blinds, leaves). 0 = blocked, 1 = open. Small grayscale grids, built in code
+- `LightCookies` struct, line 162
+- `CookieAt` function, line 233: How much of the light's mask is open at world point 'p' (1 when the light has no mask). Spot: the mask fits the cone.
+- `RectLightTerm` function, line 252: Area light as a real rectangle: the panel is sampled on a 3x3 grid; each sample lights the point like a small
+- `LightDiffuseTerm` function, line 271: One light's diffuse factor at point 'p' with unit normal 'nn': N.L (or the panel's average), distance falloff, spot cone and
+- `LightSpecularSetup` function, line 294: Direction to the light ('ld') and its strength at 'p' for the Blinn-Phong highlight; false when no light arrives.
+- `SceneLights` struct, line 314: Multi-light shading: the player/editor fill this list from the scene's Light
 
 ## `engine/include/okay/Render/LightingPresets.hpp`
 
@@ -241,8 +249,8 @@ Back to the [code index](../code_index.md). 72 headers, 678 names.
 
 ## `engine/include/okay/Render/Mesh.hpp`
 
-- `EdgeCrease` struct, line 33: A simple indexed triangle mesh (positions + triangle indices). Enough to
-- `Mesh` struct, line 35
+- `EdgeCrease` struct, line 37: A simple indexed triangle mesh (positions + triangle indices). Enough to
+- `Mesh` struct, line 39
 
 ## `engine/include/okay/Render/MeshHash.hpp`
 
@@ -388,49 +396,89 @@ Back to the [code index](../code_index.md). 72 headers, 678 names.
 
 - `SceneHasOverlayNeedingDepth` function, line 14: particlesOnGpu: the GPU renderer drew the particles inside the frame (depth tested there), so only lines and trails count.
 
+## `engine/include/okay/Render/OkayRenderer/CameraEffects.hpp`
+
+- `Luma` function, line 57: Rec. 709 luma weights on linear light.
+- `BinOf` function, line 59: The bin of a luminance (log2, clamped into the range). Black goes to bin 0.
+- `BinLog2` function, line 65: The log2 luminance at the middle of bin 'b'.
+- `HistogramMeanLog2` function, line 68: The mean log2 luminance of the pixels between kLowShare and kHighShare of the histogram (counts per bin; partial bins
+- `ExposureForLuminance` function, line 84: The exposure that brings average luminance 'lum' to middle grey (Lagarde and de Rousiers' 1 / (9.6 L)), times
+- `AdaptLog2` function, line 88: One frame of eye adaptation in log2 space: from 'adaptedLog2' toward 'measuredLog2' over 'dt' seconds at 'speed' (1/s).
+- `FireflyWeight` function, line 96: The luma weight of the first halving's boxes (no fireflies).
+- `BloomStrength` function, line 98: The bloom strength from the scene's bloom intensity: its old default 0.6 gives 0.04 (4 % of the light moved).
+- `Lut3D` struct, line 101: ---- 3D lookup table ----
+- `ParseCubeLut` function, line 129: Read the ".cube" text. False (with 'error') when it is not a 3D table this reads.
+- `LutFromStrip` function, line 166: A table from a picture N^2 wide and N tall (rgba bytes, row 0 at the top): slice b at x = b N .. b N + N - 1, red along
+- `LutStrip` function, line 179: The table as that same strip picture, rgba bytes (what the device samples), domain folded in by the caller's input.
+- `IdentityLut` function, line 195: The identity table of size n (every colour to itself).
+- `GrainNoise` function, line 216: ---- film grain ----
+- `FlareGhostMag` function, line 233: Ghost k's magnification about the centre (negative: across the centre from the light; flare.okayshader's table).
+- `SunPlace` struct, line 241: Where the sun is in the picture: 'vp' the view-projection (column-major, OpenGL clip space), 'toSun' the direction
+- `SunInPicture` function, line 242
+- `FlareEdgeFade` function, line 258: The star's strength as the sun's place leaves the picture: 1 inside, falling to 0 a quarter of the picture outside.
+- `SunVisibility` function, line 267: The share of the sun's disc that is sky: 'isSky(u, v)' says whether the depth picture shows nothing there; points off
+
 ## `engine/include/okay/Render/OkayRenderer/Device.hpp`
 
 - `Backend` enum, line 24: The graphics API a device runs on. Auto is only a request ("pick for me"); a running device is never Auto.
 - `ShaderLanguage` enum, line 37: The shading language a device takes program sources in.
 - `Caps` struct, line 46: What the running device can do. Filled once after it starts.
-- `VertexBufferHandle` struct, line 65: Resource handles: small ids (an id may be given again after its resource was destroyed). id 0xffff = none.
-- `IndexBufferHandle` struct, line 66
-- `TextureHandle` struct, line 67
-- `RenderTargetHandle` struct, line 68
-- `ProgramHandle` struct, line 69
-- `UniformHandle` struct, line 70
-- `Attrib` enum, line 73: Vertex inputs. Indices and Weight: four joint indices and four weights (GPU skinning), read as a_indices / a_weight.
-- `VertexLayout` struct, line 76: One vertex stream: float attributes, packed in order.
-- `TextureFormat` enum, line 84
-- `SamplerDesc` struct, line 87: Sampling of a texture stage.
-- `TextureDesc` struct, line 96
-- `RenderTargetDesc` struct, line 107: An off-screen target: a colour picture and/or a depth buffer. A sampled depth target is a shadow map.
-- `UniformType` enum, line 122: Sampler: a 2D picture; ShadowSampler: a depth texture read with a hardware depth compare (a shadow map).
-- `UniformDecl` struct, line 124
-- `ProgramBinary` struct, line 133: Both stages built as bgfx shader containers for one language: what OkayRenderer's shader pipeline makes from an
-- `ProgramDesc` struct, line 138
-- `ViewDesc` struct, line 145: A view: a numbered pass drawn in order (view 0 first) into a target (none = the device's own back buffer).
-- `RenderState` struct, line 161: Fixed-function state of one draw.
-- `ViewTiming` struct, line 181: The time one view took in a frame (Device::SetProfiling): CPU time to submit it, GPU time from the API's timer queries.
-- `FrameStats` struct, line 188: Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
-- `DeviceOptions` struct, line 211: How a device starts (CreateBgfxDevice). Everything off by default: headless, its own API device.
-- `Device` class, line 224: The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
-- `BackendName` function, line 295
-- `ParseBackend` function, line 297: "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
-- `ShaderLanguageName` function, line 298
+- `VertexBufferHandle` struct, line 78: Resource handles: small ids (an id may be given again after its resource was destroyed). id 0xffff = none.
+- `IndexBufferHandle` struct, line 79
+- `TextureHandle` struct, line 80
+- `RenderTargetHandle` struct, line 81
+- `ProgramHandle` struct, line 82
+- `UniformHandle` struct, line 83
+- `Attrib` enum, line 86: Vertex inputs. Indices and Weight: four joint indices and four weights (GPU skinning), read as a_indices / a_weight.
+- `VertexLayout` struct, line 89: One vertex stream: float attributes, packed in order.
+- `TextureFormat` enum, line 103: Colour, depth and block-compressed formats. The block formats (4 x 4 texels a block, CreateTextureLevels only):
+- `TextureLevel` struct, line 107: ---- Compressed, cube and partly resident textures (CreateTextureLevels; docs/rendering/okay_renderer.md "Textures") ----
+- `TextureLevelBytes` function, line 113: Bytes of one w x h level of 'f': RGBA8 4 a texel, RGBA16F 8, RGBA32F 16 (rows top-down, no padding); a block format 8 or 16 per
+- `IsBlockFormat` function, line 115: True for BC1 ... BC7.
+- `TextureFormatNative` function, line 116
+- `TextureFormatUsable` function, line 118: The device takes 'f' at all (natively or decoded at creation); 'cube': as a cube texture.
+- `SamplerDesc` struct, line 125: Sampling of a texture stage.
+- `TextureDesc` struct, line 134
+- `RenderTargetDesc` struct, line 149: An off-screen target: a colour picture and/or a depth buffer. A sampled depth target is a shadow map.
+- `UniformType` enum, line 167: Sampler: a 2D picture; ShadowSampler: a depth texture read with a hardware depth compare (a shadow map).
+- `UniformDecl` struct, line 169
+- `ProgramBinary` struct, line 178: Both stages built as bgfx shader containers for one language: what OkayRenderer's shader pipeline makes from an
+- `ProgramDesc` struct, line 183
+- `ViewDesc` struct, line 190: A view: a numbered pass drawn in order (view 0 first) into a target (none = the device's own back buffer).
+- `RenderState` struct, line 210: Fixed-function state of one draw.
+- `ViewTiming` struct, line 231: The time one view took in a frame (Device::SetProfiling): CPU time to submit it, GPU time from the API's timer queries.
+- `FrameStats` struct, line 238: Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
+- `DeviceOptions` struct, line 261: How a device starts (CreateBgfxDevice). Everything off by default: headless, its own API device.
+- `ComputeBufferHandle` struct, line 284: ---- Compute and indirect draws (GPU-driven rendering, docs/rendering/okay_renderer.md "Stage 5") -------------------
+- `IndirectBufferHandle` struct, line 285
+- `BufferAccess` enum, line 286
+- `ComputeCaps` struct, line 288: What the device can do here (bgfx's BGFX_CAPS_COMPUTE, BGFX_CAPS_DRAW_INDIRECT).
+- `ComputeBinary` struct, line 293: One compute stage in one language: a bgfx compute container (ShaderBinary.hpp, kind 'C').
+- `ComputeProgramDesc` struct, line 297
+- `Device` class, line 306: The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
+- `BackendName` function, line 430
+- `ParseBackend` function, line 432: "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
+- `ShaderLanguageName` function, line 433
 
 ## `engine/include/okay/Render/OkayRenderer/EngineShaders.hpp`
 
 - `EmbeddedEngineShader` function, line 15: The embedded text of an engine program by its file name without ".okayshader" ("lit"); null for an unknown name.
 - `EngineShaderSource` function, line 19: Where an engine program comes from: the file in OKAY_SHADER_DIR when that folder has it (then 'path' is set and the
 
+## `engine/include/okay/Render/OkayRenderer/EnvironmentLight.hpp`
+
+- `CubePrefilter` class, line 37: The prefiltering passes shared by the environment and the reflection probes (envlight.okayshader).
+- `EnvironmentLight` class, line 68
+- `LightDataTarget` class, line 132: The lit program's data picture (texture lightData): one RGBA16F render target holding, in its own regions (rows from the
+
 ## `engine/include/okay/Render/OkayRenderer/FramePasses.hpp`
 
-- `DeviceClip` function, line 29: 'm' (OpenGL clip space, z from -w to w) as the device's clip space: unchanged where the depth runs -w..w, z' = (z+w)/2
-- `PassProgram` class, line 34: One program of the engine's own (an embedded .okayshader, optionally with a surface spliced in), built for the device.
-- `ScreenQuad` class, line 67: The two triangles of a full-screen pass: a static vertex buffer of six clip-space corners (a_position, vec2).
-- `SkyPass` class, line 81: The sky drawn behind the meshes (sky.okayshader): the procedural sky, or the Colour gradient while the post chain
-- `ParticleFramePass` class, line 103: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
+- `DeviceClip` function, line 30: 'm' (OpenGL clip space, z from -w to w) as the device's clip space: unchanged where the depth runs -w..w, z' = (z+w)/2
+- `PassProgram` class, line 35: One program of the engine's own (an embedded .okayshader, optionally with a surface spliced in), built for the device.
+- `ScreenQuad` class, line 98: The two triangles of a full-screen pass: a static vertex buffer of six clip-space corners (a_position, vec2).
+- `SkyPass` class, line 116
+- `ParticleFrameLight` struct, line 192: The frame's light for the particles (round 10; particles.okayshader). A system with ParticleSystem::lighting takes the
+- `ParticleFramePass` class, line 243: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
 
 ## `engine/include/okay/Render/OkayRenderer/OkayRenderer.hpp`
 
@@ -452,31 +500,88 @@ Back to the [code index](../code_index.md). 72 headers, 678 names.
 - `FromEnvironment` function, line 169: The renderer the editor and player share when RendererWanted() (made on first use, on the calling thread, which must
 - `ShutdownShared` function, line 171: Drop the shared renderer (program exit; tests).
 
+## `engine/include/okay/Render/OkayRenderer/Pbr.hpp`
+
+- `RoughnessFromShininess` function, line 49: The perceptual roughness (0 mirror .. 1 fully rough) of a material that only has a Blinn-Phong exponent
+- `RoughnessFromImportedShininess` function, line 58: The roughness factor of a material with a glTF metal-roughness map: the importer (ModelImport.cpp) stores glTF's
+- `DielectricF0` function, line 64: The reflectance at normal incidence of a non-metal: Burley's 0.08 x specular (MeshRenderer::specular 0.5 -> 0.04, the
+- `GgxD` function, line 70: GGX's distribution of microfacet normals, D(h), for alpha = roughness^2.
+- `SmithVisibility` function, line 77: Height-correlated Smith visibility V = G2 / (4 n.l n.v) for GGX (Heitz 2014).
+- `FresnelSchlick` function, line 86: Schlick's Fresnel for one channel.
+- `SpecularTerm` function, line 95: One light's specular reflection toward the eye, per unit of the light's colour x n.l, as the lit program computes it:
+- `SheenD` function, line 111: The "Charlie" sheen distribution for cloth: D(h) = (2 + 1/a) sin(theta_h)^(1/a) / (2 pi), a = sheen roughness^2
+- `SheenV` function, line 118: The cloth visibility 1 / (4 (n.l + n.v - n.l n.v)) (D. Neubelt, M. Pettineo, "Crafting a Next-Gen Material Pipeline
+- `GgxAnisoD` function, line 124: GGX anisotropic distribution for alphas along the tangent 'at' and bitangent 'ab' (Burley 2012; Walter et al. 2007's
+- `SmithAnisoVisibility` function, line 129: The matching height-correlated Smith visibility (Heitz 2014, eq. 99 with the anisotropic Lambda).
+- `AnisotropicAlphas` function, line 136: The alphas of an anisotropic surface as the glTF KHR_materials_anisotropy specification defines them: along the
+- `RadicalInverse2` function, line 145: Base-2 radical inverse of i (van der Corput), with floats as the shader does it (exact for i < 2^24).
+- `SampleGgxHalf` function, line 156: A GGX-distributed half vector around +Z for the Hammersley point (u1, u2) (Walter et al. eq. 35-36).
+- `EnvironmentBrdf` function, line 165: The split-sum table entry for (n.v, roughness): the environment's specular reflection is prefiltered x (F0 A + B)
+- `CubePoint` function, line 192: The direction through texel coordinates (s, t) (each 0..1) of cube face 'face' (0..5: +X, -X, +Y, -Y, +Z, -Z), by the
+- `CubeDirection` function, line 203
+- `CubeFaceOf` function, line 206: The face and texel coordinates of direction 'd' (the inverse of CubeDirection).
+- `CubeTexelSolidAngle` function, line 218: The solid angle of the texel centred at (s, t) of a size x size face: the face is the plane at distance 1, so a texel
+- `BrdfTable` function, line 230: The split-sum table computed on the CPU (128 samples an entry): the reference the GPU's table (envlight mode 7) is
+- `ProbeGridPicture` function, line 249: A LightProbeGrid as raw floats for the lit program's data picture (LightDataTarget's probe region): per probe and
+- `RefractInto` function, line 272: ---- transmission (lit.okayshader "transmission"; glTF KHR_materials_transmission, _volume, _ior) ----
+- `TransmissionExit` function, line 280: Where that ray leaves a slab 'thickness' thick (measured along -n): the path is thickness / cos(tt); 'path' gets it.
+- `VolumeTransmittance` function, line 288: Beer-Lambert absorption as KHR_materials_volume defines it: white light has 'attenuationColor' after
+- `SphereLightPoint` function, line 298: ---- lamps with a size (lit.okayshader's point and spot lights with Light::sourceRadius / sourceLength; round 10) ----
+- `TubeLightPoint` function, line 308: A tube lamp's highlight: the point of the segment a..b (its ends relative to the surface point) nearest the mirror
+- `LampAlpha` function, line 320: The GGX alpha a lamp of 'size' metres (a ball's radius, a tube's half length) at 'dist' metres is shaded with: the lobe
+
 ## `engine/include/okay/Render/OkayRenderer/PostPasses.hpp`
 
-- `PostTargets` struct, line 24: The textures one frame of the chain reads and writes. 'frame' is a render target (AO is multiplied into it, the
-- `PostPasses` class, line 33
+- `CameraEffectSwitches` struct, line 31: OkayRenderer's camera effects (docs/rendering/okay_renderer.md "Camera effects"; CameraEffects.hpp): which of them
+- `PostTargets` struct, line 43: The textures one frame of the chain reads and writes. 'frame' is a render target (AO is multiplied into it, the
+- `PostPasses` class, line 77
+
+## `engine/include/okay/Render/OkayRenderer/RayTracing.hpp`
+
+- `RayInstanceFlag` enum, line 45: Instance flags (record 3's z of an instance): which rays see it.
+- `RayMaterial` struct, line 53: How a reflected ray shades an instance it hits: its colour, and optionally its base-colour picture's tile in the
+- `RayHit` struct, line 70
+- `RayScene` class, line 81: The frame's ray-traceable scene. Each frame: Begin, Add every instance, Commit; then upload Data() (or only the
+- `ConeSample` function, line 219: The ray-traced effects' world-space unit directions of a cone around 'axis' (unit) of half angle 'halfAngle'
 
 ## `engine/include/okay/Render/OkayRenderer/SceneRenderer.hpp`
 
-- `BuildSceneProgram` function, line 61: One of the scene's programs ("lit", "shadow") built for 'target' from the engine programs (EngineShaders.hpp).
-- `SceneVertexLayout` function, line 63: The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
-- `ExpandMesh` function, line 70: One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
-- `PassOfView` function, line 82: The pass a view of SceneRenderer's frame belongs to, for per-pass timing (FrameStats::viewTimes): "shadows" (sun cascades
-- `SceneRenderer` class, line 84
+- `ScenePrecompileNames` function, line 80: The engine program and surface names PrecompileScenePrograms covers (a test checks every file of assets/shaders/okr is
+- `SceneVertexLayout` function, line 86: The vertex layout the scene programs read: position 3, normal 3, tangent 3, uv 2, colour 4 floats.
+- `ExpandMesh` function, line 93: One mesh expanded for the scene program: three vertices per triangle (flat face normals where the mesh has none,
+- `PassOfView` function, line 105: The pass a view of SceneRenderer's frame belongs to, for per-pass timing (FrameStats::viewTimes): "shadows" (sun cascades
+- `SceneRenderer` class, line 107
+
+## `engine/include/okay/Render/OkayRenderer/ScreenEffects.hpp`
+
+- `EnsureFrameTarget` function, line 32: A frame-sized colour target kept between frames (an effect's output in place of the frame): made again when the size or
+- `Halton` function, line 35: The radical inverse of 'index' in 'base' (the Halton sequence: 1 -> 1/2, 2 -> 1/4, 3 -> 3/4 in base 2). index >= 1.
+- `TaaJitter` function, line 38: The sub-pixel offset of frame 'frame' in pixels (-0.5 .. 0.5 on each axis): Halton bases 2 (x) and 3 (y) over a cycle
+- `JitterMatrix` function, line 41: A matrix that moves clip-space x and y by (ndcX, ndcY) times w (multiply it in front of a view-projection): the picture
+- `AntiAliasing` enum, line 47: How the frame's edges are smoothed. Temporal (the default, owner rule 17: new features ship on): one sample, TAA (MSAA is
+- `AntiAliasingName` function, line 48
+- `ParseAntiAliasing` function, line 50: "taa" / "temporal" / "default", "msaa", "edge" / "fxaa", "host" / "legacy", "off" / "none" (any case).
+- `TaaSettings` struct, line 52
+- `UpscaleSettings` struct, line 64: Drawing below the output's size and bringing it back with TAA (docs/rendering/okay_renderer.md, "Render scale and dynamic
+- `DrawnSize` function, line 72: The drawn size for an output of 'w' x 'h' at 'scale' (clamped to 0.25 .. 1; at least 1 x 1).
+- `JitterFramesFor` function, line 75: The jitter cycle for a render scale: TaaSettings::jitterFrames at full scale, more below it (an output pixel needs
+- `RenderScaleController` class, line 83: Dynamic resolution: the render scale that keeps the frame time near a target. Its own design, from the general method
+- `SsrSettings` struct, line 99
+- `ScreenGiSettings` struct, line 108: Round 13: light bounced off nearby surfaces found on the screen (ssgi.okayshader).
+- `ScreenEffects` class, line 120: The screen effects' programs and targets.
 
 ## `engine/include/okay/Render/OkayRenderer/ShaderBinary.hpp`
 
-- `ShaderTarget` enum, line 45: The shader code one bgfx renderer family takes.
-- `ShaderTargetName` function, line 47
-- `ShaderTargetFromName` function, line 48
-- `BinaryUniform` struct, line 59
-- `ShaderBinary` struct, line 68
-- `WriteShaderBinary` function, line 80: The container's bytes.
-- `ReadShaderBinary` function, line 83: Read a container (versions 12 to 14, as bgfx does). False and 'error' set on anything malformed: a short file, a
-- `AttributeId` function, line 86: bgfx's id of an attribute name ("a_position" -> 0x0001); 0 for a name bgfx does not know.
-- `IsPredefinedUniform` function, line 88: One of bgfx's own uniforms (u_viewRect, u_model, u_modelViewProj, ...): bgfx sets them and refuses to create them.
-- `VaryingHash` function, line 90: The hash both stages agree on: the engine string hash of the varyings, folded to 32 bits ("vec2 v_uv;" ...), never 0.
+- `ShaderTarget` enum, line 46: The shader code one bgfx renderer family takes.
+- `ShaderTargetName` function, line 48
+- `ShaderTargetFromName` function, line 49
+- `BinaryUniform` struct, line 66
+- `ShaderBinary` struct, line 75
+- `WriteShaderBinary` function, line 89: The container's bytes.
+- `ReadShaderBinary` function, line 93: Read a container (versions 12 to 14, as bgfx does). A compute container is read with or without Metal's workgroup
+- `AttributeId` function, line 96: bgfx's id of an attribute name ("a_position" -> 0x0001); 0 for a name bgfx does not know.
+- `IsPredefinedUniform` function, line 98: One of bgfx's own uniforms (u_viewRect, u_model, u_modelViewProj, ...): bgfx sets them and refuses to create them.
+- `VaryingHash` function, line 100: The hash both stages agree on: the engine string hash of the varyings, folded to 32 bits ("vec2 v_uv;" ...), never 0.
 
 ## `engine/include/okay/Render/OkayRenderer/ShaderCache.hpp`
 
@@ -490,15 +595,60 @@ Back to the [code index](../code_index.md). 72 headers, 678 names.
 ## `engine/include/okay/Render/OkayRenderer/ShaderCompile.hpp`
 
 - `ProgramInfo` struct, line 28: What the engine needs to know about a program to use it (kept in the shader cache with the binaries, so a cache
-- `ProgramBinaries` struct, line 36
-- `CanCompileTarget` function, line 48: Whether this machine can compile shaders for 'target' now. Glsl, Spirv, Msl: always. Dxbc: Windows desktop only.
-- `CompileHlsl` function, line 52: One HLSL stage (CompiledProgram's hlsl text) to Shader Model 5 bytecode with D3DCompile, entry point "main",
-- `BuildProgram` function, line 63: The same from an already compiled program (no second compile).
-- `ShaderTargetFor` function, line 74: The target a backend takes: OpenGL and Noop Glsl, Vulkan Spirv, Metal Msl, Direct3D 11 and 12 Dxbc. False for
-- `UniformsOf` function, line 77: Every uniform and sampler either stage reads, read back from the two shader files, without bgfx's own (u_model,
-- `LanguageOf` function, line 80: The shading language a target's containers are for (Device.hpp ProgramBinary::language): Glsl -> Glsl430,
-- `ToProgramDesc` function, line 83: A ProgramDesc holding the two built containers (ProgramDesc::binaries) and every uniform they read (UniformsOf), what
-- `BackendShadersAvailable` function, line 86: Whether a backend can have its programs: its target compiles here, or (Direct3D off Windows, or the Xbox) the caller's
+- `ProgramBinaries` struct, line 38
+- `CanCompileTarget` function, line 51: Whether this machine can compile shaders for 'target' now. Glsl, Spirv, Msl: always. Dxbc: Windows desktop only.
+- `CompileHlsl` function, line 55: One HLSL stage (CompiledProgram's hlsl text) to Shader Model 5 bytecode with D3DCompile, entry point "main",
+- `BuildProgram` function, line 66: The same from an already compiled program (no second compile).
+- `ShaderTargetFor` function, line 77: The target a backend takes: OpenGL and Noop Glsl, Vulkan Spirv, Metal Msl, Direct3D 11 and 12 Dxbc. False for
+- `UniformsOf` function, line 80: Every uniform and sampler either stage reads, read back from the two shader files, without bgfx's own (u_model,
+- `LanguageOf` function, line 83: The shading language a target's containers are for (Device.hpp ProgramBinary::language): Glsl -> Glsl430,
+- `ToProgramDesc` function, line 86: A ProgramDesc holding the two built containers (ProgramDesc::binaries) and every uniform they read (UniformsOf), what
+- `ToComputeProgramDesc` function, line 88: The same for a compute program: what Device::CreateComputeProgram takes.
+- `BackendShadersAvailable` function, line 91: Whether a backend can have its programs: its target compiles here, or (Direct3D off Windows, or the Xbox) the caller's
+
+## `engine/include/okay/Render/OkayRenderer/Sky.hpp`
+
+- `AtmosphereModel` struct, line 39: An Earth-like atmosphere. Lengths in kilometres, coefficients per kilometre.
+- `SkySettings` struct, line 56: The settings of the sky's physical parts (SceneRenderer::ScreenSettings::sky). On by default (rule 17); switches back:
+- `Extinction` function, line 82: Extinction (scattering + absorption) per km at 'altitudeKm' above the ground.
+- `RayleighAt` function, line 84: Rayleigh scattering per km, and Mie scattering per km, at 'altitudeKm'.
+- `MieAt` function, line 85
+- `DistanceToTop` function, line 87: Distance from radius 'r' along a ray of zenith cosine 'mu' to the top of the atmosphere, and to the ground (< 0: none).
+- `DistanceToGround` function, line 88
+- `Transmittance` function, line 92: Transmittance from radius 'r' to the top of the atmosphere along zenith cosine 'mu', integrated numerically with
+- `TransmittanceUv` function, line 95: The transmittance table's coordinates (0..1, before the half-texel inset) of (r, mu), and back (Bruneton & Neyret's
+- `TransmittanceRMu` function, line 96
+- `SunTransmittance` function, line 102: The sun's colour seen from 'altitudeKm': its transmittance through the atmosphere (0 below the horizon).
+- `SkyAmbient` function, line 105: The light the sky gives a level surface's worth of ambient: the cosine-weighted mean sky radiance over the upper
+- `CloudNoise` struct, line 111: The cloud noise textures: made once on the CPU with okay::NoiseField (periodic, so they tile).
+- `AtmosphereLuts` class, line 126: The atmosphere's three lookup tables (atmosphere.okayshader MODE 0, 1, 2), RGBA16F render targets.
+- `CloudFrame` struct, line 176: What the clouds need from the frame.
+- `CloudLayer` class, line 197: The volumetric cloud layer (clouds.okayshader MODE 0 march, 1 temporal resolve, 2 shadow map, 3 a cube face of the
+- `SkyPhysical` struct, line 267: SkyPass's physical parts (FramePasses.hpp SkyPass::Parts).
+
+## `engine/include/okay/Render/OkayRenderer/Textures.hpp`
+
+- `FormatOfDds` function, line 40: The device format of a DDS format.
+- `TextureUpload` struct, line 43: A texture ready for Device::CreateTextureLevels.
+- `PlanDdsUpload` function, line 55: A DDS picture's levels from 'baseMip' on (clamped to its last level) as the device takes them: compressed where the
+- `CreateDdsCube` function, line 59: A .dds cube map (DdsImage::faces 6) as a cube texture: the blocks as they are where the device takes them as a cube,
+- `CreateUploadTexture` function, line 61: Make it. Invalid with dev.LastError() when the device refuses.
+- `EnvMegabytes` function, line 66: The pictures a SceneRenderer draws with, made on its device and streamed by mip level.
+- `TextureStreamer` class, line 68
+
+## `engine/include/okay/Render/OkayRenderer/VolumetricFog.hpp`
+
+- `VolumetricFogSettings` struct, line 25
+- `VolumetricFogInput` struct, line 36: What one frame's fog needs from the scene renderer (the frame's light: linear when the frame is).
+- `VolumetricFog` class, line 82
+
+## `engine/include/okay/Render/OkayRenderer/Water.hpp`
+
+- `WaterSettings` struct, line 32: Which water pieces this renderer draws (DisplaySettings' water switches; SceneRenderer::ScreenSettings::water).
+- `PackGerstnerWaves` function, line 45: Up to 8 Gerstner waves as lit (u_waterWave) and the caustics pass read them: per wave (dir x, dir z, k, amplitude),
+- `CausticsInput` struct, line 48: The caustics pass's input.
+- `UnderwaterInput` struct, line 61: The underwater pass's input.
+- `WaterPasses` class, line 76
 
 ## `engine/include/okay/Render/OkayShader.hpp`
 
@@ -508,31 +658,32 @@ Back to the [code index](../code_index.md). 72 headers, 678 names.
 - `Diagnostic` struct, line 55: One problem in a source file, with its 1-based line and column.
 - `Property` struct, line 69: A declared property: a value the material sets (shown in the Inspector).
 - `TextureSlot` struct, line 80: A declared texture: sampled with sample(name, uv). The material can name a
-- `Compiled` struct, line 88: The result of compiling one source text.
-- `Compile` function, line 128: Compile a source. Never throws; hostile input gives errors, not crashes.
-- `CompileOptions` struct, line 131: How the text is laid out for its host.
-- `SurfaceIn` struct, line 151
-- `SurfaceOut` struct, line 164
-- `CpuInstructionCount` function, line 176: The CPU program's size (instructions), for tests.
-- `ResolveProperties` function, line 183: 4 floats per property, defaults first, then the values in 'text'.
-- `ResolveTexture` function, line 185: The picture for texture slot i (the material's, else the default, else "").
-- `GetParam` function, line 187: Read / write one value in the text (n = number of floats).
-- `SetParam` function, line 188
-- `GetTextParam` function, line 189
-- `SetTextParam` function, line 190
-- `Stage` enum, line 228
-- `ProgramUniform` struct, line 231: One uniform a program stage reads.
-- `ProgramAttribute` struct, line 243
-- `ProgramVarying` struct, line 244
-- `ProgramStage` struct, line 246
-- `CompiledProgram` struct, line 253
-- `ProgramOptions` struct, line 269
-- `CompileProgram` function, line 277: Compile a program file. Never throws; hostile input gives errors, not crashes.
-- `IsProgramAttributeName` function, line 280: bgfx's attribute names a program may declare (a_position, a_normal, a_tangent, a_bitangent, a_color0..3,
-- `ShaderFile` struct, line 291: Compiled shader of a file, cached. The file is checked again for changes at
-- `LoadShaderFile` function, line 296
-- `ClearShaderFileCache` function, line 298: Forget every cached file (tests; the editor after a project switch).
-- `ShaderFileWatch` class, line 303: Watches a folder's .okayshader files (the editor's project Assets): a file saved on disk is compiled again at once
+- `Compiled` struct, line 96: The result of compiling one source text.
+- `Compile` function, line 136: Compile a source. Never throws; hostile input gives errors, not crashes.
+- `CompileOptions` struct, line 139: How the text is laid out for its host.
+- `SurfaceIn` struct, line 159
+- `SurfaceOut` struct, line 172
+- `CpuInstructionCount` function, line 184: The CPU program's size (instructions), for tests.
+- `ResolveProperties` function, line 191: 4 floats per property, defaults first, then the values in 'text'.
+- `ResolveTexture` function, line 193: The picture for texture slot i (the material's, else the default, else "").
+- `GetParam` function, line 195: Read / write one value in the text (n = number of floats).
+- `SetParam` function, line 196
+- `GetTextParam` function, line 197
+- `SetTextParam` function, line 198
+- `Stage` enum, line 258
+- `ProgramUniform` struct, line 261: One uniform a program stage reads.
+- `ProgramAttribute` struct, line 275
+- `ProgramBuffer` struct, line 282: A compute program's buffer ('buffer <name> read/write/readwrite;': vec4 elements; 'indirect <name>;': draw commands
+- `ProgramVarying` struct, line 290
+- `ProgramStage` struct, line 292
+- `CompiledProgram` struct, line 299
+- `ProgramOptions` struct, line 321
+- `CompileProgram` function, line 329: Compile a program file. Never throws; hostile input gives errors, not crashes.
+- `IsProgramAttributeName` function, line 332: bgfx's attribute names a program may declare (a_position, a_normal, a_tangent, a_bitangent, a_color0..3,
+- `ShaderFile` struct, line 343: Compiled shader of a file, cached. The file is checked again for changes at
+- `LoadShaderFile` function, line 348
+- `ClearShaderFileCache` function, line 350: Forget every cached file (tests; the editor after a project switch).
+- `ShaderFileWatch` class, line 355: Watches a folder's .okayshader files (the editor's project Assets): a file saved on disk is compiled again at once
 
 ## `engine/include/okay/Render/PostQualityMath.hpp`
 
@@ -574,17 +725,17 @@ Back to the [code index](../code_index.md). 72 headers, 678 names.
 ## `engine/include/okay/Render/RHI/PostChain.hpp`
 
 - `PostChainSettings` struct, line 39: What the chain does this frame. Everything off / neutral by default.
-- `PostFrame` struct, line 63: The textures one frame of the chain reads and writes (all made by the caller or wrapped from a renderer).
-- `PostProg` enum, line 74: Indices of the passes' programs, in PostSources() order. kBright and kAdd are BloomPass's (the glow without the
-- `PostSource` struct, line 78: One effect's OkayShader source (name, text); PostSources()[i] is program i.
-- `PostSources` function, line 79
-- `PostShaderDescs` function, line 83: Every program as a shader description for every backend, in PostProg order, compiled once per process. Lets the
-- `PostProgramProps` function, line 85: Property names of program 'prog' in uniform order (property i at byte 16 + 16 i; bytes 0..15 hold the time).
-- `PostUniforms` struct, line 87: The uniform block of one draw of a pass program, filled by property name.
-- `PostPipelineDesc` function, line 98: Pipeline description of a pass program (the full-screen quad layout; 'blend' as the pass needs).
-- `PostBind` struct, line 103: A texture a pass reads, with a linear sampler or (nearest) a nearest-texel one (depth images).
-- `PostChain` class, line 105
-- `PostSettingsFor` function, line 160: Build the chain's settings from a scene's render settings and the process-wide switches (the View > Lighting
+- `PostFrame` struct, line 73: The textures one frame of the chain reads and writes (all made by the caller or wrapped from a renderer).
+- `PostProg` enum, line 84: Indices of the passes' programs, in PostSources() order. kBright and kAdd are BloomPass's (the glow without the
+- `PostSource` struct, line 88: One effect's OkayShader source (name, text); PostSources()[i] is program i.
+- `PostSources` function, line 89
+- `PostShaderDescs` function, line 93: Every program as a shader description for every backend, in PostProg order, compiled once per process. Lets the
+- `PostProgramProps` function, line 95: Property names of program 'prog' in uniform order (property i at byte 16 + 16 i; bytes 0..15 hold the time).
+- `PostUniforms` struct, line 97: The uniform block of one draw of a pass program, filled by property name.
+- `PostPipelineDesc` function, line 108: Pipeline description of a pass program (the full-screen quad layout; 'blend' as the pass needs).
+- `PostBind` struct, line 113: A texture a pass reads, with a linear sampler or (nearest) a nearest-texel one (depth images).
+- `PostChain` class, line 115
+- `PostSettingsFor` function, line 170: Build the chain's settings from a scene's render settings and the process-wide switches (the View > Lighting
 
 ## `engine/include/okay/Render/RHI/RHI.hpp`
 
@@ -692,15 +843,21 @@ Back to the [code index](../code_index.md). 72 headers, 678 names.
 - `DepthBias` function, line 70: Depth bias in WORLD units (along the light direction). A filter that reads 'filterTexels' away from the centre
 - `DistanceFade` function, line 78: 1 close to the camera, falling smoothly to 0 at 'distance'; the last 'fadeFraction' of the range is the fade.
 - `PenumbraTexels` function, line 90: Soft-shadow filter radius in texels. 'gapWorld' is the average distance between the blocker and the receiver
-- `DiscTap` function, line 100: The k-th of n filter taps on a disc of radius 1 (golden-angle spiral: even coverage for any n, no random numbers,
+- `SunHalfAngle` function, line 102: The light's size for soft shadows whose softness follows the gap between the caster and the receiver (OkayRenderer's
+- `LightSourceRadius` function, line 106
+- `PenumbraWidth` function, line 115: The width of the half-lit band (the penumbra) at a receiver, by similar triangles (R. Fernando, "Percentage-Closer Soft
+- `SunPenumbraWidth` function, line 120
+- `DiscCoveredShare` function, line 125: The share of a round light's disc of radius 'radius' that is hidden behind a straight edge whose line passes 'x' from the
+- `DiscTap` function, line 135: The k-th of n filter taps on a disc of radius 1 (golden-angle spiral: even coverage for any n, no random numbers,
 
 ## `engine/include/okay/Render/ShadowSetup.hpp`
 
-- `ShadowCascadeGpu` struct, line 41
-- `LocalShadowGpu` struct, line 49
-- `ShadowPlan` struct, line 58
-- `LocalTileOrigin` function, line 231: Atlas origin (0..1) of local tile 't' in the kLocalGrid x kLocalGrid atlas.
-- `CasterInLightRange` function, line 237: Is the caster with world sphere (c, r) able to shadow anything lit by 's'?
+- `ShadowCascadeGpu` struct, line 42
+- `LocalShadowGpu` struct, line 50
+- `ShadowPlan` struct, line 59
+- `LightImportance` function, line 124: Sun cascade + local light tile assignment for this frame. 'camVp'/'eye' are the
+- `LocalTileOrigin` function, line 295: Atlas origin (0..1) of local tile 't' in the kLocalGrid x kLocalGrid atlas.
+- `CasterInLightRange` function, line 301: Is the caster with world sphere (c, r) able to shadow anything lit by 's'?
 
 ## `engine/include/okay/Render/SkyStars.hpp`
 
@@ -801,14 +958,14 @@ Back to the [code index](../code_index.md). 72 headers, 678 names.
 - `Capability` enum, line 53
 - `ExecMode` enum, line 54
 - `Op` enum, line 57: ---- Opcodes (section 3.32; only the ones this code writes or checks) ----
-- `Glsl` enum, line 80: GLSL.std.450 extended instructions (the GLSL.std.450 specification's numbers).
-- `OpcodeName` function, line 95: The name of an opcode ("OpTypeFloat"), or "" for one this code does not know.
-- `MemberType` enum, line 99: ---- The builder ----
-- `BlockMember` struct, line 100
-- `Module` class, line 108
-- `ModuleInfo` struct, line 239: ---- Checking ----
-- `Validate` function, line 248: Our structural check (see the top of this file). "" when the module passes, else the first problem, naming the
-- `Disassemble` function, line 250: The module as text, one instruction per line. Unknown opcodes print as "Op<number>".
+- `Glsl` enum, line 81: GLSL.std.450 extended instructions (the GLSL.std.450 specification's numbers).
+- `OpcodeName` function, line 96: The name of an opcode ("OpTypeFloat"), or "" for one this code does not know.
+- `MemberType` enum, line 100: ---- The builder ----
+- `BlockMember` struct, line 101
+- `Module` class, line 109
+- `ModuleInfo` struct, line 264: ---- Checking ----
+- `Validate` function, line 273: Our structural check (see the top of this file). "" when the module passes, else the first problem, naming the
+- `Disassemble` function, line 275: The module as text, one instruction per line. Unknown opcodes print as "Op<number>".
 
 ## `engine/include/okay/Render/SsaoMath.hpp`
 
@@ -886,12 +1043,19 @@ Back to the [code index](../code_index.md). 72 headers, 678 names.
 ## `engine/include/okay/Render/Visibility.hpp`
 
 - `Item` struct, line 18
-- `Frame` struct, line 29
-- `RenderViewFovY` function, line 62: Vertical field of view (degrees) the host was rendering with. Renderers pass
-- `OcclusionCullingEnabled` function, line 64
-- `StaticBatchingEnabled` function, line 65
-- `DynamicBatchingEnabled` function, line 66
-- `Current` function, line 70
+- `Frame` struct, line 33
+- `RenderViewFovY` function, line 79: Vertical field of view (degrees) the host was rendering with. Renderers pass
+- `OcclusionCullingEnabled` function, line 81
+- `ShadowLodBias` function, line 86: How many LOD levels coarser than the camera's a shadow caster with an LOD Group draws (clamped to its last level;
+- `LodBias` function, line 91: How much detail LOD Groups keep with distance (the quality level's "Detail of far objects", DisplaySettings
+- `ViewId` enum, line 96: Which camera a Build is for. Every LOD Group remembers its level (the hysteresis) and its cross-fade once per view
+- `RenderViewId` function, line 102
+- `ViewIdScope` struct, line 104: Sets RenderViewId() for one camera's draw and puts the old one back.
+- `LodFadeFrames` function, line 117
+- `LodDither` function, line 121: The dither value of the pixel (x, y) for the LOD cross-fade: a 4 x 4 ordered dither (Bayer 1973), (rank + 0.5) / 16,
+- `StaticBatchingEnabled` function, line 122
+- `DynamicBatchingEnabled` function, line 123
+- `Current` function, line 128
 
 ## `engine/include/okay/Render/X3dReader.hpp`
 

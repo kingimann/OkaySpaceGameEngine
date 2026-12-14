@@ -1,0 +1,8 @@
+module bad
+
+function main() {
+    int i = 0
+    repeat {
+        i++
+    } until (i)
+}

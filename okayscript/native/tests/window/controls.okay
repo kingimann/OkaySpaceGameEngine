@@ -1,0 +1,85 @@
+import okay.window
+import okay.window.controls
+
+struct State {
+    public string name
+    public bool dark
+    public long saves
+    public long entered
+}
+
+// One frame: the events so far go to the form, the controls are drawn and shown.
+function Frame(ref window.Display d, window.Window w, ref controls.Form f, ref State s) throws window.WindowError {
+    window.Event e = window.Event()
+    while (try d.Wait(ref e, 100)) {
+        f.Feed(e)
+    }
+    f.Begin(w.width, w.height)
+    f.Label("Your name")
+    if (f.TextField("name", ref s.name, 12)) {
+        s.entered++
+    }
+    f.Row()
+    if (f.Button("Save")) {
+        s.saves++
+    }
+    f.Check("Dark", ref s.dark)
+    f.EndRow()
+    f.End()
+    try d.Show(w, f.canvas)
+    try d.Sync()
+}
+
+function Click(ref window.Display d, int x, int y) throws window.WindowError {
+    try d.SimulateMove(x, y)
+    try d.SimulateButton(1, true)
+    try d.SimulateButton(1, false)
+}
+
+function Type(ref window.Display d, string_view text) throws window.WindowError {
+    foreach (c in text) {
+        try d.SimulateKey(c as unsigned int, true)
+        try d.SimulateKey(c as unsigned int, false)
+    }
+}
+
+try {
+    window.Display d = try window.Open()
+    window.Window w = try d.NewWindow("Controls", 240, 140)
+    controls.Form f = controls.Form(d)
+    State s = State { name = string("Al"), dark = false, saves = 0, entered = 0 }
+    try Frame(ref d, w, ref f, ref s)
+    // the layout: label at y 6, field below it, then the row with Save and Dark
+    int line = d.fontAscent + d.fontDescent + 8
+    int fieldY = 6 + line + 6
+    int rowY = fieldY + line + 6
+    window.Canvas shot = try d.Capture(w)
+    print(shot.Pixel(1, 1) == controls.BACKGROUND)
+    print(shot.Pixel(8, rowY + 2) == controls.FACE)
+    try Click(ref d, 10, rowY + 4)
+    try Frame(ref d, w, ref f, ref s)
+    print($"saves {s.saves}")
+    try Click(ref d, 20, fieldY + 4)
+    try Frame(ref d, w, ref f, ref s)
+    print($"focus [{f.Focused()}]")
+    try Type(ref d, "ex")
+    try d.SimulateKey(window.KEY_BACKSPACE, true)
+    try d.SimulateKey(window.KEY_BACKSPACE, false)
+    try Type(ref d, "ice")
+    try d.SimulateKey(window.KEY_ENTER, true)
+    try d.SimulateKey(window.KEY_ENTER, false)
+    try Frame(ref d, w, ref f, ref s)
+    print($"name [{s.name}] entered {s.entered}")
+    int saveWidth = d.TextWidth("Save") + 16
+    try Click(ref d, 6 + saveWidth + 6 + 4, rowY + 8)
+    try Frame(ref d, w, ref f, ref s)
+    print($"dark {s.dark}")
+    try Frame(ref d, w, ref f, ref s)
+    print($"saves {s.saves} dark {s.dark}")
+    try Click(ref d, 200, 130)
+    try Frame(ref d, w, ref f, ref s)
+    print($"focus [{f.Focused()}]")
+    d.Close()
+} catch (window.WindowError e) {
+    print(window.ErrorText(e))
+}

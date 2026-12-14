@@ -1,0 +1,121 @@
+module engine.visualscript.pin_types_c
+import engine.visualscript.value as vv
+import engine.visualscript.pin_types as pt
+import engine.visualscript.decl as dc
+
+// The C interface of pin_types.okay and of decl.okay's names, scopes and declared types (docs/scripting/
+// okayscript_systems_design.md section 100; an `export "C"` list). A pin type is its letter. `out` is a buffer and its
+// room: each function writes as much as fits and returns the whole length; a text piece is its length (4 bytes,
+// little-endian) and its bytes.
+//   bool     okay_vs_pin_compatible(uint8_t from, uint8_t to)
+//   uint64_t okay_vs_pin_type_name(uint8_t t, uint8_t* out, uint64_t room)
+//   uint64_t okay_vs_conversion_hint(uint8_t from, uint8_t to, uint8_t* out, uint64_t room)
+//   bool     okay_vs_pin_type_from_name(const uint8_t* p, uint64_t n, uint8_t* out)
+//   uint8_t  okay_vs_const_type(const uint8_t* p, uint64_t n)
+//   uint64_t okay_vs_function_name_of(const uint8_t* p, uint64_t n, uint8_t* out, uint64_t room)
+//   uint64_t okay_vs_parse_function_signature(const uint8_t* p, uint64_t n, uint8_t* out, uint64_t room)
+//       ok byte, the error piece, the name piece, then the parameters and the return values, each a u32 count and per
+//       pin its name piece and type letter
+//   bool     okay_vs_valid_ident(const uint8_t* p, uint64_t n)
+//   bool     okay_vs_scope_from_name(const uint8_t* p, uint64_t n, int32_t* out)
+//   uint64_t okay_vs_scope_name(int32_t s, uint8_t* out, uint64_t room)
+//   uint8_t  okay_vs_decl_out_type(type, ntype, arg, narg, int32_t pin, decls, ndecls, uint8_t* elem)  (0xff: bad list)
+//   uint8_t  okay_vs_decl_in_type(type, ntype, arg, narg, int32_t pin, decls, ndecls)
+//   uint64_t okay_vs_parse_var_type(text, ntext, structs, nstructs, out, room)  ok byte, the type (decl.okay's binary
+//       form), the error and VarTypeText pieces ("E" when the struct table does not decode)
+// Our own code.
+
+function Compatible(unsigned char from, unsigned char to) -> bool { return pt.PinCompatible(from, to) }
+function TypeName(unsigned char t, unsigned char[] out) -> unsigned long { return vv.ToBytes(pt.PinTypeName(t), out) }
+function Hint(unsigned char from, unsigned char to, unsigned char[] out) -> unsigned long {
+    return vv.ToBytes(pt.ConversionHint(from, to), out)
+}
+function TypeFromName(unsigned char[] p, ref unsigned char out) -> bool { return pt.PinTypeFromName(vv.FromBytes(p).AsStr(), ref out) }
+function ConstType(unsigned char[] p) -> unsigned char { return pt.ConstType(vv.FromBytes(p).AsStr()) }
+function NameOf(unsigned char[] p, unsigned char[] out) -> unsigned long {
+    var s = vv.FromBytes(p)
+    return vv.ToBytes(pt.FunctionNameOf(s.AsStr()), out)
+}
+
+function AddPins(ref string all, List<pt.Pin> pins) {
+    unsigned long n = pins.Length()
+    all.PushByte((n & 255) as unsigned char)
+    all.PushByte(((n >> 8) & 255) as unsigned char)
+    all.PushByte(((n >> 16) & 255) as unsigned char)
+    all.PushByte(((n >> 24) & 255) as unsigned char)
+    for k in 0..n {
+        vv.PutText(ref all, pins.Get(k).name.AsStr())
+        all.PushByte(pins.Get(k).type)
+    }
+}
+
+function ParseSignature(unsigned char[] p, unsigned char[] out) -> unsigned long {
+    var sig = pt.NewSig()
+    var err = string()
+    bool ok = pt.ParseFunctionSignature(vv.FromBytes(p).AsStr(), ref sig, ref err)
+    var all = string()
+    all.PushByte(if (ok) 1 else 0)
+    vv.PutText(ref all, err.AsStr())
+    vv.PutText(ref all, sig.name.AsStr())
+    AddPins(ref all, sig.params)
+    AddPins(ref all, sig.returns)
+    return vv.ToBytes(all.AsStr(), out)
+}
+
+function ValidIdent(unsigned char[] p) -> bool { return dc.ValidIdent(vv.FromBytes(p).AsStr()) }
+function ScopeFromName(unsigned char[] p, ref int out) -> bool { return dc.VarScopeFromName(vv.FromBytes(p).AsStr(), ref out) }
+function ScopeName(int s, unsigned char[] out) -> unsigned long { return vv.ToBytes(dc.VarScopeName(s), out) }
+
+function Decls(unsigned char[] b, ref List<dc.VarDecl> decls) -> bool {
+    var s = vv.FromBytes(b)
+    var r = vv.Reader { pos = 0 }
+    return dc.DecodeDecls(s.AsStr(), ref r, ref decls) && r.pos == b.length
+}
+
+function DeclOut(unsigned char[] type, unsigned char[] arg, int pin, unsigned char[] db, ref unsigned char elem) -> unsigned char {
+    var decls = List<dc.VarDecl>()
+    if (!Decls(db, ref decls)) { return 255 }
+    var t = vv.FromBytes(type)
+    var a = vv.FromBytes(arg)
+    return dc.DeclOutType(t.AsStr(), a.AsStr(), pin, decls, ref elem)
+}
+
+function DeclIn(unsigned char[] type, unsigned char[] arg, int pin, unsigned char[] db) -> unsigned char {
+    var decls = List<dc.VarDecl>()
+    if (!Decls(db, ref decls)) { return 255 }
+    var t = vv.FromBytes(type)
+    var a = vv.FromBytes(arg)
+    return dc.DeclInType(t.AsStr(), a.AsStr(), pin, decls)
+}
+
+function ParseVarType(unsigned char[] text, unsigned char[] sb, unsigned char[] out) -> unsigned long {
+    var structs = List<dc.StructDef>()
+    var q = vv.Reader { pos = 0 }
+    if (!dc.DecodeStructs(vv.FromBytes(sb).AsStr(), ref q, ref structs) || q.pos != sb.length) { return vv.ToBytes("E", out) }
+    var t = dc.AnyType()
+    var err = string()
+    bool ok = dc.ParseVarType(vv.FromBytes(text).AsStr(), structs, ref t, ref err)
+    var all = string()
+    all.PushByte(if (ok) 1 else 0)
+    dc.EncodeType(ref all, t)
+    vv.PutText(ref all, err.AsStr())
+    var tt = dc.VarTypeText(t)
+    vv.PutText(ref all, tt.AsStr())
+    return vv.ToBytes(all.AsStr(), out)
+}
+
+export "C" "okay_vs_" {
+    pin_compatible = Compatible
+    pin_type_name = TypeName
+    conversion_hint = Hint
+    pin_type_from_name = TypeFromName
+    const_type = ConstType
+    function_name_of = NameOf
+    parse_function_signature = ParseSignature
+    valid_ident = ValidIdent
+    scope_from_name = ScopeFromName
+    scope_name = ScopeName
+    decl_out_type = DeclOut
+    decl_in_type = DeclIn
+    parse_var_type = ParseVarType
+}

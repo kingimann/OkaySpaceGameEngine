@@ -1,0 +1,7 @@
+module search_by_order_one_argument
+
+// design note 175: the order function of LowerBoundBy takes two items, as for SortBy
+function main() {
+    List<int> xs = [3, 2, 1]
+    print(LowerBoundBy(xs.Items(), 2, (x) => x > 1))
+}

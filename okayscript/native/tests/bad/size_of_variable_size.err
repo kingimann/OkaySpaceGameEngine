@@ -1,0 +1,1 @@
+bad/size_of_variable_size.okay:3:22: error OS2020: `n` is not a constant: an array size is known while compiling

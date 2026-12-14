@@ -1,0 +1,53 @@
+// okay.text's string appends in a script, as natively (L-41, design note 221)
+function Row(ref string out, long id, double score) {
+    out.Append("#")
+    out.AppendI64(id)
+    out.PushByte(58)
+    out.AppendFixed(score, 2)
+    out.Push('\n')
+}
+string s = string("")
+s.Reserve(64)
+s.AppendI64(-9223372036854775807 - 1)
+s.Append(" ")
+s.AppendU64(18446744073709551615)
+s.Append(" ")
+s.AppendHex(255)
+s.Append(" ")
+s.AppendHex(48879, 8, true)
+s.Append(" ")
+s.AppendF64(0.1 + 0.2)
+s.Append(" ")
+s.AppendF32(0.1 as float)
+s.Append(" ")
+s.AppendFixed(2.675, 2)
+s.Append(" ")
+s.AppendFixed(-0.0, 1)
+s.Push('é')
+print(s)
+print(s.Length())
+string t = string("")
+Row(ref t, 7, 99.5)
+Row(ref t, -3, 0.125)
+print(t.Slice(0, 9))
+print(t.Length())
+List<string> rows = [string("a"), string("b")]
+rows[1].AppendU64(42)
+print(rows[1])
+t.Clear()
+print(t.Length())
+struct Log {
+    public string text
+    public long lines
+    public function Add(ref this, long v) {
+        text.AppendI64(v)
+        text.PushByte(10)
+        lines++
+    }
+}
+Log g = Log()
+g.Add(5)
+g.Add(-6)
+g.text.AppendHex(4095, 4, false)
+print(g.text)
+print(g.lines)

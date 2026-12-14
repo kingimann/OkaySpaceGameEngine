@@ -55,6 +55,14 @@ then this file gets updated. Keep this file short and true.
     features continue, but every change to the OkayScript compiler, OkayCodegen or `okayscript/okay` runs the benchmark
     check, and a slower result than its stored baseline fails it; if a benchmark falls out of the target, features stop
     again until it is back. Parts still outside the target (okay.math, about 6x of the C library) are worked on alongside.
+    **Renderer exception** (owner, 2026-12-06: "Forget about speed. We can fix that after"): OkayRenderer's remaining
+    gap to the old GL renderer (water, particles, sky_fog on llvmpipe) does not block renderer features; it is listed
+    and fixed later, with any slowdown that new renderer features cause.
+2c. **OkayScript: only what is needed; OpenWar first.** (Owner, 2026-12-12: "Just add what you need, stop improving it.
+    Focus more on open war".) OkayScript work is limited to what something actually needs, above all OpenWar (its server,
+    the map loader, anything blocking an OpenWar feature), plus fixing real bugs and keeping rule 2b's speed target. No
+    general completeness, library-audit or "one language" work, and no new targets, unless the owner asks for that item.
+    Finished work already in an open PR may merge; unstarted or unfinished general work stops. Most effort goes to OpenWar.
 3. **Explain plainly.** Short, simple sentences. Say what you did, what it means and what is left. No jargon
    without a word of explanation.
 4. **Be honest.** Say exactly what was run and what was not. Say "unverified" when it is. Never call something
@@ -99,6 +107,27 @@ then this file gets updated. Keep this file short and true.
    last merged PR, no description) and only the main session changes it, in its last main merge just before it merges
    a PR, so two open PRs never edit the same line.
    Keep it under 200 lines; `scripts/check_status_page.py` (precheck and branch-lint) checks it.
+
+5c. **OkayScript is a complete, standalone, general-purpose language for every kind of software, not only OkayEngine.**
+   (Owner, 2026-12-12; the full request, verbatim, with its 17 sections, is the record: `docs/design/okayscript_mandate.md`.)
+   - **Audit before implementing; reuse, never duplicate; no stubs or placeholders marked done; preserve what works; no breaking
+     syntax changes; keep specialised features in modules, not the core.** A category is done only when a working reference
+     application for it compiles, runs and does its job (section 16).
+   - **One capability tracker:** `docs/design/okayscript_capabilities.md`, every capability with one of five statuses (Not
+     implemented, Partially implemented, Implemented but untested, Tested and functional, Production-ready); the language
+     features' detail stays in `okayscript/LANGUAGE_COMPLETENESS.md`. Both and the wiki are updated in the same PR as the code.
+   - **Third-party code: cryptography only** (owner, 2026-12-12: "third party only for crpyto"): libsodium and the platform's
+     TLS may be used, with documented bindings and licences in `docs/status/THIRD_PARTY.md`; cryptographic primitives and TLS
+     are never written by us. Everything else (database protocols and files, compression, images, audio, PDF, email, model
+     formats, GPU computing...) is our own code under rule 19a; platform SDKs stay build tools and system APIs (rules 24b-24e).
+   - **Backends and game logic in OkayScript now; web frontends in TypeScript, HTML and CSS until OkayScript runs in the
+     browser**, talking to the backend only through a contract defined once in OkayScript, so the frontend can be replaced
+     without rewriting the backend (`docs/design/okayscript_web.md`).
+   - **The wiki becomes the full language documentation** (an exception to rule 5, like 5b): beginner tutorials, references,
+     per-domain tutorials, complete examples, performance and security guidelines, migration guides, platform tables; every
+     public library has documentation, working examples (compiled and run by `scripts/wiki_examples.py`) and tests.
+   - **Focus** (owner, 2026-12-12: "just focus on expanding okayscript for now", "full force on okayscript"): until the owner says
+     otherwise, OkayScript comes first; other lanes only merge what is already finished.
 
 ## Pull requests and CI
 
@@ -159,8 +188,8 @@ then this file gets updated. Keep this file short and true.
     runs", and "i want new test runs consistently as your pushing prs". This replaces 2026-11-15's and 2026-11-17's
     "release small and often".)
     - **Test builds are automatic.** `.github/workflows/test-build-on-push.yml` starts a test build (`dev-build.yml`,
-      the launcher's test channel) on every push to main and for every PR whose checks finish green. Start one by hand
-      for anything else the owner should try. Tell the owner what each one has; fix what they find and push again.
+      the launcher's test channel) on every push to main. Green PRs no longer start one (owner, 2026-12-07: they piled
+      up and made the owner's own test build wait). Start one by hand for anything else the owner should try. Tell the owner what each one has; fix what they find and push again.
     - **A release gathers many test builds into one big update, and only the owner starts one.** (Owner, 2026-11-25: "i
       will tell you when to send out releases, only send out test builds if i dont say release"; again 2026-11-26: "no
       more releases only test builds". An earlier "send out a release" was for that one release only.) Never dispatch
@@ -204,7 +233,7 @@ then this file gets updated. Keep this file short and true.
     exception (rule 18). Why on (owner, 2026-11-23): "if it's not on, I can't find bugs". Our own parts are on in every
     build the owner runs, so their bugs show up in normal use and get fixed; the Settings > Experimental switches start
     ticked and the person can untick one to go back.
-18. **Cryptography cannot be replaced on our word.** It needs an outside review first. The owner has decided not to hire a reviewer (2026-11-14; again 2026-11-28: "use libsodium, i dont see me hiring anyone soon"), so libsodium stays the default in every release, new signing and checking (for example Live Updates) uses it, and `okay::crypto` stays off by default. AI reviews (an internal agent, a second AI such as Grok through the `claude/crypto-review-grok` branch) are extra assurance and are reported as "not independently reviewed"; they do not unlock the switch. Releases refuse own-crypto builds.
+18. **Cryptography cannot be replaced on our word.** It needs an outside review first. The owner has decided not to hire a reviewer (2026-11-14; again 2026-11-28: "use libsodium, i dont see me hiring anyone soon"), so libsodium stays the default in every release, new signing and checking (for example Live Updates) uses it, and `okay::crypto` stays off by default. AI reviews (an internal agent, a second AI such as Grok through the `claude/crypto-review-grok` branch) are extra assurance and are reported as "not independently reviewed"; they do not unlock the switch. Releases refuse own-crypto builds. Owner, 2026-12-12: third-party libraries may be used for cryptography (libsodium, the platform's TLS); still never write cryptographic primitives or TLS ourselves.
 19. Do not switch to an own version until its tests show it is finished; finish it rather than leave it off. Say honestly how close each one is.
 
 19a. **Code: write everything yourself. Assets and data: only with permission.**
@@ -334,6 +363,9 @@ then this file gets updated. Keep this file short and true.
     - C++ callers keep their exact APIs. A system is switched over only when its tests match the C++ version.
     - Rendering (`engine/src/Render/**`, OkayRenderer, rule 19h) stays C++ on bgfx and is moved last, if at all.
     - Owner's priority since 2026-12-05: "I want okayscript and renderer to be done everything else can wait."
+    - **Porting is paused; expand the language first** (owner, 2026-12-08: "Just focus on expanding okayscript we will
+      port once it's done"). Work goes to the compiler, the standard library and the `okayscript` tools; no new engine
+      system is ported until the owner says the language is done. Port PRs already open finish and merge.
 
 20. **Disk is tight.** Run `df -h /` before big builds, stop at under 5 GB free, build with `ninja -j2` and only
     the targets you need, and delete build trees you made when you are done. Only delete things you created and
@@ -411,6 +443,15 @@ then this file gets updated. Keep this file short and true.
     Signing passwords are never stored in a project; they come from environment variables or the OS credential store
     at build time (rule 15). Say "unverified" for anything not run on a real device. Rule 19a still holds for everything
     else.
+24f. **Exception: SteamCMD and the Steamworks Web API for the launcher's Publishing Manager** (owner 2026-12-06: "Integrate
+    SteamCMD, SteamPipe and supported Steamworks APIs"). SteamCMD is Valve's own command-line uploader: the Publishing
+    Manager may find it, download it from Valve on the admin's request, and run it as an outside program, like MSVC
+    (rule 24d). Nothing from it is copied into the repository, linked or shipped to players. The Steamworks Web API is
+    reached over plain HTTPS with our own code; the Steamworks SDK stays unlinked (rule 19a). Publisher keys and Steam
+    passwords stay on the admin's own PC in the OS-protected secret store, never in a project, a log or chat (rule 15).
+    Every other storefront (Epic, GOG, itch.io, Microsoft, Apple, Google, OkayStore) follows the same pattern: its
+    official tool run as a program, or its web API, through one storefront adapter each. Say "unverified" for anything
+    not run against a real storefront account.
 25. **Claude 2 and Claude 3 report their usage.** With each result each of them posts `Usage: about N% left` on issue #422, and
     `HANDOFF SOON` at about 20% and `HANDOFF NOW` at about 5%, naming its branches and what is unfinished, so the
     coordinator can take its branches over. Each pushes only its own lane's branches (`claude2/*` or `claude3/*`), and starts a

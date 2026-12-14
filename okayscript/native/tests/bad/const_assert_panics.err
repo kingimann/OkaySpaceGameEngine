@@ -1,0 +1,1 @@
+bad/const_assert_panics.okay:4:15: error OS2020: while running this at compile time: division by zero

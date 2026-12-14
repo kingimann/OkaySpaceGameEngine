@@ -1,0 +1,7 @@
+// "Did you mean" for a module that is not found (design note 117): the standard library's modules.
+module main
+import okay.maths
+
+function main() {
+    print(1)
+}

@@ -15,6 +15,7 @@
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/Transform.hpp"
 #include "imgui.h"
+#include "EditorWidgets.hpp"   // oked::UiPx
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -533,7 +534,7 @@ void DrawVolumeGameObjectMenu(EditorState& ed, bool& created) {
     ImGui::TextDisabled("Shape of the next one:");
     for (int s = 0; s < kVolumeShapeCount; ++s)
         if (ImGui::MenuItem(VolumeGeometry::ShapeName((VolumeShape)s), nullptr, s_drawShape == s)) s_drawShape = s;
-    ImGui::SetNextItemWidth(120.0f);
+    ImGui::SetNextItemWidth(oked::UiPx(120.0f));
     ImGui::DragFloat("Height", &s_drawHeight, 0.1f, 0.2f, 200.0f, "%.1f");
     ImGui::Separator();
     ImGui::TextDisabled("Or create one where the Scene view looks:");

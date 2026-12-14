@@ -2,18 +2,18 @@
 # Publish the whole OkaySpace application to Steam (App 1172560, Depot 1172561)
 # via SteamPipe, so installed copies auto-update.
 #
-# It uploads the Windows distribution from build-win-dist/ (OkaySpace.exe + SDL2.dll
-# + Tools/), which scripts/build-windows-dist.sh produces. This script builds that
+# It uploads the Windows distribution from build-win-dist/ (OkaySpace.exe, the other
+# programs and Tools/), which scripts/build-windows-dist.sh produces. This script builds that
 # for you if it's missing.
 #
 #   STEAM_USER=<your-builder-account> ./upload.sh
 #     - first login prompts for password + Steam Guard; steamcmd caches it after.
 #     - by default the build uploads but is NOT live: set it live on the Steamworks
-#       "Builds" page (default branch). To auto-publish every upload, set
-#       "setlive" "default" in app_build_1172560.vdf.
+#       "Builds" page (default branch). Steam refuses "setlive" "default"; a beta
+#       branch name in app_build_1172560.vdf does work.
 #
 # Needs steamcmd on PATH: https://developer.valvesoftware.com/wiki/SteamCMD
-# Building the dist needs SDL2_MINGW_PREFIX set (see scripts/build-windows-dist.sh).
+# Building the dist: see scripts/build-windows-dist.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
 REPO="$(cd .. && pwd)"

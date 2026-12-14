@@ -9,8 +9,8 @@ can touch the same memory without one of those tools (a **data race**), and refu
 `async function` and `await` run work as **tasks** on `okay.async`'s pool of worker threads, without a thread per task
 (see [async and await](#async-and-await)).
 
-Threads are **Implemented** on linux-x64, linux-arm64 and windows-x64 for executables. They are not available in
-objects for C or C++ programs (`--emit obj`). This page is about module files (`okayscript build`); the script VM
+Threads are **Implemented** on linux-x64, linux-arm64 and windows-x64, in executables and in objects for C or C++
+programs (`--emit obj`, see [Threads in objects for C and C++](#threads-in-objects-for-c-and-c)). This page is about module files (`okayscript build`); the script VM
 (`okayscript file.okay`) has no threads, but it has `async` and `await` on a scheduler of its own (see
 [async and await in the script VM](#async-and-await-in-the-script-vm)).
 
@@ -29,6 +29,7 @@ objects for C or C++ programs (`--emit obj`). This page is about module files (`
 - [Data races on module variables](#data-races-on-module-variables)
 - [Panics in threads](#panics-in-threads)
 - [What the compiler refuses (OS2080 to OS2088, OS2170 to OS2175)](#what-the-compiler-refuses-os2080-to-os2088-os2170-to-os2175)
+- [Threads in objects for C and C++](#threads-in-objects-for-c-and-c)
 - [How it works and what it costs](#how-it-works-and-what-it-costs)
 - [async and await](#async-and-await)
   - [async and await in the script VM](#async-and-await-in-the-script-vm)
@@ -192,8 +193,8 @@ whole number of 1, 2, 4 or 8 bytes, `bool`, `char`, a plain enum or a raw pointe
 | Method | What it does |
 |---|---|
 | `sync.Atomic<T>(start)` | makes one |
-| `Load(order)` | reads (`Release` and `AcqRel` panic) |
-| `Store(v, order)` | writes (`Acquire` and `AcqRel` panic) |
+| `Load(order)` | reads (`Release` and `AcqRel` are refused while compiling when written as a constant, OS2086; a value worked out while running panics) |
+| `Store(v, order)` | writes (`Acquire` and `AcqRel`: the same, OS2086 or a panic) |
 | `Exchange(v, order)` | writes `v`; gives the value before |
 | `CompareExchange(expected, desired, order)` | if the value is `expected`, it becomes `desired`; gives the value before |
 | `Add(v, order)`, `Sub(v, order)` | wrapping add/subtract; gives the value before |
@@ -255,6 +256,30 @@ until no other thread holds the lock and gives a `sync.Guard<T>`; `g.At()` chang
 earlier if the Guard is put in a smaller `{ }` block.
 
 A Guard cannot leave the function that locked: it cannot be returned, stored in a field or put in a List (OS2088).
+The Mutex must outlive its Guard (design note 30.6), so these are refused with OS2088 too: `Lock()` on a temporary
+Mutex (`Make().Lock()`: keep the Mutex in a variable first), `Lock()` on a Mutex inside an object of a class that is
+not `shareable` (another reference could replace it), replacing, moving or lending with `ref` a variable while a Guard
+of a Mutex inside it lives (end the Guard first, in a block of its own), and replacing a module variable's Mutex at all
+(any function or thread may hold a Guard of it).
+
+```okayscript error=OS2088
+module main
+import okay.sync
+
+function main() {
+    var m = sync.Mutex<long>(1)
+    var g = m.Lock()
+    m = sync.Mutex<long>(2)
+    print(g.Get())
+}
+```
+
+```text
+main.okay:7:5: error OS2088: `m` is replaced, moved or lent with `ref` while the Guard `g` (line 6) holds the lock of a Mutex inside it: the Guard would unlock and reach a Mutex that is gone; end the Guard first (lock in a block of its own)
+        m = sync.Mutex<long>(2)
+        ^
+```
+
 A module variable may be a `Mutex` only of data that needs no cleanup (`sync.Mutex<long>`); a `Mutex<List<T>>` is shared
 through `sync.Shared` or a field of a `shareable class` (OS2060 for a module variable).
 
@@ -318,8 +343,12 @@ function main() {
 ```
 
 Locks are a 32-bit word with three states (free, held, held with waiters); a thread that waits sleeps in the
-operating system (`futex` on Linux; an SRW lock and condition variable on Windows). There are no timed waits, no
-read-write locks and no recursive locking: locking a Mutex twice on one thread waits forever.
+operating system (`futex` on Linux; an SRW lock and condition variable on Windows). There is no recursive locking:
+locking a Mutex twice on one thread waits forever. Since 2026-12-06 `okay.sync` also has timed waits
+(`Mutex.LockFor(ms)`, `TryLock()`; check the Guard's `Held()`), `Condition` (`Wait`, `WaitFor`, `NotifyAll`,
+`NotifyOne`), `Once`, `WaitGroup` and `RwLock<T>` (many readers or one writer), and `okay.thread` has `Pool` (fixed
+worker threads with `pool.Gather` and `pool.Each`, the same lambda rules as `thread.Gather` and `thread.Each`). See
+[Standard Library Reference](Standard-Library-Reference#okaysync).
 
 ## Channel
 
@@ -367,6 +396,100 @@ print(c.Join())
 
 ```output
 692
+```
+
+**Without waiting, or waiting a limited time** (design note 118, **Implemented** on all three targets; on linux-arm64 in
+the project's simulator, on windows-x64 through the stand-ins):
+
+- `TrySend(value)` sends only if there is room now; `SendFor(value, ms)` waits at most `ms` milliseconds for room. Both
+  give `false` when they did not send (full, or closed), and the value is cleaned up then, as `Send` does after
+  `Close`: keep a copy if it must be sent again.
+- `TryReceive(ref out)` takes an item only if one is there now; `ReceiveFor(ref out, ms)` waits at most `ms`
+  milliseconds. Both give `false` when nothing came (`Closed()` tells an empty open channel from a closed one).
+- `Length()` is how many items wait now (others change it at once: for reports, not decisions).
+
+```okayscript run
+import okay.sync
+
+sync.Channel<long> c = sync.Channel<long>(1)
+print($"{c.TrySend(1)} {c.TrySend(2)} {c.SendFor(3, 10)}")
+long v = 0
+print($"{c.TryReceive(ref v)} {v} {c.ReceiveFor(ref v, 10)} {c.Closed()}")
+c.Close()
+print($"{c.ReceiveFor(ref v, 60000)} {c.Closed()}")
+```
+
+```output
+true false false
+true 1 false false
+false true
+```
+
+**Waiting on several channels at once: `sync.Select`** (design note 120, **Implemented** on all three targets; on
+linux-arm64 in the project's simulator, on windows-x64 through the stand-ins). A select receives from whichever channel
+has an item first. Each case is a call, `sel.Receive(channel, ref out)`, inside a `while (sel.Next())` loop:
+
+- Each round tries the cases in the order they are written; the first channel that has an item moves it into its `out`
+  and ends the select. A case's `Receive` gives `true` for that one case (write the cases as `if` / `else if`).
+- When no case had an item, `Next()` sleeps until any channel gets an item or is closed, then the loop tries the cases
+  again. Cases are not taken in turn: when several channels have items, the first written wins.
+- `sync.Select()` waits as long as it takes; `sync.Select(ms)` waits at most `ms` milliseconds; `sync.Select(0)` only
+  looks once (the "default" branch: no channel had an item).
+- After the loop: `Which()` is the case that received (0 for the first written) or -1; `TimedOut()` says the time ran
+  out (or, with 0, that nothing was there); `AllClosed()` says every case's channel was closed and empty.
+- Channels of different item types can be cases of one select. A `Send` pays one extra load while no select waits.
+
+It is a library type, not new syntax: a case is an ordinary method call on an ordinary `Channel<T>`, so no grammar was
+needed and the thread checker treats it as it treats `TryReceive`.
+
+```okayscript run
+import okay.thread
+import okay.sync
+
+function Numbers(own sync.Shared<sync.Channel<long>> ch) {
+    for (long i = 1; i <= 100; i++) {
+        ch.Get().Send(i)
+    }
+    ch.Get().Close()
+}
+
+var nums = sync.Shared<sync.Channel<long>>(sync.Channel<long>(4))
+sync.Channel<string> words = sync.Channel<string>(4)
+words.Send(string("hi"))
+words.Close()
+var p = spawn Numbers(nums.Clone())
+long sum = 0
+long n = 0
+string w = string("")
+while (true) {
+    sync.Select sel = sync.Select(60000)
+    while (sel.Next()) {
+        if (sel.Receive(nums.Get(), ref n)) {
+            sum += n
+        } else if (sel.Receive(words, ref w)) {
+            print($"word: {w.AsStr()}")
+        }
+    }
+    if (sel.AllClosed() || sel.TimedOut()) {
+        break
+    }
+}
+p.Join()
+print(sum)
+
+sync.Select look = sync.Select(0)
+while (look.Next()) {
+    if (look.Receive(words, ref w)) {
+        print("not reached")
+    }
+}
+print($"{look.Which()} {look.TimedOut()} {look.AllClosed()}")
+```
+
+```output
+word: hi
+5050
+-1 false true
 ```
 
 ## Shared
@@ -720,8 +843,23 @@ main.okay:7:5: error OS2084: `counter` is a module variable that every thread sh
         ^
 ```
 
-Two gaps the walk does not cover yet: calls through function values and interface values, and the implicit destructor
-calls. `unsafe` code is trusted.
+The walk follows direct calls, calls through function values and lambdas, calls through an interface value (the
+method of every type in the program that implements the interface), and the destructors that the values of each
+function it reaches run when they end (a struct's own, and those of what it holds: fields, List and Box items, every
+type that implements an interface it holds). `unsafe` code is trusted.
+
+A **constant array** (`const T[N] NAME = ..`) is not a data race: nothing changes it after the program starts, so any
+number of threads may read it (2026-12-12, design note 210). This is what lets the standard library run on threads:
+its tables (float printing and `ParseF64`, okay.math's Log, Exp, trigonometry, Erfc, LogGamma, Gamma, okay.json's
+number reading, okay.base64's decoding tables, okay.checksum's CRC-32 table) are constant arrays, lent to their helpers
+as read-only slices (`const T[]`), and okay.net's DNS query counter is `threadlocal`. `run/thread_stdlib_shared` parses
+and prints numbers (`ParseF64`, `ParseF64Status`), calls okay.math, reads and writes JSON, encodes and decodes Base64,
+takes a CRC-32 and looks up `localhost` on four threads at once (linux-x64; windows-x64 through the kernel32
+stand-ins, not on a real Windows PC).
+
+An interface value goes to another thread (spawn, a Channel, Shared, a lambda thread.Gather runs) only when every type
+in the program that implements the interface could go itself; otherwise the error names the type (OS2082, OS2083). A
+type the checker meets later (a generic struct's instance) is checked against those earlier uses.
 
 ## Panics in threads
 
@@ -765,9 +903,9 @@ with no message.
 | OS2083 | not Shareable inside `Shared<T>` | "Shared<Node>: several threads read what it holds at once, and a Node cannot be shared" |
 | OS2084 | a data race on a module variable | "counter is a module variable that every thread shares" |
 | OS2085 | `threadlocal` on a constant, or on a value that needs cleanup | "a threadlocal variable cannot hold a string" |
-| OS2086 | `Atomic<T>` of a type that is not a 1, 2, 4 or 8-byte number, bool, char, plain enum or pointer | "Atomic<string>: an Atomic holds a whole number, bool, char, plain enum or raw pointer" |
-| OS2087 | threads or `threadlocal` in an object for C or C++ (`--emit obj`) | "threads are not done yet in an object for a C or C++ program (--emit obj)" |
-| OS2088 | a `Guard` that would leave the function that locked (a result, a field, a List item) | "the result of Get cannot hold a Guard<long>" |
+| OS2086 | `Atomic<T>` of a type that is not a 1, 2, 4 or 8-byte number, bool, char, plain enum or pointer; a constant order a Load or Store cannot take | "Atomic<string>: an Atomic holds a whole number, bool, char, plain enum or raw pointer"; "an Atomic load cannot take Order.Release" |
+| OS2087 | `sys.SetThreadPointer` in an object for C or C++ (`--emit obj`), or `sys.StartThread`/`sys.EndThread` in a Linux one: the C library owns the thread pointer and the threads there | "`sys.SetThreadPointer` is not for an object for a C or C++ program (--emit obj)" |
+| OS2088 | a `Guard` that would leave the function that locked (a result, a field, a List item), or outlive its Mutex (a temporary Mutex, a Mutex in a class that is not `shareable`, a Mutex variable replaced while its Guard lives, a module variable's Mutex replaced) | "the result of Get cannot hold a Guard<long>"; "`Lock()` on a temporary Mutex" |
 | OS2170 | `Gather`, `Each`, `Scope` or `Start` given a function value from a variable, or an `own` lambda | "thread.Gather takes a lambda written here or a function's name" |
 | OS2171 | a structured task (or a Scope's own lambda) changes a variable it borrows | "count may be read by other threads at the same time" |
 | OS2172 | a structured task uses a value that is not Shareable (a raw pointer, a plain class object) | "the lambda given to thread.Gather uses c, which threads would read at the same time" |
@@ -813,6 +951,38 @@ main.okay:4:1: error OS2086: Atomic<double>: an Atomic holds a whole number, boo
     sync.Atomic<double> level
     ^
 ```
+
+## Threads in objects for C and C++
+
+Status: **Implemented** (2026-12-07, design note 96) on linux-x64 and windows-x64 objects; linux-arm64 objects are built
+but not run here (unverified). An object built with `--emit obj` (or `--shared-runtime`, `--emit runtime`) may use
+`spawn`, `thread.Gather`/`Each`/`Scope`, `okay.sync`, `threadlocal` variables, `okay.async` and `okay.net`, and its
+`export "C"` functions may be called from several of the C or C++ program's own threads at once.
+
+```cpp
+// C++: call into OkayScript from four std::threads; the OkayScript code starts threads of its own too
+extern "C" long long os_spawn(long long n, long long parts);
+std::thread t[4];
+for (auto& x : t) x = std::thread([] { os_spawn(1000, 4); });
+for (auto& x : t) x.join();
+```
+
+What is different from an executable:
+
+- **The C library owns the threads.** In an executable OkayScript sets the thread pointer itself; in an object the C or
+  C++ program's C library already does. So on Linux `spawn` starts the thread with the C library's `pthread_create`
+  (the program's C library, nothing new is linked), and on Windows with `CreateThread` as in programs. The thread's
+  stack is the C library's (8 MiB on Linux, the program's default on Windows).
+- **`threadlocal` variables are the platform's thread-local data**: each one is an ELF `.tdata` item (Linux) or a COFF
+  `.tls$` item (Windows) that the C library or Windows loader copies for every thread, the C++ program's threads too.
+  Each such thread starts with the variable's starting value.
+- **The heap is locked from the start**: the C++ program may call in from any thread, whether or not the object starts
+  threads itself. This costs one compare-exchange per allocation and per free in objects only; executables are as before.
+- **`thread.Current()`** is 0 on a thread the C or C++ program started (and on its main thread), and 1, 2, ... on threads
+  `spawn` started.
+- A panic on any thread prints its message (and calls the `--panic-hook` hook) and ends the process, as in programs.
+- `okay.async`'s worker, timer and reactor threads start the first time they are needed and run until the process ends.
+  An object in a shared library that is unloaded while they run is not supported.
 
 ## How it works and what it costs
 
@@ -1113,11 +1283,19 @@ connections): encryption stays with libsodium.
 The script VM (`okayscript script file.okay`, and the engine's scripts) has the same words, run by a scheduler of its
 own on the script's thread: a queue of ready tasks, each run until it ends or stops at an `await` of a task that has
 not ended. A call of an `async function` gives a task; `await t` inside an async function waits for it without holding
-up the others; at the top level of a script, `await t` (or `t.wait()`) runs the tasks until `t` ends. `delay(ms)` is a
+up the others; at the top level, `t.Wait()` runs the tasks until `t` ends (an engine script may also write `await t`
+there; `okayscript script` refuses it, OS2202, as natively since 2026-12-12, design note 238). `delay(ms)` is a
 task that ends after `ms` milliseconds; `t.done()` tells whether `t` has ended; `x is task` tests for a task. An error
 thrown in a task is thrown again by `await` (so `try`/`catch` around it works); one that nobody awaits stops the
 program when its tasks are run, so it is never lost. A task that is never awaited still runs: the tasks go on when the
 top level ends, and the `okayscript` command waits for every task and delay before it exits.
+
+Since 2026-12-12 (design note 233) `okayscript script` also has `import okay.async` with `async.Delay(ms)` and
+`async.Offload()` (a task that ends at once: a script has one thread, so there is no pool to move to), `t.Wait()` and
+`t.Done()` as natively, and `await F(x) catch v` gives v when the awaited task fails. Since design note 239 a task may
+call `t.Wait()` (it runs the other tasks until t ends), and `import okay.sync` gives `sync.Atomic<T>`, `sync.Order` and
+`sync.Fence` with the native answers (a script has one thread, so the orders change nothing else). Not in scripts:
+okay.async's file tasks (ReadFile, WriteFile, AppendFile) and okay.sync's Mutex, Channel and the kinds that wait.
 
 ```okayscript vm
 async function Step(name, n) {
@@ -1133,9 +1311,9 @@ async function Fails() {
 }
 var a = Step("a", 2)
 var b = Step("b", 2)
-print(await a + await b)
+print(a.Wait() + b.Wait())
 try {
-    await Fails()
+    Fails().Wait()
 } catch (e) {
     print("caught: " + e)
 }
@@ -1196,15 +1374,20 @@ engine test `test_scripting_examples` plays the shipped scene.)
 - `async` tasks reusing the `Scope` shape (owner default 11 of the expressiveness plan); async methods; `await` inside
   a larger expression in compiled code; I/O completion ports and io_uring (async files and programs use a blocking
   pool), timeouts and UDP for the async socket calls.
-- Starting a structured task costs a new OS thread each time (a stack from `mmap`); a pool of reusable threads is not
-  done.
-- `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (a jobs system).
-- Thread-local variables that need cleanup; threads in `--emit obj` objects.
+- Starting a structured task costs a new OS thread each time (a stack from `mmap`); `thread.Pool` reuses its workers,
+  but `Scope` does not use a pool.
+- A `Mutex` or `RwLock` passed to a function as a plain parameter is copied (the function locks its own copy): use a
+  module variable, a `Shared`, or the lock from a lambda of `Gather`, `Each`, `Scope` or a Pool.
+- Thread-local variables that need cleanup.
+- In objects: stopping okay.async's threads (they run until the process ends); a shared library loaded with `dlopen`
+  that uses `threadlocal` relies on the C library's spare static TLS room (initial-exec model, design note 96); real
+  ARM64 and Windows runs of the object tests.
+- `sync.Select` sending cases (a case that sends when there is room) and taking ready cases in turn (today the first
+  written wins).
 - A message when a thread runs off its stack.
 - A heap lock that sleeps (it spins; with more threads than cores a waiting thread waits out the holder's time slice).
-- Closing the Guard gaps: a Guard taken from a temporary Mutex, or kept while its Mutex variable is replaced in the
-  same function, is not caught (design note 30.6).
-- The race walk does not follow calls through function values or interface values.
+- A Guard and a Mutex in a struct field: the checker ties a Guard to the variable its Mutex is in, so replacing another
+  Mutex field of the same variable while the Guard lives is refused too (safe, but stricter than needed).
 
 ## Sources
 

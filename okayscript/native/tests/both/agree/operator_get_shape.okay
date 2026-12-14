@@ -1,0 +1,23 @@
+// `x[i]` on a struct with a method Get is x.Get(i), on both sides (design note 197; natively design note 191's rows).
+struct Grid {
+    public List<long> cells
+    public long width
+    public function Get(this, unsigned long i) -> ref long { return cells[i] }
+    public function Equals(this, Grid o) -> bool { return width == o.width }
+    public function Compare(this, Grid o) -> long { return width - o.width }
+}
+function main() {
+    List<long> c = List<long>()
+    c.Add(4)
+    c.Add(9)
+    Grid g = Grid(c, 2)
+    print(g[0] + g[1])
+    unsigned long i = 1
+    print(g[i] * 2)
+    List<long> d = List<long>()
+    d.Add(1)
+    Grid h = Grid(d, 3)
+    print(g == h)
+    print(g != h)
+    print(g < h)
+}

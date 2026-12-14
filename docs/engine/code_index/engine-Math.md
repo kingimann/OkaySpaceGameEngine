@@ -2,7 +2,7 @@
 
 # Code index: engine-Math
 
-Back to the [code index](../code_index.md). 22 headers, 81 names.
+Back to the [code index](../code_index.md). 24 headers, 84 names.
 
 ## `engine/include/okay/Math/Bounds.hpp`
 
@@ -125,9 +125,18 @@ Back to the [code index](../code_index.md). 22 headers, 81 names.
 
 - `Rect` struct, line 8: 2D axis-aligned rectangle defined by a min corner (x, y) and a size, like
 
+## `engine/include/okay/Math/SparseSolve.hpp`
+
+- `Csr` struct, line 12: Sparse symmetric matrix (CSR): row i's entries are col/val[start[i] .. start[i+1]).
+- `SolveCG` function, line 28: Jacobi-preconditioned conjugate gradient for a symmetric positive definite A: x is the start guess and the answer.
+
 ## `engine/include/okay/Math/Spring.hpp`
 
 - `Spring` struct, line 34
+
+## `engine/include/okay/Math/SymmetricEigen.hpp`
+
+- `SymmetricEigen3` function, line 13: Diagonalise the symmetric 'A' in place: on return 'w' holds the eigenvalues, largest first, and the columns of 'V'
 
 ## `engine/include/okay/Math/TwoBoneIK.hpp`
 

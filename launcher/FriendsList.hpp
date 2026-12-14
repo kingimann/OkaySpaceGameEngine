@@ -5,6 +5,7 @@
 // (Online / Away / Invisible / Do not disturb) and the column's layout. DrawChatWindow in launcher/main.cpp draws it;
 // tests/test_launcher_friends.cpp checks it on Linux. Written from the owner's request (2026-11-25: "make the friends pop
 // out ... where they can chat, invite, etc"), in our own words; "like Steam" here means the kind of features only.
+#include <cstdint>
 #include "ChatPlacement.hpp"   // the chat's fold rule (okaychat::ListFolded)
 #include "okay/Core/StringUtil.hpp"   // okay::str::LowerAscii
 #include <algorithm>
@@ -65,7 +66,7 @@ inline Presence PresenceOf(bool online, const std::string& playing, bool blocked
 enum class Kind { Friend, Incoming, Outgoing };
 struct Person {
     std::string id, name, username, playing, sessionCode, customStatus, avatar;
-    long rowId = 0, lastSeen = 0;
+    std::int64_t rowId = 0, lastSeen = 0;
     bool online = false, blocked = false, favorite = false;
     int unread = 0;       // unread messages from them (0 = none; 1 when only "there is something new" is known)
     Kind kind = Kind::Friend;

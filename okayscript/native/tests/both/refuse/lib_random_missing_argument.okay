@@ -1,0 +1,3 @@
+import okay.random
+random.Rng r = random.Rng(1)
+print(r.RangeI32(1))

@@ -1,0 +1,107 @@
+// OkayRenderer: the FFT ocean on the GPU (docs/rendering/okay_renderer.md, "Water"). The CPU form, the derivations and
+// the sources are in engine/include/okay/Environment/WaterWaves.hpp (OceanCascade; J. Tessendorf, "Simulating Ocean Water",
+// 2001); OceanPasses (Render/OkayRenderer/Water.cpp) runs these passes every frame for the Water whose style is Spectrum.
+// Two cascades of N x N waves, one element per wave (cascade c, row m, column n: element c N^2 + m N + n), each element two
+// records holding four complex numbers. Each complex number carries two real fields (the inverse transform of A + i B is
+// a + i b when a and b are real): (h, slope x), (slope z, shift x), (shift z, dshift x / dx), (dshift z / dz, dshift x / dz).
+//   MODE 0 (spectrum), one invocation per element: from the waves at rest (`src`: a(k) and conj(a(-k)) per element, made
+//          on the CPU) the spectra at time u_ocean.z: h^ = a e^(-i w t) + conj(a(-k)) e^(i w t), w = sqrt(g |k|), then
+//          i k h^ (slopes), i k / |k| lambda h^ (the sideways shift) and -k k / |k| lambda h^ (its derivatives) -> `dst`.
+//   MODE 1 (one butterfly round), one invocation per element: round u_oceanPass.x of a radix-2 inverse FFT along rows
+//          (u_oceanPass.y 0) or columns (1) of every cascade; round 0 reads its inputs in bit-reversed order (the iterative
+//          Cooley-Tukey form, out of place: each invocation computes one output from two inputs). `src` -> `dst`.
+//   MODE 2 (finish), one invocation per element: the (-1)^(x + z) of the grid's centred wave numbers, then the record lit
+//          reads: (slope x, slope z, dDx/dx, dDz/dz), (dDx/dz, h, Dx, Dz). `src` -> `dst`.
+// Our own code.
+shader "Okay/Ocean";
+program;
+define MODE = 0;
+
+uniform vec4 u_ocean;       // x N, y log2 N, z time (seconds), w lambda (choppiness)
+uniform vec4 u_oceanSize;   // x cascade 0's square (metres), y cascade 1's, z cascades (1 or 2)
+uniform vec4 u_oceanPass;   // MODE 1: x the round, y 0 rows / 1 columns
+buffer src read;
+buffer dst write;
+
+compute(64) {
+    float id = globalId.x;
+    float N = u_ocean.x;
+    float NN = N * N;
+    if (id < NN * u_oceanSize.z) {
+        float c = floor(id / NN);
+        float e = id - c * NN;
+        float m = floor(e / N);
+        float n = e - m * N;
+        if (MODE < 0.5) {
+            float L = c < 0.5 ? u_oceanSize.x : u_oceanSize.y;
+            float kx = 6.2831853 * (n - N * 0.5) / L;
+            float kz = 6.2831853 * (m - N * 0.5) / L;
+            float k = max(sqrt(kx * kx + kz * kz), 0.000001);
+            float w = sqrt(9.81 * k) * u_ocean.z;
+            vec4 ab = src[id];   // a(k), conj(a(-k))
+            float cw = cos(w);
+            float sw = sin(w);
+            // A = a e^(-i w t), B = b e^(i w t), h = A + B
+            float hr = ab.x * cw + ab.y * sw + ab.z * cw - ab.w * sw;
+            float hi = ab.y * cw - ab.x * sw + ab.w * cw + ab.z * sw;
+            float lam = u_ocean.w;
+            // i q h for a real q: (-q hi, q hr)
+            vec2 sx = vec2(-kx * hi, kx * hr);
+            vec2 sz = vec2(-kz * hi, kz * hr);
+            vec2 dx = vec2(-kx / k * hi, kx / k * hr) * lam;
+            vec2 dz = vec2(-kz / k * hi, kz / k * hr) * lam;
+            vec2 jxx = vec2(hr, hi) * (-kx * kx / k * lam);
+            vec2 jzz = vec2(hr, hi) * (-kz * kz / k * lam);
+            vec2 jxz = vec2(hr, hi) * (-kx * kz / k * lam);
+            // F1 + i F2 = (F1.re - F2.im, F1.im + F2.re)
+            dst[id * 2.0] = vec4(hr - sx.y, hi + sx.x, sz.x - dx.y, sz.y + dx.x);
+            dst[id * 2.0 + 1.0] = vec4(dz.x - jxx.y, dz.y + jxx.x, jzz.x - jxz.y, jzz.y + jxz.x);
+        }
+        if (MODE > 0.5 && MODE < 1.5) {
+            float ln = u_oceanPass.y < 0.5 ? m : n;   // the row (or column) this element is in
+            float i = u_oceanPass.y < 0.5 ? n : m;      // its place along it
+            float hs = pow(2.0, u_oceanPass.x);
+            float size = hs * 2.0;
+            float j = mod(i, size);
+            float base = i - j;
+            float jj = j < hs ? j : j - hs;
+            float ia = base + jj;
+            float ib = base + jj + hs;
+            if (u_oceanPass.x < 0.5) {   // round 0 reads bit-reversed
+                float ra = 0.0;
+                float rb = 0.0;
+                float xa = ia;
+                float xb = ib;
+                for bit in 0..10 {
+                    if (bit < u_ocean.y) {
+                        ra = ra * 2.0 + mod(xa, 2.0);
+                        rb = rb * 2.0 + mod(xb, 2.0);
+                        xa = floor(xa / 2.0);
+                        xb = floor(xb / 2.0);
+                    }
+                }
+                ia = ra;
+                ib = rb;
+            }
+            float ea = u_oceanPass.y < 0.5 ? c * NN + ln * N + ia : c * NN + ia * N + ln;
+            float eb = u_oceanPass.y < 0.5 ? c * NN + ln * N + ib : c * NN + ib * N + ln;
+            float ang = 6.2831853 * jj / size;   // the inverse transform's e^(+i 2 pi j / size)
+            vec2 tw = vec2(cos(ang), sin(ang));
+            float sg = j < hs ? 1.0 : -1.0;
+            for r in 0..2 {
+                vec4 a = src[ea * 2.0 + r];
+                vec4 b = src[eb * 2.0 + r];
+                vec4 wb = vec4(b.x * tw.x - b.y * tw.y, b.x * tw.y + b.y * tw.x, b.z * tw.x - b.w * tw.y, b.z * tw.y + b.w * tw.x);
+                dst[id * 2.0 + r] = a + wb * sg;
+            }
+        }
+        if (MODE > 1.5) {
+            float sgn = mod(n + m, 2.0) < 0.5 ? 1.0 : -1.0;
+            vec4 p = src[id * 2.0] * sgn;
+            vec4 q = src[id * 2.0 + 1.0] * sgn;
+            // p = (h, slope x, slope z, shift x), q = (shift z, dDx/dx, dDz/dz, dDx/dz)
+            dst[id * 2.0] = vec4(p.y, p.z, q.y, q.z);
+            dst[id * 2.0 + 1.0] = vec4(q.w, p.x, p.w, q.x);
+        }
+    }
+}

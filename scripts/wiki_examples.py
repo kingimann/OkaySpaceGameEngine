@@ -13,6 +13,7 @@ Every fenced block whose language is `okayscript` must say what it is, in its in
   ```okayscript check target=windows-x64
                                checked for another target
   ```okayscript error=OS2049   must be refused, and the first error line must carry that code
+  ```okayscript warning=OS3001 must compile (`okayscript check`, exit code 0) and print a warning with that code
   ```okayscript panic          built and run; must stop with a panic (exit code 70); an ```output block after it, if
                                there, is compared with standard output
   ```okayscript obj            built as an object file for C/C++ to link (`okayscript build --emit obj`); must compile
@@ -23,6 +24,9 @@ Every fenced block whose language is `okayscript` must say what it is, in its in
                                same page (a module that block imports)
 
 Grammar and pseudo-code use ```text blocks, never ```okayscript.
+
+An example that is meant to compile (run, check, obj, panic) must also compile without a warning (codes OS3xxx): the
+wiki does not teach code the compiler warns about. Only a warning=CODE block may warn.
 
   wiki_examples.py [--okayscript PATH] [--page NAME] [--list] [-v]
 
@@ -64,6 +68,8 @@ class Block:
             return "file"
         if "error" in self.opts:
             return "error"
+        if "warning" in self.opts:
+            return "warning"
         for m in MODES:
             if m in self.words:
                 return m
@@ -102,6 +108,14 @@ def run(cmd, cwd, timeout=60):
         return 124, "", "timed out"
 
 
+def warned(err):
+    """The first warning line of the compiler's standard error, or ""."""
+    for line in err.split("\n"):
+        if re.search(r": warning OS3\d+: ", line):
+            return line
+    return ""
+
+
 def check_block(ok, b, files, verbose):
     """Returns None when the block gives what the page says, else a problem text."""
     mode = b.mode()
@@ -130,10 +144,22 @@ def check_block(ok, b, files, verbose):
         if mode == "obj":
             code, out, err = run([ok, "build", src, "--emit", "obj", "-o", os.path.join(work, "main.o")] + target + flags,
                                  work, timeout=180)
+            if code == 0 and warned(err):
+                return f"compiles with a warning: {warned(err)[:300]}"
             return None if code == 0 else f"does not build as an object (exit {code}): {err.strip()[:400]}"
         if mode == "check":
             code, out, err = run([ok, "check", src] + target + flags, work)
+            if code == 0 and warned(err):
+                return f"compiles with a warning: {warned(err)[:300]}"
             return None if code == 0 else f"does not compile (exit {code}): {err.strip()[:400]}"
+        if mode == "warning":
+            want = b.opts["warning"]
+            code, out, err = run([ok, "check", src] + target + flags, work)
+            if code != 0:
+                return f"does not compile (exit {code}): {err.strip()[:400]}"
+            if f": warning {want}: " not in err:
+                return f"no warning {want}: {err.strip()[:300] or 'nothing printed'}"
+            return None
         if mode == "error":
             want = b.opts["error"]
             code, out, err = run([ok, "check", src] + target + flags, work)
@@ -147,6 +173,8 @@ def check_block(ok, b, files, verbose):
         code, out, err = run([ok, "build", src, "-o", exe] + target + flags, work, timeout=180)
         if code != 0:
             return f"does not build (exit {code}): {err.strip()[:400]}"
+        if warned(err):
+            return f"compiles with a warning: {warned(err)[:300]}"
         code, out, err = run([exe], work)
         if mode == "panic":
             if code != 70:
@@ -193,7 +221,7 @@ def main():
                 continue
             mode = b.mode()
             if mode is None:
-                print(f"FAIL {b.where()}: an okayscript block must say run, check, obj, error=CODE, panic, vm or file=NAME")
+                print(f"FAIL {b.where()}: an okayscript block must say run, check, obj, error=CODE, warning=CODE, panic, vm or file=NAME")
                 bad += 1
                 total += 1
                 continue

@@ -1,0 +1,4 @@
+// `+%` wraps, but `+` on the same value still stops with the overflow panic on both sides (design note 142).
+int a = 2147483647
+print(a +% 1)
+print(a + 1)

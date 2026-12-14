@@ -1,0 +1,91 @@
+module const_generic_more
+
+// `const` type parameters, part 2 (design note 123): `bool` and `char` parameters, default values, `when` on a
+// `const` parameter, and an argument that starts with a bracket.
+const DEBUG = true
+const WIDTH = 3
+
+// a `bool` parameter: each value makes its own copy
+struct Checked<const bool Strict> {
+    public int value
+
+    public function Set(ref this, int v) {
+        when Strict {
+            if (v < 0) {
+                value = 0
+                return
+            }
+        }
+        value = v
+    }
+}
+
+// a `char` parameter, and a default value
+function Mark<const char C = '-', const int N = 4>() -> int {
+    print(C)
+    return N
+}
+
+// a default that reads the parameter before it
+struct Grid<T, const int W, const int H = W> {
+    public T[W * H] cells
+
+    public function Count(this) -> int {
+        return W * H
+    }
+}
+
+// `when` comparing a `const` parameter
+function Kind<const int N>() -> string_view {
+    when N == 1 {
+        return "one"
+    } else when N < 4 || N % 2 == 1 {
+        return "small or odd"
+    } else when N >= 4 && N != 6 {
+        return "four or more, not six"
+    }
+    return "six"
+}
+
+function Flag<const bool B>() -> int {
+    when !B {
+        return 0
+    }
+    return 1
+}
+
+function Size<const unsigned long N>(int[N] _a) -> unsigned long {
+    return N
+}
+
+function main() {
+    var a = Checked<true>()
+    a.Set(-5)
+    print(a.value)                   // 0: the strict copy refuses negatives
+    var b = Checked<false>()
+    b.Set(-5)
+    print(b.value)                   // -5
+    var c = Checked<DEBUG>()         // a bool constant: the same copy as Checked<true>
+    Checked<true> d = c
+    d.Set(-1)
+    print(d.value)                   // 0
+    print(Mark())                    // - then 4: both defaults
+    print(Mark<'='>())               // = then 4: N's default
+    print(Mark<'*', 2>())            // * then 2
+    print(Mark<'x', (WIDTH + 1) * 2>())  // x then 8: an argument that starts with a bracket
+    var g = Grid<int, 3>()           // H is W
+    print(g.Count())                 // 9
+    var h = Grid<int, (WIDTH), 2>()
+    print(h.Count())                 // 6
+    Grid<int, 3, 3> same = g         // Grid<int, 3> and Grid<int, 3, 3> are one copy
+    print(same.Count())              // 9
+    print(Kind<1>())                 // one
+    print(Kind<3>())                 // small or odd
+    print(Kind<5>())                 // small or odd
+    print(Kind<4>())                 // four or more, not six
+    print(Kind<6>())                 // six
+    print(Flag<true>())              // 1
+    print(Flag<false>())             // 0
+    int[5] five = [1, 2, 3, 4, 5]
+    print(Size(five))                // 5
+}

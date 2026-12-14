@@ -2,6 +2,8 @@
 // server; inviting; presence; the server browser's data; parties; the Multiplayer page with its dialogs, recent players
 // and leaderboards. Moved out of launcher/main.cpp unchanged (docs/engine/modularization_plan.md, Part C section 16,
 // batch L8).
+#include <cinttypes>
+#include <cstdint>
 #include "LauncherShared.hpp"
 #include "Multiplayer.hpp"
 #include "AntiCheatPages.hpp"     // TicketPreflightHolds
@@ -37,7 +39,7 @@ okay::platform::Window* g_launcherWindow = nullptr;   // brought forward when a 
 
 struct MyGame {
     bool running = false;
-    long pid = 0;
+    std::int64_t pid = 0;
     std::string title, status, join, invite;   // join/invite: links (invite carries the password)
     int players = 0, maxPlayers = 0;
     bool hosting = false;
@@ -47,11 +49,11 @@ static MyGame g_myGame;   // UI thread
 static std::string MyUsername() {
     return g_presenceAccount && g_presenceAccount->IsLoggedIn() ? g_presenceAccount->CurrentSession().username : std::string();
 }
-static long PlayProcPid(const PlayProc& pp) {
+static std::int64_t PlayProcPid(const PlayProc& pp) {
 #if defined(_WIN32)
-    return pp.h ? (long)GetProcessId(pp.h) : 0;
+    return pp.h ? (std::int64_t)GetProcessId(pp.h) : 0;
 #else
-    return (long)pp.pid;
+    return (std::int64_t)pp.pid;
 #endif
 }
 bool MpCanInvite() { return g_myGame.running && !g_myGame.invite.empty(); }
@@ -232,7 +234,7 @@ void MpInviteUser(const std::string& uid, const std::string& name) {
     g_invitedUids.insert(uid);
     Toast("Invited " + name + " to " + g_myGame.title, 1);
 }
-void MpInviteGroup(long gid, const std::string& name) {
+void MpInviteGroup(std::int64_t gid, const std::string& name) {
     if (!MpCanInvite()) { Toast("Host or join a match in your game first, then invite friends.", 2); return; }
     OutboxSend(std::string(), gid, InviteMessageBody(g_myGame.title, g_myGame.invite));
     Toast("Invited " + name + " to " + g_myGame.title, 1);
@@ -259,7 +261,7 @@ void PumpMultiplayer() {
     MyGame g;
     for (auto it = g_playProcs.rbegin(); it != g_playProcs.rend(); ++it) {   // newest game first
         if (it->key.rfind("game:", 0) != 0) continue;
-        const long pid = PlayProcPid(*it);
+        const std::int64_t pid = PlayProcPid(*it);
         okay::GamePresence gp;
         if (!okay::GameIpc::ReadPresence(pid, gp)) {   // still loading (or an old player): just "Playing"
             if (!g.running) { g.running = true; g.pid = pid; g.title = it->title; }
@@ -585,7 +587,7 @@ static bool MpDemo() { static const bool on = std::getenv("OKAY_MP_DEMO") != nul
 static std::vector<okay::Friend> MpFriends() {
     std::vector<okay::Friend> fl;
     if (MpDemo()) {
-        const long t0 = (long)std::time(nullptr);
+        const std::int64_t t0 = (std::int64_t)std::time(nullptr);
         const char* names[] = {"maya", "theo", "rin", "jules", "sam"};
         const char* disp[]  = {"Maya Chen", "Theo", "Rin", "Jules Park", "Sam"};
         for (int i = 0; i < 5; ++i) {
@@ -612,7 +614,7 @@ static void DrawInvitePopups() {
     static bool demoDone = false;
     if (MpDemo() && !demoDone) {
         demoDone = true;
-        PendingInvite d; d.id = 1; d.fromName = "Maya Chen"; d.when = (long)std::time(nullptr);
+        PendingInvite d; d.id = 1; d.fromName = "Maya Chen"; d.when = (std::int64_t)std::time(nullptr);
         d.body = InviteMessageBody("Star Arena", "okay://join?game=Star%20Arena&addr=192.168.1.20:45000&name=Maya%27s%20lobby&host=maya");
         fresh.push_back(d);
     }
@@ -643,7 +645,7 @@ static void DrawInvitePopups() {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f);
         ImGui::PushStyleColor(ImGuiCol_WindowBg, okaytheme::WithAlpha(okaytheme::kRaised, 0.98f));
         ImGui::PushStyleColor(ImGuiCol_Border, okaytheme::WithAlpha(okaytheme::SuccessFill(), 0.9f));
-        char wid[32]; std::snprintf(wid, sizeof(wid), "##invpop%ld", pp.inv.id);
+        char wid[32]; std::snprintf(wid, sizeof(wid), "##invpop%" PRId64, pp.inv.id);
         bool close = false;
         if (ImGui::Begin(wid, nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav)) {
@@ -1159,18 +1161,18 @@ static void MrQueue(int kind, const std::string& game = std::string(), const std
     if (okay::thr::Thread* t = okay::thr::CreateThread(MatchResultsWorker, "okay-matches", j)) okay::thr::DetachThread(t);
     else { g_mrBusy = false; delete j; }
 }
-static std::string MrDuration(long secs) {
+static std::string MrDuration(std::int64_t secs) {
     char b[32];
-    if (secs < 60) std::snprintf(b, sizeof(b), "%lds", secs);
-    else if (secs < 3600) std::snprintf(b, sizeof(b), "%ldm", secs / 60);
-    else std::snprintf(b, sizeof(b), "%ld.%ldh", secs / 3600, (secs % 3600) / 360);
+    if (secs < 60) std::snprintf(b, sizeof(b), "%" PRId64 "s", secs);
+    else if (secs < 3600) std::snprintf(b, sizeof(b), "%" PRId64 "m", secs / 60);
+    else std::snprintf(b, sizeof(b), "%" PRId64 ".%" PRId64 "h", secs / 3600, (secs % 3600) / 360);
     return b;
 }
 
 // Everyone I've been in a game with: match reports (signed-in servers) merged
 // with what my games logged locally (any session, even ones nobody reported).
 static void DrawRecentPlayers(bool signedIn, bool reload) {
-    struct Row { std::string uid, username, name, avatar, game; long when = 0; int matches = 0; bool fromServer = false; };
+    struct Row { std::string uid, username, name, avatar, game; std::int64_t when = 0; int matches = 0; bool fromServer = false; };
     static std::vector<okay::PlayedWith> local;
     static std::uint32_t localAt = 0;
     static bool asked = false;
@@ -1180,11 +1182,11 @@ static void DrawRecentPlayers(bool signedIn, bool reload) {
     std::vector<Row> rows;
     bool supported = true;
     if (MpDemo()) {
-        const long t0 = (long)std::time(nullptr);
+        const std::int64_t t0 = (std::int64_t)std::time(nullptr);
         const char* u[] = {"maya", "theo", "kai_88", "rin", "nova"};
         const char* d[] = {"Maya Chen", "Theo", "Kai", "Rin", "Nova"};
         const char* g[] = {"Star Arena", "Star Arena", "Kart Rush", "Star Arena", "Block Party"};
-        const long ago[] = {600, 3600 * 3, 86400, 86400 * 2, 86400 * 6};
+        const std::int64_t ago[] = {600, 3600 * 3, 86400, 86400 * 2, 86400 * 6};
         const int m[] = {7, 2, 1, 4, 1};
         for (int i = 0; i < 5; ++i) { Row r; r.uid = std::string("demo-") + u[i]; r.username = u[i]; r.name = d[i]; r.game = g[i]; r.when = t0 - ago[i]; r.matches = m[i]; r.fromServer = true; rows.push_back(r); }
         Row loc; loc.name = "guest_4417"; loc.game = "Kart Rush"; loc.when = t0 - 86400 * 3; rows.push_back(loc);

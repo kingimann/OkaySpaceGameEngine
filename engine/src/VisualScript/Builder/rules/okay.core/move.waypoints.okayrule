@@ -1,0 +1,25 @@
+okaybuilder 1 rule
+id okay.core/move.waypoints
+version 1
+title "Go between points"
+says "Every frame, moves this object to each point in turn, then stops at the last."
+topic "Move things"
+ask points List "0,0,0;3,0,0" "Which points (x,y,z; one after another)?"
+ask speed Number 2 "How fast (steps a second)?" min 0 max 1000
+claims moves:position
+graph
+N tick OnUpdate
+E OnUpdate tick
+REPEAT points AS p
+N go FollowPath {p}
+D go Speed {v:speed}
+X go@prev Done go
+ENDREPEAT
+X tick 0 go@first
+NOTE "Go between points: {points}"
+end
+scenario reaches_last
+frames 120
+expect position self near answer:points.last
+holds alone
+end

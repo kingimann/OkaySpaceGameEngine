@@ -23,7 +23,13 @@ const unsigned long kClasses = 9
 // with no call (heapShared is set only on the main thread, before its first new thread exists; the clone or CreateThread
 // that follows orders it for the new threads). The lock word holds the holder's thread pointer, so Alloc and Free run
 // their own code once the holder is inside: the locked path is SharedAlloc and SharedFree around them.
-unsigned int heapShared = 0
+when object {
+    // An object for a C or C++ program (design note 96): that program may call in from several of its threads at once,
+    // whether or not this code starts any, so the heap takes its lock from the start.
+    unsigned int heapShared = 1
+} else {
+    unsigned int heapShared = 0
+}
 unsigned long heapHolder = 0  // the thread pointer of the thread that holds the heap, 0 when free
 
 unsigned long[9] freeHeads    // per size: the address of the first free block, 0 when none
@@ -166,8 +172,20 @@ public unsafe function Realloc(ptr<unsigned char> p, unsigned long oldSize, unsi
     return q
 }
 
+// wasm32: a copy of 64 bytes or more is one memory.copy instruction (OkayCodegen writes this call as it; the engine's
+// own copy is faster than a loop there, and the call costs more than a short loop)
+when arch == wasm32 {
+    extern "C" function okay_wasm_memory_copy(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n)
+}
+
 // Copy n bytes from `from` to `to` (the two must not overlap), 8 at a time while it can.
 public unsafe function CopyBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n) {
+    when arch == wasm32 {
+        if (n >= 64) {
+            okay_wasm_memory_copy(to, from, n)
+            return
+        }
+    }
     unsigned long i = 0
     unsigned long words = n / 8
     ptr<unsigned long> tw = to as ptr<unsigned long>
@@ -185,6 +203,12 @@ public unsafe function CopyBytes(ptr<unsigned char> to, ptr<unsigned char> from,
 
 // Move n bytes from `from` to `to` when the two may overlap (the copy runs backwards when `to` is after `from`).
 public unsafe function MoveBytes(ptr<unsigned char> to, ptr<unsigned char> from, unsigned long n) {
+    when arch == wasm32 {
+        if (n >= 64) {
+            okay_wasm_memory_copy(to, from, n)  // memory.copy moves overlapping ranges correctly
+            return
+        }
+    }
     if (to as unsigned long <= from as unsigned long) {
         unsigned long i = 0
         while (i < n) {

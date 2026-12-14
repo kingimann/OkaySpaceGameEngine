@@ -1,0 +1,28 @@
+parsed: true
+verbose true fast true width 800 long 800
+define a=1
+define b=2
+color [input.txt] has true
+positional --not-an-option
+positional -
+scale 0.25 (hexadecimal, as strtod reads it)
+empty: true width 1280 scale 1.5 missing def
+--speed 3 -> false: unknown option --speed
+-x -> false: unknown option -x
+--width -> false: --width needs a value (N)
+--verbose= -> false: --verbose does not take a value
+-w -> false: --width needs a value (N)
+range: false: --width needs a whole number from 1 to 8192
+not a number: -1
+unknown kept: true 3 true
+Usage: game [options]
+Runs the game.
+
+Options:
+  -v, --verbose            say more
+  -f, --fast
+  -w, --width N            window width (default 1280)
+  -D, --define NAME=VALUE  set a variable (repeatable)
+      --color [WHEN]       colour the output
+      --scale X            (default 1.5)
+

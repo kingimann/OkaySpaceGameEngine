@@ -205,8 +205,11 @@ const char kTrailerTail[] = "#end\n#sum ";
 
 enum class ReadState { Ok, Missing, Damaged };
 
-// Split a file's text into the keys it holds. `why` says what is wrong with a damaged one.
-ReadState ParseSaveText(const std::string& raw, std::unordered_map<std::string, std::string>& out, std::string* why) {
+} // namespace
+
+namespace savefmt {
+
+bool ParseSaveText(const std::string& raw, std::unordered_map<std::string, std::string>& out, std::string* why) {
     out.clear();
     // A raw carriage return can only come from a tool that changed the line ends (the writer
     // escapes the ones in values), so it is dropped before the checksum and the parse.
@@ -224,7 +227,7 @@ ReadState ParseSaveText(const std::string& raw, std::unordered_map<std::string, 
         version = digits ? num[1] - '0' : -1;
         if (version < 1 || version > SaveFile::kFormatVersion) {
             if (why) *why = version > SaveFile::kFormatVersion ? "was written by a newer version of the game" : "has a damaged header";
-            return ReadState::Damaged;
+            return false;
         }
     }
     // Only the current format ends with "#end" and a checksum. An older header (or none) on a file that ends that way is
@@ -233,20 +236,20 @@ ReadState ParseSaveText(const std::string& raw, std::unordered_map<std::string, 
     if (version != SaveFile::kFormatVersion && trailerAt != std::string::npos &&
         text.find('\n', trailerAt + std::strlen(kTrailerTail)) >= text.size() - 1) {
         if (why) *why = "has a damaged header";
-        return ReadState::Damaged;
+        return false;
     }
     std::size_t bodyEnd = text.size();
     if (version == SaveFile::kFormatVersion) {
         const std::string tail = kTrailerTail;
         const std::size_t at = text.rfind(tail);
-        if (at == std::string::npos) { if (why) *why = "is cut short (no end marker)"; return ReadState::Damaged; }
+        if (at == std::string::npos) { if (why) *why = "is cut short (no end marker)"; return false; }
         std::string hex = text.substr(at + tail.size());
         while (!hex.empty() && hex.back() == '\n') hex.pop_back();
-        if (hex.size() != 16) { if (why) *why = "is cut short (bad checksum line)"; return ReadState::Damaged; }
+        if (hex.size() != 16) { if (why) *why = "is cut short (bad checksum line)"; return false; }
         const std::size_t sumLen = at + std::strlen("#end\n");
         if (savefmt::Hex16(savefmt::Fnv1a(text.data(), sumLen)) != hex) {
             if (why) *why = "doesn't match its checksum (damaged or edited)";
-            return ReadState::Damaged;
+            return false;
         }
         bodyEnd = at;
     }
@@ -269,9 +272,31 @@ ReadState ParseSaveText(const std::string& raw, std::unordered_map<std::string, 
     // file after a power cut looks like this); an empty file is an empty store.
     if (!header && out.empty() && text.find_first_not_of(" \t\n") != std::string::npos) {
         if (why) *why = "isn't a save file";
-        return ReadState::Damaged;
+        return false;
     }
-    return ReadState::Ok;
+    return true;
+}
+
+std::string SaveText(const std::unordered_map<std::string, std::string>& data) {
+    // Keys in order: the same keys always write the same bytes (cloud sync compares them).
+    std::vector<const std::pair<const std::string, std::string>*> rows;
+    rows.reserve(data.size());
+    for (const auto& kv : data) rows.push_back(&kv);
+    std::sort(rows.begin(), rows.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
+    std::string out = "okaysave " + std::to_string(SaveFile::kFormatVersion) + "\n";
+    for (const auto* kv : rows) out += Escape(kv->first, true) + '=' + Escape(kv->second) + '\n';
+    out += "#end\n";
+    out += "#sum " + Hex16(Fnv1a(out.data(), out.size())) + "\n";
+    return out;
+}
+
+} // namespace savefmt
+
+namespace {
+
+// savefmt::ParseSaveText as a read state (a missing file is told apart by ReadSaveFile).
+ReadState ParseSaveText(const std::string& raw, std::unordered_map<std::string, std::string>& out, std::string* why) {
+    return savefmt::ParseSaveText(raw, out, why) ? ReadState::Ok : ReadState::Damaged;
 }
 
 // Read and parse one file. Missing = there is no such file; anything else wrong is Damaged.
@@ -316,15 +341,7 @@ bool SaveFile::Load(const std::string& path) {
 }
 
 bool SaveFile::Save(const std::string& path, std::string* error, bool durable, bool checkOld) const {
-    // Keys in order: the same keys always write the same bytes (cloud sync compares them).
-    std::vector<const std::pair<const std::string, std::string>*> rows;
-    rows.reserve(m_data.size());
-    for (const auto& kv : m_data) rows.push_back(&kv);
-    std::sort(rows.begin(), rows.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
-    std::string out = "okaysave " + std::to_string(kFormatVersion) + "\n";
-    for (const auto* kv : rows) out += savefmt::Escape(kv->first, true) + '=' + savefmt::Escape(kv->second) + '\n';
-    out += "#end\n";
-    out += "#sum " + savefmt::Hex16(savefmt::Fnv1a(out.data(), out.size())) + "\n";
+    const std::string out = savefmt::SaveText(m_data);
 
     // The file about to be replaced: a good one becomes the backup, a damaged one is set aside.
     if (checkOld || m_recheckOld) {

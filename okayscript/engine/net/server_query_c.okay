@@ -1,0 +1,54 @@
+module engine.net.server_query_c
+import engine.net.server_query as sq
+
+// The C interface of server_query.okay, in its own file (OS2040, as the other ports). Outputs are a buffer and its
+// room: as much as fits is written and the whole length returned.
+//   uint64_t okay_netquery_build_query(uint32_t nonce, uint8_t* out, uint64_t room)
+//   uint64_t okay_netquery_build_player_query(uint32_t challenge, uint8_t* out, uint64_t room)
+//   uint64_t okay_netquery_dotted(uint32_t address, uint8_t* out, uint64_t room)
+//   uint64_t okay_netquery_split(const uint8_t* text, uint64_t n, uint16_t defaultPort, uint8_t* out, uint64_t room)
+//            "0" or "1", a space, the port, a space, the host (the host and port start as "-" and 7)
+// Our own code.
+
+function Give(string_view s, unsigned char[] out) -> unsigned long {
+    unsigned long n = s.length
+    unsigned long fits = if (n > out.length) out.length else n
+    if (fits > 0) {
+        unsafe {
+            CopyBytes(out.Data(), s.Data(), fits)
+        }
+    }
+    return n
+}
+
+function View(unsigned char[] b) -> string_view {
+    string_view v = ""
+    unsafe {
+        ptr<unsigned long> w = &v as ptr<unsigned long>
+        w[0] = b.Data() as unsigned long
+        w[1] = b.length
+    }
+    return v
+}
+
+function BuildQuery(unsigned int nonce, unsigned char[] out) -> unsigned long { return Give(sq.BuildQuery(nonce), out) }
+function BuildPlayerQuery(unsigned int c, unsigned char[] out) -> unsigned long { return Give(sq.BuildPlayerQuery(c), out) }
+function Dotted(unsigned int a, unsigned char[] out) -> unsigned long { return Give(sq.Dotted(a), out) }
+
+function Split(unsigned char[] text, unsigned short defaultPort, unsigned char[] out) -> unsigned long {
+    string host = string("-")
+    unsigned short port = 7
+    bool ok = sq.SplitHostPort(View(text), ref host, ref port, defaultPort)
+    string s = string(if (ok) "1 " else "0 ")
+    s.AppendU64(port as unsigned long)
+    s.PushByte(32)
+    s.Append(host)
+    return Give(s, out)
+}
+
+export "C" "okay_netquery_" {
+    build_query = BuildQuery
+    build_player_query = BuildPlayerQuery
+    dotted = Dotted
+    split = Split
+}

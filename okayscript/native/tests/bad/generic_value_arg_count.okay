@@ -1,0 +1,6 @@
+// Design note 151: a generic function as a value takes all its type arguments. OS2056.
+function Pair<A, B>(A a, B b) -> A {
+    return a
+}
+var f = Pair<int>
+print(f(1, 2))

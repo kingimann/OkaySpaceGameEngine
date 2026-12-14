@@ -1,0 +1,8 @@
+module bad_bit_not
+import okay.math
+
+function Flip<T: math.Number>(T x) -> T { return ~x }
+
+function main() {
+    print(Flip(1.5))
+}

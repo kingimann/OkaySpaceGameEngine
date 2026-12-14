@@ -1,0 +1,7 @@
+// The item type of a List<int> field: text is refused where it is added (design note 131).
+class Bag {
+    public List<int> items = List<int>()
+}
+var b = Bag()
+b.items.Add("x")
+print(b.items.Length())

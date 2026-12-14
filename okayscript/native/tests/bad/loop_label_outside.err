@@ -1,0 +1,1 @@
+bad/loop_label_outside.okay:8:15: error OS2260: no loop around this `break` is named `rows` (a loop is named with `rows: for ..` before it)

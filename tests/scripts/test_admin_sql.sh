@@ -18,4 +18,4 @@ for f in tests/sql/supabase_stub.sql docs/sql/social.sql docs/sql/profile_showca
          docs/sql/anticheat.sql docs/sql/anticheat.sql docs/sql/app_config.sql docs/sql/app_config.sql; do
     sqltest_load -f "$REPO/$f"
 done
-sqltest_checks 150 -f "$REPO/tests/sql/test_admin.sql"
+sqltest_checks 185 -f "$REPO/tests/sql/test_admin.sql"

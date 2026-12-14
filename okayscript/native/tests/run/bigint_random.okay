@@ -1,0 +1,136 @@
+module bigint_random
+import okay.bigint
+import okay.random
+
+// okay.bigint on 2,000 random pairs of many sizes (okay.random.Rng with a fixed seed), checked by the rules each result
+// must keep, so the expected output is only the counts and "0 failures":
+// - DivMod: a == q * b + r, |r| < |b|, r is zero or has a's sign; FloorDivMod: the same with r having b's sign;
+// - (a * b) / b == a and (a * b) % b == 0; a * b == b * a; (a + b) - b == a; a * (b + c) == a * b + a * c;
+// - Parse(ToText(a)) == a and ParseHex(ToHex(a)) == a;
+// - on values that fit a long, every operation (+ - * / %, the floor pair, And, Or, Xor, Not, shifts, Compare)
+//   against the language's own long arithmetic.
+// Limbs are drawn to be 0, 1, 2^31, 2^32 - 1 or random, which makes Algorithm D's rare q-hat corrections and add-back
+// step happen far more often than the 2/b of uniformly random limbs.
+
+function Limb(ref random.Rng rng) -> unsigned long {
+    unsigned int k = rng.Below(8)
+    if (k == 0) {
+        return 0
+    }
+    if (k == 1) {
+        return 4294967295
+    }
+    if (k == 2) {
+        return 2147483648
+    }
+    if (k == 3) {
+        return 1
+    }
+    return rng.NextUInt32() as unsigned long
+}
+
+function Random(ref random.Rng rng, unsigned int maxLimbs) -> bigint.BigInt {
+    unsigned int n = rng.Below(maxLimbs + 1)
+    bigint.BigInt v = bigint.Zero()
+    for (unsigned int i = 0; i < n; i++) {
+        v = v.ShiftLeft(32) + bigint.FromULong(Limb(ref rng))
+    }
+    if (rng.Bool()) {
+        v = -v
+    }
+    return v
+}
+
+function Fail(ref long failures, string_view what, bigint.BigInt a, bigint.BigInt b) {
+    failures++
+    if (failures <= 10) {
+        print($"FAIL {what}: a={a} b={b}")
+    }
+}
+
+function CheckPair(bigint.BigInt a, bigint.BigInt b, bigint.BigInt c, ref long failures) {
+    bigint.BigInt prod = a * b
+    if (prod != b * a) {
+        Fail(ref failures, "commutative", a, b)
+    }
+    if ((a + b) - b != a) {
+        Fail(ref failures, "add sub", a, b)
+    }
+    if (a * (b + c) != prod + a * c) {
+        Fail(ref failures, "distributive", a, b)
+    }
+    if (bigint.Parse(a.ToText().AsStr()) catch bigint.Zero() != a) {
+        Fail(ref failures, "decimal round trip", a, b)
+    }
+    if (bigint.ParseHex(a.ToHex().AsStr()) catch bigint.Zero() != a) {
+        Fail(ref failures, "hex round trip", a, b)
+    }
+    if (b.IsZero()) {
+        return
+    }
+    var (q, r) = a.DivMod(b)
+    if (q * b + r != a || r.Abs() >= b.Abs() || (!r.IsZero() && r.IsNegative() != a.IsNegative())) {
+        Fail(ref failures, "divmod", a, b)
+    }
+    if (a / b != q || a % b != r) {
+        Fail(ref failures, "/ and %", a, b)
+    }
+    var (fq, fr) = a.FloorDivMod(b)
+    if (fq * b + fr != a || fr.Abs() >= b.Abs() || (!fr.IsZero() && fr.IsNegative() != b.IsNegative())) {
+        Fail(ref failures, "floor divmod", a, b)
+    }
+    if (prod / b != a || !(prod % b).IsZero()) {
+        Fail(ref failures, "(a*b)/b", a, b)
+    }
+}
+
+function CheckLongs(long x, long y, long s, ref long failures) {
+    bigint.BigInt a = bigint.FromLong(x)
+    bigint.BigInt b = bigint.FromLong(y)
+    bool ok = (a + b).ToLong() == x + y && (a - b).ToLong() == x - y && (a * b).ToLong() == x * y
+    ok = ok && a.And(b).ToLong() == (x & y) && a.Or(b).ToLong() == (x | y) && a.Xor(b).ToLong() == (x ^ y)
+    ok = ok && a.Not().ToLong() == ~x && a.ShiftRight(s as unsigned long).ToLong() == x >> s
+    ok = ok && a.ShiftLeft(s as unsigned long).ToLong() == (x << s)
+    int c = if (x < y) -1 else if (x > y) 1 else 0
+    ok = ok && a.Compare(b) == c
+    if (y != 0) {
+        long fq = x / y
+        long fr = x % y
+        if (fr != 0 && (fr < 0) != (y < 0)) {
+            fq = fq - 1
+            fr = fr + y
+        }
+        var (bq, br) = a.FloorDivMod(b)
+        ok = ok && (a / b).ToLong() == x / y && (a % b).ToLong() == x % y && bq.ToLong() == fq && br.ToLong() == fr
+    }
+    if (!ok) {
+        Fail(ref failures, "against long", a, b)
+    }
+}
+
+function main() {
+    random.Rng rng = random.Rng(20261212)
+    long failures = 0
+    long pairs = 0
+    for (int i = 0; i < 2000; i++) {
+        // sizes from nothing to 24 limbs (768 bits), the divisor often much shorter than the dividend
+        unsigned int sizeA = if (i < 500) 3 else if (i < 1500) 10 else 24
+        bigint.BigInt a = Random(ref rng, sizeA)
+        bigint.BigInt b = Random(ref rng, rng.Below(sizeA) + 1)
+        bigint.BigInt c = Random(ref rng, 6)
+        CheckPair(a, b, c, ref failures)
+        pairs++
+    }
+    print($"{pairs} big pairs")
+    long small = 0
+    for (int i = 0; i < 2000; i++) {
+        // 31-bit values, so every sum, difference, product and shift by up to 31 fits a long
+        long x = rng.Between(-2147483647, 2147483647)
+        long y = if (i % 4 == 0) rng.Between(-40, 40) else rng.Between(-2147483647, 2147483647)
+        long s = rng.Between(0, 31)
+        CheckLongs(x, y, s, ref failures)
+        small++
+    }
+    print($"{small} long pairs")
+    print($"{failures} failures")
+}

@@ -1,0 +1,1138 @@
+module okay.geometry
+import okay.math
+
+// Planar geometry on double coordinates: points, lines, rings, polygons with holes, bounding boxes, and the algorithms
+// a map server needs on them. Written from the papers and textbook definitions named at each part:
+//   - signed area by the shoelace formula (the surveyor's area formula, Gauss), the area-weighted centroid of a polygon
+//     from the same sums (the first moments of area over the triangles fanned from one corner);
+//   - point in polygon by the even-odd (crossing number) rule: a ray from the point crosses the boundary an odd number
+//     of times exactly when the point is inside;
+//   - line simplification by D. H. Douglas and T. K. Peucker, "Algorithms for the reduction of the number of points
+//     required to represent a digitized line or its caricature" (The Canadian Cartographer 10(2), 1973), and by
+//     M. Visvalingam and J. D. Whyatt, "Line generalisation by repeated elimination of points" (The Cartographic
+//     Journal 30(1), 1993);
+//   - clipping to an axis-aligned rectangle: polygons by I. E. Sutherland and G. W. Hodgman, "Reentrant polygon
+//     clipping" (Communications of the ACM 17(1), 1974), lines by Y.-D. Liang and B. A. Barsky, "A new concept and
+//     method for line clipping" (ACM Transactions on Graphics 3(1), 1984);
+//   - segment intersection by orientation tests (the sign of a cross product), as in any computational geometry
+//     textbook (for example Cormen, Leiserson, Rivest and Stein, "Introduction to Algorithms", section 33.1);
+//   - ring assembly from unordered pieces (what OpenStreetMap multipolygon relations need, as the OSM wiki page
+//     "Relation:multipolygon" describes them: outer and inner members whose ways join end to end into closed rings).
+//
+// Coordinates. x grows to the right. "Counter-clockwise" below means counter-clockwise with y growing UP (mathematics,
+// longitude/latitude, projected metres): such a ring has a positive signed area. On a screen or in a tile, where y grows
+// DOWN, the same ring looks clockwise. Polygons built here have a counter-clockwise exterior and clockwise holes
+// (y up), the convention of RFC 7946 (GeoJSON); `Orient` turns a polygon either way.
+//
+// Rings. A ring is a List<Point> whose last point equals its first ("closed"); a valid ring has at least 4 points with
+// the closing one (3 distinct corners) and a non-zero area. The area, centroid and point-in-polygon functions also take
+// a ring that is not closed and close it in their heads. Functions that build rings (simplify, clip, assemble) always
+// give closed rings.
+//
+// NaN. A NaN coordinate makes areas, lengths and distances NaN; Box.Expand skips it (a NaN compares false); a point
+// with a NaN coordinate is never inside anything; `CheckRing` reports it as NotFinite. Results computed from rings
+// with NaN coordinates have no meaning: check input with CheckRing first.
+//
+// Our own code.
+
+// ---- points and boxes
+
+public struct Point : Equality, Copying {
+    public double x
+    public double y
+
+    // The hash of the coordinates, with -0.0 the same as 0.0 (they are `==`), so a Point can be a Map key.
+    public function Hash(this) -> unsigned long {
+        double a = x + 0.0
+        double b = y + 0.0
+        return a.Hash() *% 31 +% b.Hash()
+    }
+    // `(x, y)`
+    public function AppendText(this, ref string out) {
+        out.Append($"({x}, {y})")
+    }
+}
+
+// An axis-aligned bounding box, closed: its edges belong to it. The empty box (EmptyBox) has min above max, so
+// expanding it by a point gives that point's box.
+public struct Box : Equality, Copying {
+    public double minX
+    public double minY
+    public double maxX
+    public double maxY
+
+    // True for the empty box (nothing has been added to it) and for one with a NaN edge.
+    public function IsEmpty(this) -> bool {
+        return !(minX <= maxX && minY <= maxY)
+    }
+    public function Width(this) -> double {
+        return if (IsEmpty()) 0.0 else maxX - minX
+    }
+    public function Height(this) -> double {
+        return if (IsEmpty()) 0.0 else maxY - minY
+    }
+    public function Area(this) -> double {
+        return Width() * Height()
+    }
+    public function Center(this) -> Point {
+        return Point((minX + maxX) * 0.5, (minY + maxY) * 0.5)
+    }
+    // Grow to take in p. A NaN coordinate changes nothing on its axis.
+    public function Expand(ref this, Point p) {
+        if (p.x < minX) {
+            minX = p.x
+        }
+        if (p.x > maxX) {
+            maxX = p.x
+        }
+        if (p.y < minY) {
+            minY = p.y
+        }
+        if (p.y > maxY) {
+            maxY = p.y
+        }
+    }
+    // Grow to take in all of o (an empty o changes nothing).
+    public function ExpandBox(ref this, Box o) {
+        if (o.IsEmpty()) {
+            return
+        }
+        if (o.minX < minX) {
+            minX = o.minX
+        }
+        if (o.maxX > maxX) {
+            maxX = o.maxX
+        }
+        if (o.minY < minY) {
+            minY = o.minY
+        }
+        if (o.maxY > maxY) {
+            maxY = o.maxY
+        }
+    }
+    // The smallest box holding both.
+    public function Union(this, Box o) -> Box {
+        Box b = this
+        b.ExpandBox(o)
+        return b
+    }
+    // True when the two share at least one point (touching edges count). Empty boxes intersect nothing.
+    public function Intersects(this, Box o) -> bool {
+        return minX <= o.maxX && o.minX <= maxX && minY <= o.maxY && o.minY <= maxY
+    }
+    // True when p is inside or on an edge.
+    public function Contains(this, Point p) -> bool {
+        return minX <= p.x && p.x <= maxX && minY <= p.y && p.y <= maxY
+    }
+    // True when all of o is inside this box (edges may touch). An empty o is in every non-empty box.
+    public function ContainsBox(this, Box o) -> bool {
+        if (IsEmpty()) {
+            return false
+        }
+        if (o.IsEmpty()) {
+            return true
+        }
+        return minX <= o.minX && o.maxX <= maxX && minY <= o.minY && o.maxY <= maxY
+    }
+    // The box grown by `margin` on every side (a negative margin shrinks it; it may become empty).
+    public function Buffer(this, double margin) -> Box {
+        return Box(minX - margin, minY - margin, maxX + margin, maxY + margin)
+    }
+    // `[minX, minY, maxX, maxY]`
+    public function AppendText(this, ref string out) {
+        out.Append($"[{minX}, {minY}, {maxX}, {maxY}]")
+    }
+}
+
+// The empty box: Expand and ExpandBox start from it.
+public function EmptyBox() -> Box {
+    return Box(math.INF, math.INF, -math.INF, -math.INF)
+}
+
+// The box of some points (EmptyBox for none).
+public function BoxOf(Point[] pts) -> Box {
+    Box b = EmptyBox()
+    foreach (p in pts) {
+        b.Expand(p)
+    }
+    return b
+}
+
+// ---- lines, rings and polygons
+
+// A line: points joined in order. A ring: a closed line (last point == first).
+public type Line = List<Point>
+public type Ring = List<Point>
+
+// A polygon: an exterior ring and any number of holes (rings inside it).
+public struct Polygon : Copying {
+    public List<Point> exterior
+    public List<List<Point>> holes
+}
+
+public type MultiPolygon = List<Polygon>
+
+// A polygon with this exterior and no holes.
+public function PolygonOf(own List<Point> exterior) -> Polygon {
+    return Polygon { exterior = exterior, holes = List<List<Point>>() }
+}
+
+// The box of a polygon (of its exterior: holes are inside it).
+public function PolygonBox(Polygon p) -> Box {
+    return BoxOf(p.exterior.Items())
+}
+
+// (b - a) x (c - a): positive when a, b, c turn counter-clockwise (y up), negative clockwise, zero on one line.
+function Cross(Point a, Point b, Point c) -> double {
+    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+// ---- area, orientation, centroid, length
+
+// The signed area of a ring by the shoelace formula: half the sum over the edges of x_i * y_(i+1) - x_(i+1) * y_i.
+// Positive for a counter-clockwise ring (y up). The ring may be closed or not. The sums are taken relative to the first
+// point, which gives the same value exactly in real numbers and loses less to rounding far from the origin.
+public function SignedArea(Point[] ring) -> double {
+    unsigned long n = ring.length
+    if (n < 3) {
+        return 0.0
+    }
+    double ox = ring[0].x
+    double oy = ring[0].y
+    double s = 0.0
+    for i in 1..n - 1 {
+        double ax = ring[i].x - ox
+        double ay = ring[i].y - oy
+        double bx = ring[i + 1].x - ox
+        double by = ring[i + 1].y - oy
+        s += ax * by - bx * ay
+    }
+    return s * 0.5
+}
+
+// Which way a ring turns. Flat: zero area (fewer than 3 corners, all on one line) or NaN.
+public enum Winding {
+    CounterClockwise,
+    Clockwise,
+    Flat
+}
+
+// CounterClockwise for a positive signed area (y up; on a y-down screen it looks clockwise), Clockwise for a negative.
+public function WindingOf(Point[] ring) -> Winding {
+    double a = SignedArea(ring)
+    if (a > 0.0) {
+        return Winding.CounterClockwise
+    }
+    if (a < 0.0) {
+        return Winding.Clockwise
+    }
+    return Winding.Flat
+}
+
+// Turn the order of the points around in place (a closed ring stays closed).
+public function Reverse(ref List<Point> pts) {
+    unsigned long n = pts.Length()
+    if (n < 2) {
+        return
+    }
+    unsigned long i = 0
+    unsigned long j = n - 1
+    while (i < j) {
+        pts.Swap(i, j)
+        i++
+        j--
+    }
+}
+
+// The area of a polygon: the exterior's area less its holes' (each taken as a positive number, whatever its winding).
+public function PolygonArea(Polygon p) -> double {
+    double a = math.Abs(SignedArea(p.exterior.Items()))
+    foreach (h in p.holes) {
+        a -= math.Abs(SignedArea(h.Items()))
+    }
+    return a
+}
+
+// Wind the exterior counter-clockwise and the holes clockwise (y up), or the other way round when
+// exteriorCounterClockwise is false. Flat rings are left as they are.
+public function Orient(ref Polygon p, bool exteriorCounterClockwise = true) {
+    double a = SignedArea(p.exterior.Items())
+    if ((a < 0.0 && exteriorCounterClockwise) || (a > 0.0 && !exteriorCounterClockwise)) {
+        Reverse(ref p.exterior)
+    }
+    for i in 0..p.holes.Length() {
+        double h = SignedArea(p.holes.Get(i).Items())
+        if ((h > 0.0 && exteriorCounterClockwise) || (h < 0.0 && !exteriorCounterClockwise)) {
+            Reverse(ref p.holes.At(i))
+        }
+    }
+}
+
+// Area and first moments of a ring about (ox, oy), all signed by its winding: the shoelace sums, with the moment of
+// each fan triangle (origin, a, b) being its area times its centroid (a + b) / 3. Gives (area, mx, my) with the
+// centroid at (mx / area, my / area) relative to (ox, oy).
+function RingMoments(Point[] ring, double ox, double oy) -> (double, double, double) {
+    unsigned long n = ring.length
+    double a2 = 0.0
+    double sx = 0.0
+    double sy = 0.0
+    for i in 0..n {
+        unsigned long j = if (i + 1 == n) 0 else i + 1
+        double ax = ring[i].x - ox
+        double ay = ring[i].y - oy
+        double bx = ring[j].x - ox
+        double by = ring[j].y - oy
+        double c = ax * by - bx * ay
+        a2 += c
+        sx += (ax + bx) * c
+        sy += (ay + by) * c
+    }
+    return (a2 * 0.5, sx / 6.0, sy / 6.0)
+}
+
+// The centroid (centre of area) of a ring. None when its area is zero or not a number.
+public function RingCentroid(Point[] ring) -> Point? {
+    if (ring.length < 3) {
+        return None
+    }
+    var (a, mx, my) = RingMoments(ring, ring[0].x, ring[0].y)
+    if (!(a != 0.0) || !math.IsFinite(a)) {
+        return None
+    }
+    return Point(ring[0].x + mx / a, ring[0].y + my / a)
+}
+
+// The centroid of a polygon, weighted by area: the exterior's moments less the holes' (each ring's moments taken with
+// a positive area whatever its winding). None when the area left is zero or not a number. The centroid of a concave
+// polygon can lie outside it.
+public function Centroid(Polygon p) -> Point? {
+    if (p.exterior.Length() < 3) {
+        return None
+    }
+    double ox = p.exterior[0].x
+    double oy = p.exterior[0].y
+    var (ea, emx, emy) = RingMoments(p.exterior.Items(), ox, oy)
+    double sign = if (ea < 0.0) -1.0 else 1.0
+    double a = ea * sign
+    double mx = emx * sign
+    double my = emy * sign
+    foreach (h in p.holes) {
+        if (h.Length() < 3) {
+            continue
+        }
+        var (ha, hmx, hmy) = RingMoments(h.Items(), ox, oy)
+        double hs = if (ha < 0.0) -1.0 else 1.0
+        a -= ha * hs
+        mx -= hmx * hs
+        my -= hmy * hs
+    }
+    if (!(a != 0.0) || !math.IsFinite(a)) {
+        return None
+    }
+    return Point(ox + mx / a, oy + my / a)
+}
+
+// The length of a line: the sum of its segments' lengths.
+public function Length(Point[] line) -> double {
+    double s = 0.0
+    for i in 1..line.length {
+        double dx = line[i].x - line[i - 1].x
+        double dy = line[i].y - line[i - 1].y
+        s += math.Sqrt(dx * dx + dy * dy)
+    }
+    return s
+}
+
+// ---- point in polygon
+
+// Where a point is against a ring or polygon.
+public enum Location {
+    Outside,
+    Boundary,
+    Inside
+}
+
+// True when p is on the closed segment a-b: the cross product is exactly zero (as floating point computes it) and p is
+// within the segment's box.
+function OnSegment(Point p, Point a, Point b) -> bool {
+    if (Cross(a, b, p) != 0.0) {
+        return false
+    }
+    double lx = if (a.x < b.x) a.x else b.x
+    double hx = if (a.x < b.x) b.x else a.x
+    double ly = if (a.y < b.y) a.y else b.y
+    double hy = if (a.y < b.y) b.y else a.y
+    return lx <= p.x && p.x <= hx && ly <= p.y && p.y <= hy
+}
+
+// Where p is against one ring (closed or not), by the even-odd rule. An edge counts as crossed when it goes from
+// below the point's height to at or above it, or the other way (one end strictly above p.y, the other not), and the
+// crossing lies strictly right of p; this half-open rule counts a ray through a vertex once. Points on an edge, as
+// OnSegment sees them (an exact zero cross product), are Boundary; a point within rounding of a slanted edge may come
+// out on either side of it. A ring with fewer than 3 points has no inside: p is Boundary if on it, else Outside.
+public function LocateInRing(Point p, Point[] ring) -> Location {
+    unsigned long n = ring.length
+    if (n == 0) {
+        return Location.Outside
+    }
+    bool inside = false
+    for i in 0..n {
+        Point a = ring[i]
+        Point b = ring[if (i + 1 == n) 0 else i + 1]
+        if (OnSegment(p, a, b)) {
+            return Location.Boundary
+        }
+        if ((a.y > p.y) != (b.y > p.y)) {
+            double xCross = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y)
+            if (p.x < xCross) {
+                inside = !inside
+            }
+        }
+    }
+    if (n < 3) {
+        return Location.Outside
+    }
+    return if (inside) Location.Inside else Location.Outside
+}
+
+// Where p is against a polygon: inside its exterior and outside every hole is Inside; on the exterior or on a hole's
+// ring is Boundary; inside a hole is Outside.
+public function Locate(Point p, Polygon poly) -> Location {
+    Location e = LocateInRing(p, poly.exterior.Items())
+    if (e != Location.Inside) {
+        return e
+    }
+    foreach (h in poly.holes) {
+        Location l = LocateInRing(p, h.Items())
+        if (l == Location.Boundary) {
+            return Location.Boundary
+        }
+        if (l == Location.Inside) {
+            return Location.Outside
+        }
+    }
+    return Location.Inside
+}
+
+// True when p is inside the polygon or on its boundary (the polygon is a closed set).
+public function ContainsPoint(Polygon poly, Point p) -> bool {
+    return Locate(p, poly) != Location.Outside
+}
+
+// ---- simplification
+
+// The squared distance from p to the closed segment a-b (to a itself when a == b).
+function SegmentDistance2(Point p, Point a, Point b) -> double {
+    double dx = b.x - a.x
+    double dy = b.y - a.y
+    double qx = p.x - a.x
+    double qy = p.y - a.y
+    double len2 = dx * dx + dy * dy
+    if (len2 > 0.0) {
+        double t = (qx * dx + qy * dy) / len2
+        if (t >= 1.0) {
+            qx = p.x - b.x
+            qy = p.y - b.y
+        } else if (t > 0.0) {
+            qx = qx - t * dx
+            qy = qy - t * dy
+        }
+    }
+    return qx * qx + qy * qy
+}
+
+// Douglas-Peucker on pts[lo..hi] (both kept already): mark in `keep` every point the method keeps. The paper's
+// recursion is run with an explicit stack of (anchor, floater) pairs, so a long line cannot overflow the call stack.
+function DouglasPeuckerMarks(Point[] pts, unsigned long lo, unsigned long hi, double tol2, ref List<bool> keep) {
+    List<(unsigned long, unsigned long)> stack = List<(unsigned long, unsigned long)>()
+    stack.Push((lo, hi))
+    while (stack.Length() > 0) {
+        var (a, b) = stack.Pop()
+        if (b <= a + 1) {
+            continue
+        }
+        double best = -1.0
+        unsigned long at = a
+        for i in a + 1..b {
+            double d = SegmentDistance2(pts[i], pts[a], pts[b])
+            if (d > best) {
+                best = d
+                at = i
+            }
+        }
+        if (best > tol2) {
+            keep.At(at) = true
+            stack.Push((at, b))
+            stack.Push((a, at))
+        }
+    }
+}
+
+// The points of `keep`, in order.
+function Kept(Point[] pts, List<bool> keep) -> List<Point> {
+    List<Point> out = List<Point>()
+    for i in 0..pts.length {
+        if (keep[i]) {
+            out.Push(pts[i])
+        }
+    }
+    return out
+}
+
+// Douglas & Peucker (1973): keep the two ends; find the point farthest from the segment between the kept points
+// around it (the "anchor" and the "floater"); if it is farther than `tolerance`, keep it and do the same on both sides,
+// else drop every point between. The distance is to the segment (to its nearer end where the foot of the perpendicular
+// falls outside it), which is the paper's perpendicular distance wherever the foot falls on the segment. A point
+// exactly at `tolerance` is dropped. A negative or NaN tolerance keeps every point that is not exactly on the
+// segment. Lines of 0 to 2 points come back as they are.
+public function SimplifyDouglasPeucker(Point[] line, double tolerance) -> List<Point> {
+    unsigned long n = line.length
+    List<bool> keep = List<bool>()
+    for i in 0..n {
+        keep.Push(i == 0 || i + 1 == n)
+    }
+    if (n > 2) {
+        double t = if (tolerance > 0.0) tolerance else 0.0
+        DouglasPeuckerMarks(line, 0, n - 1, t * t, ref keep)
+    }
+    return Kept(line, keep)
+}
+
+// One entry of Visvalingam-Whyatt's queue: a point's effective area when it was pushed, and that point's change
+// count then (an entry whose count is out of date is skipped: the point's area changed after it was pushed).
+struct AreaEntry : Ordered {
+    public double area
+    public unsigned long index
+    public unsigned long stamp
+    public function Compare(this, Self o) -> int {
+        if (area < o.area) {
+            return -1
+        }
+        if (area > o.area) {
+            return 1
+        }
+        return index.Compare(o.index)
+    }
+}
+
+// Half the absolute cross product: the area of the triangle a, b, c.
+function TriangleArea(Point a, Point b, Point c) -> double {
+    return math.Abs(Cross(a, b, c)) * 0.5
+}
+
+// Visvalingam & Whyatt (1993): each inner point's "effective area" is the area of the triangle it makes with its two
+// neighbours. Repeatedly drop the point with the smallest effective area, while that area is below `minArea`, and
+// work out its two neighbours' areas again with their new neighbours; as the paper says, a recomputed area smaller
+// than the area of the point just dropped takes that area instead, so points go in the order of their significance.
+// The ends are always kept. Ties drop the earlier point first. A queue (okay.collections' PriorityQueue) with
+// out-of-date entries skipped gives O(n log n). Lines of 0 to 2 points come back as they are.
+public function SimplifyVisvalingam(Point[] line, double minArea) -> List<Point> {
+    unsigned long n = line.length
+    List<bool> keep = List<bool>()
+    for i in 0..n {
+        keep.Push(true)
+    }
+    if (n <= 2) {
+        return Kept(line, keep)
+    }
+    List<unsigned long> prev = List<unsigned long>()
+    List<unsigned long> next = List<unsigned long>()
+    List<unsigned long> stamps = List<unsigned long>()
+    PriorityQueue<AreaEntry> queue = PriorityQueue<AreaEntry>()
+    for i in 0..n {
+        prev.Push(if (i == 0) 0 else i - 1)
+        next.Push(i + 1)
+        stamps.Push(0)
+        if (i > 0 && i + 1 < n) {
+            queue.Push(AreaEntry { area = TriangleArea(line[i - 1], line[i], line[i + 1]), index = i, stamp = 0 })
+        }
+    }
+    while (queue.Length() > 0) {
+        AreaEntry e = queue.Pop()
+        if (!keep[e.index] || e.stamp != stamps[e.index]) {
+            continue
+        }
+        if (!(e.area < minArea)) {
+            break
+        }
+        keep.At(e.index) = false
+        unsigned long p = prev[e.index]
+        unsigned long q = next[e.index]
+        next.At(p) = q
+        prev.At(q) = p
+        if (p > 0) {
+            double a = TriangleArea(line[prev[p]], line[p], line[q])
+            if (a < e.area) {
+                a = e.area
+            }
+            stamps.At(p) += 1
+            queue.Push(AreaEntry { area = a, index = p, stamp = stamps[p] })
+        }
+        if (q + 1 < n) {
+            double a = TriangleArea(line[p], line[q], line[next[q]])
+            if (a < e.area) {
+                a = e.area
+            }
+            stamps.At(q) += 1
+            queue.Push(AreaEntry { area = a, index = q, stamp = stamps[q] })
+        }
+    }
+    return Kept(line, keep)
+}
+
+// Which method SimplifyLine, SimplifyRing and SimplifyPolygon use: Douglas-Peucker takes a distance, Visvalingam-Whyatt
+// an area.
+public enum Simplifier {
+    DouglasPeucker,
+    Visvalingam
+}
+
+// A line simplified by either method.
+public function SimplifyLine(Point[] line, Simplifier how, double tolerance) -> List<Point> {
+    return match (how) {
+        DouglasPeucker => SimplifyDouglasPeucker(line, tolerance)
+        Visvalingam => SimplifyVisvalingam(line, tolerance)
+    }
+}
+
+// The points with consecutive repeats dropped (a closed ring stays closed: its last point repeats the first, not the
+// one before it).
+function WithoutRepeats(Point[] pts) -> List<Point> {
+    List<Point> out = List<Point>()
+    foreach (p in pts) {
+        if (out.Length() == 0 || out[out.Length() - 1] != p) {
+            out.Push(p)
+        }
+    }
+    return out
+}
+
+// A closed ring with at least 3 distinct corners and a non-zero area as it is; anything less as an empty list.
+function RingOrEmpty(own List<Point> ring) -> List<Point> {
+    List<Point> r = WithoutRepeats(ring.Items())
+    if (r.Length() > 1 && r[0] != r[r.Length() - 1]) {
+        Point first = r[0]
+        r.Push(first)
+    }
+    if (r.Length() < 4 || !(SignedArea(r.Items()) != 0.0)) {
+        return List<Point>()
+    }
+    return r
+}
+
+// A ring simplified so that it stays closed: the result's last point is its first. Douglas-Peucker splits the ring at
+// its first point and the point farthest from it and simplifies the two halves (the first point and that point are
+// kept); Visvalingam-Whyatt runs on the ring as a line from its first point round to the same point (the first point is
+// kept). A ring that is not closed is closed first. A ring that comes out with fewer than 3 distinct corners or a zero
+// area is collapsed: the result is empty.
+public function SimplifyRing(Point[] ring, Simplifier how, double tolerance) -> List<Point> {
+    List<Point> r = WithoutRepeats(ring)
+    if (r.Length() > 1 && r[0] != r[r.Length() - 1]) {
+        Point first = r[0]
+        r.Push(first)
+    }
+    unsigned long n = r.Length()
+    if (n < 4) {
+        return List<Point>()
+    }
+    if (how == Simplifier.Visvalingam) {
+        return RingOrEmpty(SimplifyVisvalingam(r.Items(), tolerance))
+    }
+    List<bool> keep = List<bool>()
+    for i in 0..n {
+        keep.Push(i == 0 || i + 1 == n)
+    }
+    double best = -1.0
+    unsigned long farthest = 0
+    for i in 1..n - 1 {
+        double dx = r[i].x - r[0].x
+        double dy = r[i].y - r[0].y
+        double d = dx * dx + dy * dy
+        if (d > best) {
+            best = d
+            farthest = i
+        }
+    }
+    keep.At(farthest) = true
+    double t = if (tolerance > 0.0) tolerance else 0.0
+    DouglasPeuckerMarks(r.Items(), 0, farthest, t * t, ref keep)
+    DouglasPeuckerMarks(r.Items(), farthest, n - 1, t * t, ref keep)
+    return RingOrEmpty(Kept(r.Items(), keep))
+}
+
+// A polygon with every ring simplified (SimplifyRing). None when the exterior collapses; holes that collapse are
+// dropped. Simplifying rings one by one can make a hole cross its exterior or another hole when the tolerance is large
+// against the gaps between them; CheckRing does not look for that.
+public function SimplifyPolygon(Polygon p, Simplifier how, double tolerance) -> Polygon? {
+    List<Point> ext = SimplifyRing(p.exterior.Items(), how, tolerance)
+    if (ext.Length() == 0) {
+        return None
+    }
+    Polygon out = PolygonOf(ext)
+    foreach (h in p.holes) {
+        List<Point> r = SimplifyRing(h.Items(), how, tolerance)
+        if (r.Length() > 0) {
+            out.holes.Push(r)
+        }
+    }
+    return out
+}
+
+// ---- clipping to a rectangle
+
+// One step of Sutherland-Hodgman: the ring `src` (not closed) clipped by one edge of the box, into `dst`. `side`:
+// 0 keeps x >= v, 1 x <= v, 2 y >= v, 3 y <= v. A crossing point gets the edge's coordinate exactly.
+function ClipByEdge(List<Point> src, ref List<Point> dst, int side, double v) {
+    dst.Clear()
+    unsigned long n = src.Length()
+    if (n == 0) {
+        return
+    }
+    Point a = src[n - 1]
+    bool aIn = InsideEdge(a, side, v)
+    for i in 0..n {
+        Point b = src[i]
+        bool bIn = InsideEdge(b, side, v)
+        if (bIn != aIn) {
+            dst.Push(EdgeCrossing(a, b, side, v))
+        }
+        if (bIn) {
+            dst.Push(b)
+        }
+        a = b
+        aIn = bIn
+    }
+}
+
+function InsideEdge(Point p, int side, double v) -> bool {
+    return match (side) {
+        0 => p.x >= v
+        1 => p.x <= v
+        2 => p.y >= v
+        _ => p.y <= v
+    }
+}
+
+// Where a-b crosses the edge line (a and b are on different sides of it, so the division is by a non-zero number).
+function EdgeCrossing(Point a, Point b, int side, double v) -> Point {
+    if (side < 2) {
+        double t = (v - a.x) / (b.x - a.x)
+        return Point(v, a.y + t * (b.y - a.y))
+    }
+    double t = (v - a.y) / (b.y - a.y)
+    return Point(a.x + t * (b.x - a.x), v)
+}
+
+// A ring clipped to a box (Sutherland & Hodgman 1974): the ring is clipped by each of the box's four edges in turn,
+// keeping the part on the inner side (the box's edges count as inside). The result is closed, or empty when fewer
+// than 3 distinct corners or a zero area are left. As the method does, a concave ring that leaves the box and comes
+// back gives ONE ring, joined along the box's edge by zero-width connecting edges, never several rings; drawn filled
+// these edges add no area, so tiles use the result as it is. `buffer` grows the box on every side first.
+public function ClipRing(Point[] ring, Box box, double buffer = 0.0) -> List<Point> {
+    Box b = box.Buffer(buffer)
+    List<Point> cur = WithoutRepeats(ring)
+    if (cur.Length() > 1 && cur[0] == cur[cur.Length() - 1]) {
+        cur.Pop()
+    }
+    if (b.IsEmpty() || cur.Length() < 3) {
+        return List<Point>()
+    }
+    List<Point> tmp = List<Point>()
+    ClipByEdge(cur, ref tmp, 0, b.minX)
+    ClipByEdge(tmp, ref cur, 1, b.maxX)
+    ClipByEdge(cur, ref tmp, 2, b.minY)
+    ClipByEdge(tmp, ref cur, 3, b.maxY)
+    return RingOrEmpty(cur)
+}
+
+// A polygon clipped to a box: the exterior and each hole by ClipRing. None when nothing of the exterior is left;
+// holes with nothing left are dropped.
+public function ClipPolygon(Polygon p, Box box, double buffer = 0.0) -> Polygon? {
+    List<Point> ext = ClipRing(p.exterior.Items(), box, buffer)
+    if (ext.Length() == 0) {
+        return None
+    }
+    Polygon out = PolygonOf(ext)
+    foreach (h in p.holes) {
+        List<Point> r = ClipRing(h.Items(), box, buffer)
+        if (r.Length() > 0) {
+            out.holes.Push(r)
+        }
+    }
+    return out
+}
+
+// A line clipped to a box (Liang & Barsky 1984): each segment a + t (b - a), 0 <= t <= 1, is cut to the t range
+// inside the box from the four inequalities p_k t <= q_k. A line that leaves the box and comes back gives several
+// pieces, in order. Points inside the box are kept exactly; the box's edges count as inside. Pieces with fewer than
+// two distinct points (a line that only touches a corner) are left out, and so are segments with a NaN end.
+// `buffer` grows the box on every side first.
+public function ClipLine(Point[] line, Box box, double buffer = 0.0) -> List<List<Point>> {
+    Box b = box.Buffer(buffer)
+    List<List<Point>> pieces = List<List<Point>>()
+    List<Point> cur = List<Point>()
+    bool open = false  // the last segment ended inside the box at its own end point
+    if (b.IsEmpty()) {
+        return pieces
+    }
+    for i in 1..line.length {
+        Point a = line[i - 1]
+        Point c = line[i]
+        if (a.x != a.x || a.y != a.y || c.x != c.x || c.y != c.y) {
+            open = false  // a NaN end: the segment is nowhere
+            continue
+        }
+        double dx = c.x - a.x
+        double dy = c.y - a.y
+        double t0 = 0.0
+        double t1 = 1.0
+        double[4] p = [-dx, dx, -dy, dy]
+        double[4] q = [a.x - b.minX, b.maxX - a.x, a.y - b.minY, b.maxY - a.y]
+        bool outside = false
+        for k in 0..4 {
+            if (p[k] == 0.0) {
+                if (q[k] < 0.0) {
+                    outside = true
+                }
+            } else {
+                double r = q[k] / p[k]
+                if (p[k] < 0.0) {
+                    if (r > t1) {
+                        outside = true
+                    } else if (r > t0) {
+                        t0 = r
+                    }
+                } else {
+                    if (r < t0) {
+                        outside = true
+                    } else if (r < t1) {
+                        t1 = r
+                    }
+                }
+            }
+        }
+        if (outside || !(t0 <= t1)) {
+            open = false
+            continue
+        }
+        Point s = if (t0 == 0.0) a else Point(a.x + t0 * dx, a.y + t0 * dy)
+        Point e = if (t1 == 1.0) c else Point(a.x + t1 * dx, a.y + t1 * dy)
+        if (!(open && t0 == 0.0)) {
+            if (cur.Length() >= 2) {
+                pieces.Push(cur)
+                cur = List<Point>()
+            } else {
+                cur.Clear()
+            }
+            cur.Push(s)
+        }
+        if (cur[cur.Length() - 1] != e) {
+            cur.Push(e)
+        }
+        open = t1 == 1.0
+    }
+    if (cur.Length() >= 2) {
+        pieces.Push(cur)
+    }
+    return pieces
+}
+
+// ---- segments, self-intersection and validity
+
+// -1, 0 or 1: the sign of Cross(a, b, c).
+function Turn(Point a, Point b, Point c) -> int {
+    double v = Cross(a, b, c)
+    return if (v > 0.0) 1 else if (v < 0.0) -1 else 0
+}
+
+// True when p, known to be on the line through a and b, is within their box.
+function WithinBox(Point p, Point a, Point b) -> bool {
+    return (if (a.x < b.x) a.x else b.x) <= p.x && p.x <= (if (a.x < b.x) b.x else a.x)
+        && (if (a.y < b.y) a.y else b.y) <= p.y && p.y <= (if (a.y < b.y) b.y else a.y)
+}
+
+// True when the closed segments a-b and c-d share a point: they cross, one touches the other, or they overlap on
+// one line. By orientation tests: each segment's ends are on different sides of the other's line, or an end lies on
+// the other segment.
+public function SegmentsIntersect(Point a, Point b, Point c, Point d) -> bool {
+    int d1 = Turn(c, d, a)
+    int d2 = Turn(c, d, b)
+    int d3 = Turn(a, b, c)
+    int d4 = Turn(a, b, d)
+    if (d1 * d2 < 0 && d3 * d4 < 0) {
+        return true
+    }
+    return (d1 == 0 && WithinBox(a, c, d)) || (d2 == 0 && WithinBox(b, c, d)) || (d3 == 0 && WithinBox(c, a, b))
+        || (d4 == 0 && WithinBox(d, a, b))
+}
+
+// True when a ring touches or crosses itself: two edges that do not follow each other share a point, or two edges
+// that follow each other fold back along one line. Repeated points (zero-length edges) are ignored. Every pair of
+// edges is tested, so it takes O(n^2) time: fine for checks and tests, slow for rings of many thousands of points.
+public function RingSelfIntersects(Point[] ring) -> bool {
+    List<Point> v = WithoutRepeats(ring)
+    if (v.Length() > 1 && v[0] == v[v.Length() - 1]) {
+        v.Pop()
+    }
+    unsigned long m = v.Length()
+    if (m < 3) {
+        return false
+    }
+    for i in 0..m {
+        Point a = v[i]
+        Point b = v[(i + 1) % m]
+        for j in i + 1..m {
+            Point c = v[j]
+            Point d = v[(j + 1) % m]
+            if (j == i + 1) {
+                if (Folds(b, a, d)) {
+                    return true
+                }
+            } else if (i == 0 && j == m - 1) {
+                if (Folds(a, b, c)) {
+                    return true
+                }
+            } else if (SegmentsIntersect(a, b, c, d)) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// Two edges meeting at s, going on to u and w: true when they lie on one line and go the same way from s (overlap).
+function Folds(Point s, Point u, Point w) -> bool {
+    if (Cross(s, u, w) != 0.0) {
+        return false
+    }
+    return (u.x - s.x) * (w.x - s.x) + (u.y - s.y) * (w.y - s.y) > 0.0
+}
+
+// What CheckRing finds, the first problem in this order.
+public enum RingCheck {
+    Valid,
+    NotFinite,        // a coordinate is NaN or infinite
+    TooFewPoints,     // fewer than 4 points with the closing one
+    NotClosed,        // the last point is not the first
+    ZeroArea,         // all points on one line (or fewer than 3 distinct)
+    SelfIntersecting  // RingSelfIntersects
+}
+
+// Check a ring for the problems listed in RingCheck.
+public function CheckRing(Point[] ring) -> RingCheck {
+    foreach (p in ring) {
+        if (!math.IsFinite(p.x) || !math.IsFinite(p.y)) {
+            return RingCheck.NotFinite
+        }
+    }
+    unsigned long n = ring.length
+    if (n < 4) {
+        return RingCheck.TooFewPoints
+    }
+    if (ring[0] != ring[n - 1]) {
+        return RingCheck.NotClosed
+    }
+    if (SignedArea(ring) == 0.0) {
+        return RingCheck.ZeroArea
+    }
+    if (RingSelfIntersects(ring)) {
+        return RingCheck.SelfIntersecting
+    }
+    return RingCheck.Valid
+}
+
+// Check the exterior and then each hole with CheckRing; the first problem found. Whether the holes lie inside the
+// exterior and apart from each other is not checked.
+public function CheckPolygon(Polygon p) -> RingCheck {
+    RingCheck c = CheckRing(p.exterior.Items())
+    if (c != RingCheck.Valid) {
+        return c
+    }
+    foreach (h in p.holes) {
+        RingCheck hc = CheckRing(h.Items())
+        if (hc != RingCheck.Valid) {
+            return hc
+        }
+    }
+    return RingCheck.Valid
+}
+
+// ---- ring assembly (OpenStreetMap multipolygons)
+
+// What AssembleRings gives: the closed rings, and the input indexes of the pieces that are in none of them.
+public struct RingAssembly {
+    public List<List<Point>> rings
+    public List<unsigned long> unclosed
+}
+
+// Join unordered pieces (lines whose ends meet at equal coordinates, each possibly the wrong way round) into closed
+// rings. A piece that is closed already is a ring by itself. Otherwise a chain starts at the first piece not yet used
+// and grows at its end: the next piece is the first unused one (in input order) that starts or ends at the chain's last
+// point, turned round if it ends there; the chain is a ring when its last point comes back to its first. Where more
+// than two pieces meet at one point the first fitting piece is taken, so such inputs can join differently from what
+// was meant. A chain that cannot be closed, a ring with fewer than 3 distinct corners or a zero area, and a piece of
+// fewer than 2 points are reported in `unclosed` (sorted). Rings come in input order: first the pieces that were
+// closed already, then the joined rings in the order of the piece each starts from.
+// Ends are matched by a Map on the points, so it takes about O(n) time for n pieces.
+public function AssembleRings(List<List<Point>> pieces) -> RingAssembly {
+    RingAssembly out = RingAssembly { rings = List<List<Point>>(), unclosed = List<unsigned long>() }
+    unsigned long n = pieces.Length()
+    List<bool> used = List<bool>()
+    Map<Point, List<unsigned long>> ends = Map<Point, List<unsigned long>>()
+    for i in 0..n {
+        used.Push(false)
+        unsigned long len = pieces.Get(i).Length()
+        if (len < 2) {
+            used.At(i) = true
+            out.unclosed.Push(i)
+            continue
+        }
+        Point f = pieces.Get(i)[0]
+        Point l = pieces.Get(i)[len - 1]
+        if (f == l) {
+            used.At(i) = true
+            List<Point> r = RingOrEmpty(pieces.Get(i).Copy())
+            if (r.Length() == 0) {
+                out.unclosed.Push(i)
+            } else {
+                out.rings.Push(r)
+            }
+            continue
+        }
+        AddEnd(ref ends, f, i)
+        AddEnd(ref ends, l, i)
+    }
+    List<unsigned long> members = List<unsigned long>()
+    for s in 0..n {
+        if (used[s]) {
+            continue
+        }
+        used.At(s) = true
+        members.Clear()
+        members.Push(s)
+        List<Point> chain = pieces.Get(s).Copy()
+        Point start = chain[0]
+        bool closed = false
+        while (true) {
+            Point last = chain[chain.Length() - 1]
+            if (last == start) {
+                closed = true
+                break
+            }
+            if (!ends.Has(last)) {
+                break
+            }
+            long next = -1
+            foreach (c in ends.Get(last)) {
+                if (!used[c]) {
+                    next = c as long
+                    break
+                }
+            }
+            if (next < 0) {
+                break
+            }
+            unsigned long c = next as unsigned long
+            used.At(c) = true
+            members.Push(c)
+            ref var piece = pieces.Get(c)
+            unsigned long len = piece.Length()
+            if (piece[0] == last) {
+                for k in 1..len {
+                    chain.Push(piece[k])
+                }
+            } else {
+                unsigned long k = len - 1
+                while (k > 0) {
+                    k--
+                    chain.Push(piece[k])
+                }
+            }
+        }
+        List<Point> ring = if (closed) RingOrEmpty(chain) else List<Point>()
+        if (ring.Length() == 0) {
+            foreach (m in members) {
+                out.unclosed.Push(m)
+            }
+        } else {
+            out.rings.Push(ring)
+        }
+    }
+    out.unclosed.Sort()
+    return out
+}
+
+function AddEnd(ref Map<Point, List<unsigned long>> ends, Point p, unsigned long i) {
+    if (!ends.Has(p)) {
+        ends.Set(p, List<unsigned long>())
+    }
+    ends.At(p).Push(i)
+}
+
+// What BuildPolygons gives: the polygons, the input indexes of the outer and inner pieces that formed no ring, and the
+// inner rings that lie in no outer ring.
+public struct PolygonBuild {
+    public List<Polygon> polygons
+    public List<unsigned long> unclosedOuter
+    public List<unsigned long> unclosedInner
+    public List<List<Point>> orphanInner
+}
+
+// Polygons from the outer and inner pieces of a multipolygon (OpenStreetMap: the ways of the members with role
+// "outer" and "inner"). Both sets are joined into rings by AssembleRings. Each inner ring then goes to the outer ring
+// that contains it: the first of its points that is not on that outer ring's boundary decides (inner rings may touch
+// their outer at a point, as OSM allows); among several containing outers (an island in a lake in an island) the one
+// with the smallest area is taken. Exteriors are wound counter-clockwise and holes clockwise (y up). Polygons come in
+// the order of their outer rings.
+public function BuildPolygons(List<List<Point>> outerPieces, List<List<Point>> innerPieces) -> PolygonBuild {
+    RingAssembly outer = AssembleRings(outerPieces)
+    RingAssembly inner = AssembleRings(innerPieces)
+    PolygonBuild out = PolygonBuild {
+        polygons = List<Polygon>(),
+        unclosedOuter = outer.unclosed.Copy(),
+        unclosedInner = inner.unclosed.Copy(),
+        orphanInner = List<List<Point>>()
+    }
+    List<Box> boxes = List<Box>()
+    List<double> areas = List<double>()
+    foreach (r in outer.rings) {
+        boxes.Push(BoxOf(r.Items()))
+        areas.Push(math.Abs(SignedArea(r.Items())))
+        out.polygons.Push(PolygonOf(r.Copy()))
+    }
+    foreach (h in inner.rings) {
+        Box hb = BoxOf(h.Items())
+        long best = -1
+        for k in 0..out.polygons.Length() {
+            if (!boxes[k].ContainsBox(hb)) {
+                continue
+            }
+            if (!RingInside(h.Items(), out.polygons.Get(k).exterior.Items())) {
+                continue
+            }
+            if (best < 0 || areas[k] < areas[best as unsigned long]) {
+                best = k as long
+            }
+        }
+        if (best < 0) {
+            out.orphanInner.Push(h.Copy())
+        } else {
+            out.polygons.At(best as unsigned long).holes.Push(h.Copy())
+        }
+    }
+    for k in 0..out.polygons.Length() {
+        Orient(ref out.polygons.At(k))
+    }
+    return out
+}
+
+// True when `inner` lies inside `outer`, judged by its first point not on outer's boundary (false when all are on it).
+function RingInside(Point[] inner, Point[] outer) -> bool {
+    foreach (p in inner) {
+        Location l = LocateInRing(p, outer)
+        if (l != Location.Boundary) {
+            return l == Location.Inside
+        }
+    }
+    return false
+}

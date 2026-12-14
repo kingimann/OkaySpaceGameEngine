@@ -13,6 +13,7 @@
 
 namespace okayscript {
 namespace detail {
+template <class V> int TupleOrder(const V& a, const V& b);   // detail/Eval.ipp (design note 217)
 
 template <class V>
 bool ValueProperty(const V& v, const std::string& prop, V& out) {
@@ -51,6 +52,14 @@ bool ValueProperty(const V& v, const std::string& prop, V& out) {
 // s.ToUpper(), xs.Add(3), d.ContainsKey("a"), n.ToString("F2") ... Arrays and
 // maps are shared references, so Add/Remove/Clear change the variable's value. The lower-case ones (s.split(","),
 // xs.map(f), m.keys()) are the library's names for the same jobs (written for this project, docs/scripting/okayscript_vm.md).
+/// A count (Count(), Length()): an unsigned long in the typed number model, as natively (design note 126); else a number.
+template <class V> V CountValue(std::size_t n) {
+    if constexpr (HasInt<V>::value) {
+        if (TypedNumbersOn()) return V::Int((std::int64_t)n, IntKind::U64);
+    }
+    return V{(float)n};
+}
+
 template <class V>
 bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out,
                      const LambdaInvoker<V>* invoke) {
@@ -71,6 +80,26 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
         out = V{v.AsString()}; return true;
     }
     if (m == "Equals")    { out = V{ValuesEqual(v, arg(0))}; return true; }
+    if constexpr (HasInt<V>::value)   // a number's, bool's or char's Hash(), as natively (design note 224)
+        if (m == "Hash" && a.empty() && TypedNumbersOn() && (v.IsNumber() || v.IsBool())) {
+            std::uint64_t h = 0;
+            if (NumberOrTextHash(v, h)) { out = V::Int((std::int64_t)h, IntKind::U64); return true; }
+        }
+    if constexpr (HasInt<V>::value)   // a number's or char's Compare(other): below 0, 0 or above 0, as okay.text's
+        if (m == "Compare" && a.size() == 1 && TypedNumbersOn() && v.IsNumber() && arg(0).IsNumber()) {   // (note 242)
+            int c = 0;
+            const Int64* x = v.IntValuePtr();
+            const Int64* y = arg(0).IntValuePtr();
+            if (x && y) {
+                if (x->kind >= IntKind::U8 && x->kind <= IntKind::Char) c = (std::uint64_t)x->v < (std::uint64_t)y->v ? -1 : (std::uint64_t)x->v > (std::uint64_t)y->v;
+                else c = x->v < y->v ? -1 : x->v > y->v;
+            } else {   // a NaN on either side gives 0
+                const double p = v.AsNumber(), q = arg(0).AsNumber();
+                c = p < q ? -1 : p > q ? 1 : 0;
+            }
+            out = V::Int(c, IntKind::I32);
+            return true;
+        }
     if (m == "CompareTo") { float x = v.AsFloat(), y = arg(0).AsFloat(); out = V{x < y ? -1.0f : (x > y ? 1.0f : 0.0f)}; return true; }
     if (v.IsString()) {
         const std::string str = v.AsString();
@@ -79,6 +108,30 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
         if (m == "ToUpper" || m == "ToUpperInvariant") { out = V{up(str, true)}; return true; }
         if (m == "ToLower" || m == "ToLowerInvariant") { out = V{up(str, false)}; return true; }
         if (m == "Contains")   { out = V{str.find(arg(0).AsString()) != std::string::npos}; return true; }
+        // okay.text's ByteRange, Compare and IsValidUtf8 as text methods, as natively (design note 215)
+        if (m == "ByteRange" && a.size() == 2) {
+            out = V{TextSlice(str, (long long)NumOf(arg(0)), (long long)NumOf(arg(1)), false)};
+            return true;
+        }
+        // okay.text's string: Length() in bytes and Slice(from, to), which stops off a character's start (design note 221)
+        if (m == "Length" && a.empty() && TypedNumbersOn()) { out = CountValue<V>(str.size()); return true; }
+        if (m == "Slice" && a.size() == 2 && TypedNumbersOn()) {
+            out = V{TextSlice(str, (long long)NumOf(arg(0)), (long long)NumOf(arg(1)), true)};
+            return true;
+        }
+        if (m == "Compare" && a.size() == 1 && arg(0).IsString()) {
+            const int c = str.compare(arg(0).AsString());
+            out = MakeInt<V>(c < 0 ? -1 : c > 0 ? 1 : 0);
+            if constexpr (HasInt<V>::value) out = V::Int(c < 0 ? -1 : c > 0 ? 1 : 0, IntKind::I32);
+            return true;
+        }
+        if (m == "Hash" && a.empty()) {   // okay.hash's HashStr, the same number as natively (design note 216)
+            const std::uint64_t x = MixedTextHash(str);
+            out = MakeInt<V>((std::int64_t)x);
+            if constexpr (HasInt<V>::value) out = V::Int((std::int64_t)x, IntKind::U64);
+            return true;
+        }
+        if (m == "IsValidUtf8" && a.empty()) { out = V{ValidUtf8Text(str)}; return true; }   // as natively (design note 222)
         if (m == "StartsWith") { out = V{str.rfind(arg(0).AsString(), 0) == 0}; return true; }
         if (m == "EndsWith")   { std::string e = arg(0).AsString(); out = V{str.size() >= e.size() && str.compare(str.size() - e.size(), e.size(), e) == 0}; return true; }
         if (m == "IndexOf")    { auto p = str.find(arg(0).AsString()); out = V{p == std::string::npos ? -1.0f : (float)p}; return true; }
@@ -167,6 +220,11 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
             if (m == "ForEach") { for (auto& x : items) call1(x); return true; }
             if (m == "Where" || m == "FindAll") { out = V::MakeArray(); for (auto& x : items) if (call1(x).AsBool()) out.AsArray()->push_back(x); return true; }
             if (m == "Select") { out = V::MakeArray(); for (auto& x : items) out.AsArray()->push_back(call1(x)); return true; }
+            if (m == "Find" && TypedNumbersOn()) {   // a `T?`, as natively (design note 135)
+                for (auto& x : items) if (call1(x).AsBool()) { out = MakeOptional(&x); return true; }
+                out = MakeOptional<V>(nullptr);
+                return true;
+            }
             if (m == "Find" || m == "First" || m == "FirstOrDefault") { for (auto& x : items) if (call1(x).AsBool()) { out = x; return true; } return true; }
             if (m == "FindIndex") { for (std::size_t i = 0; i < items.size(); ++i) if (call1(items[i]).AsBool()) { out = V{(float)i}; return true; } out = V{-1.0f}; return true; }
             if (m == "Any" || m == "Exists") { bool r = false; for (auto& x : items) if (call1(x).AsBool()) { r = true; break; } out = V{r}; return true; }
@@ -218,29 +276,115 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
             if (m == "all") { bool r = true; for (auto& x : items) if (!call1(x).AsBool()) { r = false; break; } out = V{r}; return true; }
             if (m == "for_each") { for (auto& x : items) call1(x); return true; }
         }
-        if (m == "Add" || m == "Push" || m == "Enqueue") { arr->push_back(arg(0)); return true; }
-        if (m == "AddRange") { if (auto o = arg(0).AsArray()) { auto copy = *o; arr->insert(arr->end(), copy.begin(), copy.end()); } return true; }
-        if (m == "Insert")   { int i = SafeInt(arg(0).AsFloat()); i = std::max(0, std::min(i, (int)arr->size())); arr->insert(arr->begin() + i, arg(1)); return true; }
+        if (m == "Add" || m == "Push" || m == "Enqueue") { arr->push_back(ItemFor(v, arg(0))); return true; }
+        if (m == "AddRange") {
+            if (auto o = arg(0).AsArray()) { auto copy = *o; for (V& x : copy) x = ItemFor(v, x); arr->insert(arr->end(), copy.begin(), copy.end()); }
+            return true;
+        }
+        // The typed number model (`okayscript script`) panics as the native library does (design note 126): a place
+        // outside the list, and taking from an empty one; the engine's rules let it pass.
+        const bool strict = TypedNumbersOn();
+        if (m == "Insert")   {
+            int i = SafeInt(arg(0).AsFloat());
+            if (strict && (i < 0 || i > (int)arr->size())) IndexPanic(arg(0), arr->size() + 1);
+            i = std::max(0, std::min(i, (int)arr->size())); arr->insert(arr->begin() + i, ItemFor(v, arg(1))); return true;
+        }
         if (m == "Remove")   { int i = find(arg(0)); if (i >= 0) arr->erase(arr->begin() + i); out = V{i >= 0}; return true; }
-        if (m == "RemoveAt") { int i = SafeInt(arg(0).AsFloat()); if (i >= 0 && i < (int)arr->size()) arr->erase(arr->begin() + i); return true; }
+        if (m == "RemoveAt") {   // gives the item taken out
+            int i = SafeInt(arg(0).AsFloat());
+            if (strict && (i < 0 || i >= (int)arr->size())) IndexPanic(arg(0), arr->size());
+            if (i >= 0 && i < (int)arr->size()) { out = (*arr)[(std::size_t)i]; arr->erase(arr->begin() + i); }
+            return true;
+        }
+        if (m == "RemoveLast" || m == "Pop") {   // the last item, taken out
+            if (arr->empty()) {
+                if (strict) throw PanicError(m + " on an empty List", 0);
+                return true;
+            }
+            out = arr->back(); arr->pop_back(); return true;
+        }
+        if (m == "Length" && a.empty()) { out = CountValue<V>(arr->size()); return true; }
         if (m == "Contains") { out = V{find(arg(0)) >= 0}; return true; }
-        if (m == "IndexOf")  { out = V{(float)find(arg(0))}; return true; }
+        if (m == "IndexOf")  {
+            const int i = find(arg(0));
+            if constexpr (HasInt<V>::value) {   // natively a `long?`: Has(the index) or None (design note 214)
+                if (strict) {
+                    const V at = V::Int((std::int64_t)i, IntKind::I64);
+                    out = MakeOptional<V>(i >= 0 ? &at : nullptr);
+                    return true;
+                }
+            }
+            out = V{(float)i};
+            return true;
+        }
+        // the native List's other methods (L-52, design note 214): an item, two items swapped, room kept, a new
+        // length with a value for the new items, every item set, and a copy
+        if ((m == "At" || m == "Get") && a.size() == 1) {   // Get: the item to read (design note 242)
+            const int i = SafeInt(arg(0).AsFloat());
+            if (i < 0 || i >= (int)arr->size()) { if (strict) IndexPanic(arg(0), arr->size()); return true; }
+            out = (*arr)[(std::size_t)i];
+            return true;
+        }
+        if (m == "Swap" && a.size() == 2) {
+            const int i = SafeInt(arg(0).AsFloat()), j = SafeInt(arg(1).AsFloat());
+            if (i < 0 || i >= (int)arr->size()) { if (strict) IndexPanic(arg(0), arr->size()); return true; }
+            if (j < 0 || j >= (int)arr->size()) { if (strict) IndexPanic(arg(1), arr->size()); return true; }
+            std::swap((*arr)[(std::size_t)i], (*arr)[(std::size_t)j]);
+            return true;
+        }
+        if (m == "Reserve" && a.size() == 1) {
+            const int n = SafeInt(arg(0).AsFloat());
+            if (n > 0 && n < (1 << 20)) arr->reserve((std::size_t)n);
+            return true;
+        }
+        if (m == "Resize" && a.size() == 2) {
+            const int n = SafeInt(arg(0).AsFloat());
+            if (n < 0 || n > (1 << 24)) throw RuntimeError("Resize: " + std::to_string(n) + " items is out of range", 0);
+            arr->resize((std::size_t)n, ItemFor(v, arg(1)));
+            return true;
+        }
+        if (m == "Fill" && a.size() == 1) {
+            const V item = ItemFor(v, arg(0));
+            for (V& x : *arr) x = item;
+            return true;
+        }
+        if (m == "Copy" && a.empty()) { out = V::MakeArray(); *out.AsArray() = *arr; return true; }
         if (m == "Clear")    { arr->clear(); return true; }
-        if (m == "Pop")      { if (!arr->empty()) { out = arr->back(); arr->pop_back(); } return true; }
         if (m == "Dequeue")  { if (!arr->empty()) { out = arr->front(); arr->erase(arr->begin()); } return true; }
         if (m == "First")    { if (!arr->empty()) out = arr->front(); return true; }
         if (m == "Last")     { if (!arr->empty()) out = arr->back(); return true; }
-        if (m == "Count")    { out = V{(float)arr->size()}; return true; }
+        if (m == "Count")    { out = CountValue<V>(arr->size()); return true; }
         if (m == "Reverse")  { std::reverse(arr->begin(), arr->end()); return true; }
         if (m == "Sort") {
+            bool tuples = false;   // tuples in order item by item (design note 217)
+            if constexpr (HasInt<V>::value) for (auto& x : *arr) if (auto t = x.AsArray(); t && t->tuple) tuples = true;
+            if (tuples) {
+                std::stable_sort(arr->begin(), arr->end(), [](const V& x, const V& y) {
+                    return x.AsArray() && y.AsArray() && TupleOrder<V>(x, y) < 0; });
+                return true;
+            }
             bool nums = true; for (auto& x : *arr) nums = nums && !x.IsString();
-            std::stable_sort(arr->begin(), arr->end(), [&](const V& x, const V& y) {
-                return nums ? x.AsFloat() < y.AsFloat() : x.AsString() < y.AsString(); });
+            // whole numbers exactly (a long past 2^24 is not a float; an unsigned long by its own order), others as
+            // numbers (design note 224)
+            auto less = [&](const V& x, const V& y) {
+                if (!nums) return x.AsString() < y.AsString();
+                if constexpr (HasInt<V>::value) {
+                    const auto* p = x.IntValuePtr();
+                    const auto* q = y.IntValuePtr();
+                    if (p && q) {
+                        if (p->kind == IntKind::U64 || q->kind == IntKind::U64) return (std::uint64_t)p->v < (std::uint64_t)q->v;
+                        return p->v < q->v;
+                    }
+                    return NumOf(x) < NumOf(y);
+                }
+                return x.AsFloat() < y.AsFloat();
+            };
+            std::stable_sort(arr->begin(), arr->end(), less);
             return true;
         }
         if (m == "ToArray" || m == "ToList" || m == "copy") { out = V::MakeArray(); *out.AsArray() = *arr; return true; }
         // ---- the library's lower-case names ----
-        if (m == "push")     { for (auto& x : a) arr->push_back(x); out = v; return true; }
+        if (m == "push")     { for (auto& x : a) arr->push_back(ItemFor(v, x)); out = v; return true; }
         if (m == "pop")      { if (!arr->empty()) { out = arr->back(); arr->pop_back(); } return true; }
         if (m == "contains") { out = V{find(arg(0)) >= 0}; return true; }
         if (m == "index_of") { out = V{(float)find(arg(0))}; return true; }
@@ -268,7 +412,7 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
             for (int i = st; i < en; ++i) out.AsArray()->push_back((*arr)[(std::size_t)i]);
             return true;
         }
-        if (m == "insert")    { int i = SafeInt(arg(0).AsFloat()); i = std::max(0, std::min(i, (int)arr->size())); arr->insert(arr->begin() + i, arg(1)); return true; }
+        if (m == "insert")    { int i = SafeInt(arg(0).AsFloat()); i = std::max(0, std::min(i, (int)arr->size())); arr->insert(arr->begin() + i, ItemFor(v, arg(1))); return true; }
         if (m == "remove_at") { int i = SafeInt(arg(0).AsFloat()); if (i >= 0 && i < (int)arr->size()) { out = (*arr)[(std::size_t)i]; arr->erase(arr->begin() + i); } return true; }
         if (m == "remove")    { int i = find(arg(0)); if (i >= 0) arr->erase(arr->begin() + i); out = V{i >= 0}; return true; }
         if (m == "clear")     { arr->clear(); return true; }
@@ -284,8 +428,18 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
     }
     if (v.IsMap()) {
         auto mp = v.AsMap(); if (!mp) return false;
-        if (m == "Add" || m == "TryAdd") { auto k = arg(0).AsString(); bool fresh = !mp->count(k); if (fresh) (*mp)[k] = arg(1); out = V{fresh}; return true; }
-        if (m == "ContainsKey") { out = V{mp->count(arg(0).AsString()) > 0}; return true; }
+        if (m == "Name" && a.empty() && mp->count("__enum")) { out = mp->at("name"); return true; }   // design note 142
+        if (m == "Add" || m == "TryAdd") { auto k = arg(0).AsString(); bool fresh = !mp->count(k); if (fresh) (*mp)[k] = ItemFor(v, arg(1)); out = V{fresh}; return true; }
+        // the native Map's names (design note 126): Set adds or changes, Get reads (a panic in the typed number model
+        // when the key is missing, as natively; else nothing), Has and Contains ask, Length() and Count() count
+        if (m == "Set" && a.size() == 2) { (*mp)[arg(0).AsString()] = ItemFor(v, arg(1)); return true; }
+        if (m == "Get" && a.size() == 1) {
+            auto it = mp->find(arg(0).AsString());
+            if (it == mp->end()) { if (TypedNumbersOn()) throw PanicError("the Map has no such key", 0); return true; }
+            out = it->second; return true;
+        }
+        if ((m == "Length" || m == "Count") && a.empty()) { out = CountValue<V>(mp->size()); return true; }
+        if (m == "ContainsKey" || m == "Has" || m == "Contains") { out = V{mp->count(arg(0).AsString()) > 0}; return true; }
         if (m == "ContainsValue") { bool f = false; for (auto& kv : *mp) f = f || ValuesEqual(kv.second, arg(0)); out = V{f}; return true; }
         if (m == "Remove") { out = V{mp->erase(arg(0).AsString()) > 0}; return true; }
         if (m == "Clear")  { mp->clear(); return true; }
@@ -302,7 +456,7 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
         }
         if (m == "has")    { out = V{mp->count(arg(0).AsString()) > 0}; return true; }
         if (m == "get")    { auto it = mp->find(arg(0).AsString()); out = it != mp->end() ? it->second : arg(1); return true; }
-        if (m == "set")    { (*mp)[arg(0).AsString()] = arg(1); out = v; return true; }
+        if (m == "set")    { (*mp)[arg(0).AsString()] = ItemFor(v, arg(1)); out = v; return true; }
         if (m == "remove") { out = V{mp->erase(arg(0).AsString()) > 0}; return true; }
         if (m == "clear")  { mp->clear(); return true; }
         if (m == "copy")   { out = V::MakeMap(); *out.AsMap() = *mp; return true; }

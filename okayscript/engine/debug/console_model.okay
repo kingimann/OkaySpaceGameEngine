@@ -1,0 +1,556 @@
+module engine.debug.console_model
+import okay.text as tx
+import engine.debug.debug_util as du
+
+// The error console's data model in OkayScript (docs/status/okayscript_migration.md, row "Debug, testing and
+// automation"; design note 106 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++
+// engine/src/Debug/ConsoleModel.cpp (okay::ConsoleModel, ParseConsoleSource): the source link found in a message
+// ("[Object: A/B]", "[Asset: file:line]", "file.ext:line:col" anywhere, an OkayScript error's line and column), the
+// "[tag] " category prefix of a Log line, the ring of entries (capacity, pause, pause on error, the seq and frame
+// counters), the filter (level mask, category, text with or without case), rows with repeats collapsed wherever they
+// are, Find and FindAll (wrapping, forward and backward), FormatRow, CopyAll and the counts per level.
+// What differs in form: the C++ asks a clock (a function, or a steady clock) for an entry's time and a thread-local
+// stack (ConsoleSourceScope) for the source that is active; here both are arguments of Add (`now`, `ambient`). The
+// lock, Attach / Detach (Log::sink) and the thread-local stack stay C++.
+// tests/okayscript_compare/interop/debug_console_compare.cpp checks both give the same answers. Written from our own
+// C++ and the C standard's descriptions of atoi and printf's "%.3f"; our own code.
+
+public const int TRACE = 0
+public const int INFO = 1
+public const int WARNING = 2
+public const int ERROR = 3
+
+public const int KIND_NONE = 0
+public const int KIND_OBJECT = 1
+public const int KIND_ASSET = 2
+public const int KIND_SCRIPT = 3
+public const int KIND_GRAPH = 4
+
+// Where a message points (okay::ConsoleSource).
+public struct Source : Copying {
+    public int kind
+    public string path
+    public string guid
+    public string component
+    public string nodeId
+    public int line
+    public int column
+}
+
+public function SourceValid(Source s) -> bool {
+    return s.kind != KIND_NONE && (s.path.Length() > 0 || s.guid.Length() > 0 || s.nodeId.Length() > 0)
+}
+
+// The source's fields as one text for a C caller (debug_console_compare.cpp writes the C++'s the same way): kind,
+// path, guid, component, node id, line, column and "valid" or "-", separated by 0x1f.
+public function SourceText(ref string s, Source src) {
+    s.AppendI64(src.kind as long)
+    s.PushByte(31)
+    s.Append(src.path)
+    s.PushByte(31)
+    s.Append(src.guid)
+    s.PushByte(31)
+    s.Append(src.component)
+    s.PushByte(31)
+    s.Append(src.nodeId)
+    s.PushByte(31)
+    s.AppendI64(src.line as long)
+    s.PushByte(31)
+    s.AppendI64(src.column as long)
+    s.PushByte(31)
+    s.Append(if (SourceValid(src)) "valid" else "-")
+}
+
+public struct Entry : Copying {
+    public unsigned long seq
+    public int level
+    public string category
+    public string message
+    public double timeSec
+    public unsigned long frame
+    public Source source
+}
+
+public struct Row : Copying {
+    public Entry entry
+    public int repeat
+    public unsigned long lastSeq
+    public unsigned long lastFrame
+    public double lastTimeSec
+}
+
+public struct Filter : Copying {
+    public unsigned int levelMask
+    public string category
+    public string text
+    public bool caseSensitive
+}
+public function AllLevels() -> Filter {
+    Filter f = Filter()
+    f.levelMask = 15
+    return f
+}
+
+public struct Counts {
+    public unsigned long trace
+    public unsigned long info
+    public unsigned long warning
+    public unsigned long error
+}
+
+public struct Model : Copying {
+    public List<Entry> ring
+    public unsigned long head
+    public unsigned long cap
+    public unsigned long nextSeq
+    public unsigned long frame
+    public bool paused
+    public unsigned long dropped
+    public bool parsePrefix
+    public Filter filter
+    public bool collapse
+    public bool pauseOnError
+    public bool pauseRequested
+}
+
+public function NewModel(unsigned long capacity) -> Model {
+    Model m = Model()
+    m.cap = capacity
+    m.parsePrefix = true
+    m.filter = AllLevels()
+    m.collapse = true
+    return m
+}
+
+public function LevelBit(int level) -> unsigned int { return (1 as unsigned int) << (level as unsigned int) }
+
+// ---- source references
+
+function IsWs(unsigned char c) -> bool { return c == 32 || c == 9 || c == 13 || c == 10 }
+
+// " \t\r\n" taken off both ends.
+function TrimWs(string_view s) -> string_view {
+    unsigned long a = 0
+    unsigned long b = s.length
+    while (a < b && IsWs(s[a])) { a++ }
+    while (b > a && IsWs(s[b - 1])) { b-- }
+    return s.ByteRange(a, b)
+}
+
+function AllDigits(string_view s) -> bool {
+    if (s.length == 0) { return false }
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] < 48 || s[i] > 57) { return false }
+    }
+    return true
+}
+function Digits(string_view s) -> int {   // at most 9 digits: atoi's value
+    int v = 0
+    for (unsigned long i = 0; i < s.length; i++) { v = v * 10 + ((s[i] - 48) as int) }
+    return v
+}
+function IsTrailing(unsigned char c) -> bool {   // ".,;:)]}"
+    return c == 46 || c == 44 || c == 59 || c == 58 || c == 41 || c == 93 || c == 125
+}
+// The last ':' at or before `at`, or -1.
+function LastColon(string_view s, unsigned long at) -> long {
+    long i = at as long
+    while (i >= 0) {
+        if (s[i as unsigned long] == 58) { return i }
+        i--
+    }
+    return -1
+}
+function IsAlpha(unsigned char c) -> bool { return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) }
+function IsDigit(unsigned char c) -> bool { return c >= 48 && c <= 57 }
+
+struct PathLine {
+    internal string_view path
+    internal int line
+    internal int column
+}
+
+// `path:12` or `path:12:5` where path ends in an extension (at least one letter).
+function SplitPathLine(string_view token, ref PathLine out) -> bool {
+    string_view t = token
+    while (t.length > 0 && IsTrailing(t[t.length - 1])) { t = t.ByteRange(0, t.length - 1) }
+    unsigned long end = t.length
+    int n0 = 0
+    int n1 = 0
+    int n = 0
+    while (n < 2 && end > 0) {
+        long c = LastColon(t, end - 1)
+        if (c <= 0) { break }
+        string_view digits = t.ByteRange((c as unsigned long) + 1, end)
+        if (!AllDigits(digits) || digits.length > 9) { break }
+        if (n == 0) { n0 = Digits(digits) } else { n1 = Digits(digits) }
+        n++
+        end = c as unsigned long
+    }
+    if (n == 0) { return false }
+    string_view p = t.ByteRange(0, end)
+    long dot = tx.FindLast(p, ".")
+    if (dot <= 0 || (dot as unsigned long) + 1 >= p.length) { return false }
+    string_view ext = p.ByteRange((dot as unsigned long) + 1, p.length)
+    if (ext.length > 10) { return false }
+    bool letter = false
+    for (unsigned long i = 0; i < ext.length; i++) {
+        unsigned char c = ext[i]
+        if (!IsAlpha(c) && !IsDigit(c)) { return false }
+        if (IsAlpha(c)) { letter = true }
+    }
+    if (!letter) { return false }
+    out.path = p
+    if (n == 1) {
+        out.line = n0
+        out.column = 0
+    } else {
+        out.line = n1
+        out.column = n0
+    }
+    return true
+}
+
+function IsTokenDelim(unsigned char c) -> bool {
+    return c == 32 || c == 9 || c == 13 || c == 10 || c == 34 || c == 39 || c == 40 || c == 41 || c == 91 || c == 93 ||
+           c == 60 || c == 62 || c == 44 || c == 59 || c == 96 || c == 61
+}
+
+function FindFrom(string_view s, string_view t, unsigned long from) -> long {
+    if (from > s.length) { return -1 }
+    long r = tx.Find(s.ByteRange(from, s.length), t)
+    return if (r < 0) -1 else r + (from as long)
+}
+
+struct TagName {
+    internal string_view[4] names
+}
+
+// The source reference in a message (okay::ParseConsoleSource); kind NONE when there is none.
+public function ParseSource(string_view m) -> Source {
+    Source src = Source()
+    // 1. [Object: A/B] and [Asset: path[:line]] tags (the earliest wins)
+    TagName tags = TagName()
+    tags.names[0] = "object"
+    tags.names[1] = "gameobject"
+    tags.names[2] = "asset"
+    tags.names[3] = "file"
+    string lower = tx.ToLower(m)
+    long bestPos = -1
+    int best = -1
+    for (int t = 0; t < 4; t++) {
+        string key = string("[")
+        key.Append(tags.names[t])
+        key.Append(":")
+        long p = tx.Find(lower, key)
+        while (p >= 0) {
+            long close = FindFrom(m, "]", p as unsigned long)
+            if (close >= 0) {
+                unsigned long a = (p as unsigned long) + key.Length()
+                if (TrimWs(m.ByteRange(a, close as unsigned long)).length > 0) { break }
+            }
+            p = FindFrom(lower, key, (p as unsigned long) + 1)
+        }
+        if (p >= 0 && (bestPos < 0 || p < bestPos)) {
+            bestPos = p
+            best = t
+        }
+    }
+    if (best >= 0) {
+        unsigned long start = (bestPos as unsigned long) + tags.names[best].length + 2
+        long close = FindFrom(m, "]", start)
+        string_view body = TrimWs(m.ByteRange(start, close as unsigned long))
+        src.kind = if (best < 2) KIND_OBJECT else KIND_ASSET
+        src.path = string(body)
+        if (src.kind == KIND_ASSET) {
+            PathLine pl = PathLine()
+            if (SplitPathLine(body, ref pl)) {
+                src.path = string(pl.path)
+                src.line = pl.line
+                src.column = pl.column
+            }
+        }
+        return src
+    }
+    // 2. file.ext:line[:col] anywhere in the text
+    unsigned long i = 0
+    while (i < m.length) {
+        while (i < m.length && IsTokenDelim(m[i])) { i++ }
+        unsigned long s = i
+        while (i < m.length && !IsTokenDelim(m[i])) { i++ }
+        if (i > s) {
+            PathLine pl = PathLine()
+            if (SplitPathLine(m.ByteRange(s, i), ref pl)) {
+                src.kind = KIND_ASSET
+                src.path = string(pl.path)
+                src.line = pl.line
+                src.column = pl.column
+                return src
+            }
+        }
+    }
+    // 3. An OkayScript error the VM logged ("OkayScript: line 3, column 5: ..."): a script source with its line and column.
+    if (tx.StartsWith(m, "OkayScript")) {
+        long at = tx.Find(m, "line ")
+        if (at >= 0) {
+            int line = 0
+            int col = 0
+            unsigned long k = (at as unsigned long) + 5
+            while (k < m.length && IsDigit(m[k])) {
+                line = line *% 10 +% ((m[k] - 48) as int)
+                k++
+            }
+            if (tx.StartsWith(m.ByteRange(k, m.length), ", column ")) {
+                k = k + 9
+                while (k < m.length && IsDigit(m[k])) {
+                    col = col *% 10 +% ((m[k] - 48) as int)
+                    k++
+                }
+            }
+            if (line > 0 && k < m.length && m[k] == 58) {
+                src.kind = KIND_SCRIPT
+                src.line = line
+                src.column = col
+            }
+        }
+    }
+    return src
+}
+
+// A leading `[tag] ` that is a category, not a source reference: the tag and the rest, or false.
+function SplitCategoryPrefix(string_view msg, ref string category, ref string rest) -> bool {
+    if (msg.length < 3 || msg[0] != 91) { return false }
+    long close = tx.Find(msg, "]")
+    if (close < 2 || close > 33) { return false }
+    unsigned long c = close as unsigned long
+    for (unsigned long i = 1; i < c; i++) {
+        unsigned char ch = msg[i]
+        if (!(IsAlpha(ch) || IsDigit(ch) || ch == 95 || ch == 45 || ch == 46)) { return false }
+    }
+    category = string(msg.ByteRange(1, c))
+    unsigned long r = c + 1
+    if (r < msg.length && msg[r] == 32) { r++ }
+    rest = string(msg.ByteRange(r, msg.length))
+    return true
+}
+
+// ---- the ring
+
+function MergeSource(ref Source src, Source extra) {
+    if (extra.kind != KIND_NONE && src.kind == KIND_NONE) {
+        src.kind = extra.kind
+    } else if (extra.kind == KIND_SCRIPT || extra.kind == KIND_GRAPH || extra.kind == KIND_OBJECT) {
+        src.kind = extra.kind
+    }
+    if (extra.path.Length() > 0) { src.path = extra.path.Copy() }
+    if (extra.guid.Length() > 0) { src.guid = extra.guid.Copy() }
+    if (extra.component.Length() > 0) { src.component = extra.component.Copy() }
+    if (extra.nodeId.Length() > 0) { src.nodeId = extra.nodeId.Copy() }
+    if (extra.line != 0) { src.line = extra.line }
+    if (extra.column != 0) { src.column = extra.column }
+}
+
+// Add an entry (ConsoleModel::Add): its source parsed from the message, then `explicitSrc` (when `hasExplicit`) and the
+// active `ambient` source merged in. `now` is the entry's time in seconds.
+public function Add(ref Model m, int level, string_view message, string_view category, bool hasExplicit, Source explicitSrc,
+                    Source ambient, double now) {
+    Source src = ParseSource(message)
+    if (hasExplicit) { MergeSource(ref src, explicitSrc) }
+    if (ambient.kind != KIND_NONE || ambient.guid.Length() > 0 || ambient.nodeId.Length() > 0) { MergeSource(ref src, ambient) }
+    if (m.paused) {
+        m.dropped++
+        return
+    }
+    Entry e = Entry()
+    e.seq = m.nextSeq
+    m.nextSeq++
+    e.level = level
+    e.category = string(category)
+    e.message = string(message)
+    e.timeSec = now
+    e.frame = m.frame
+    e.source = src
+    if (m.ring.Length() < m.cap) {
+        m.ring.Push(e)
+    } else if (m.cap > 0) {
+        m.ring.At(m.head) = e
+        m.head = (m.head + 1) % m.ring.Length()
+    }
+    if (level == ERROR && m.pauseOnError) { m.pauseRequested = true }
+}
+
+// A line from the Log (the sink's path): a leading "[tag] " is the category when parsePrefix is on.
+public function AddFromLog(ref Model m, int level, string_view msg, Source ambient, double now) {
+    string category = string()
+    string rest = string()
+    if (m.parsePrefix && SplitCategoryPrefix(msg, ref category, ref rest)) {
+        Add(ref m, level, rest, category, false, Source(), ambient, now)
+    } else {
+        Add(ref m, level, msg, "", false, Source(), ambient, now)
+    }
+}
+
+public function ConsumePauseRequest(ref Model m) -> bool {
+    bool was = m.pauseRequested
+    m.pauseRequested = false
+    return was
+}
+
+public function Clear(ref Model m) {
+    m.ring = List<Entry>()
+    m.head = 0
+    m.pauseRequested = false
+}
+
+public function SetCapacity(ref Model m, unsigned long capacity) {
+    unsigned long n = m.ring.Length()
+    unsigned long keep = if (n < capacity) n else capacity
+    List<Entry> fresh = List<Entry>()
+    for (unsigned long i = n - keep; i < n; i++) { fresh.Push(m.ring[(m.head + i) % n].Copy()) }
+    m.ring = fresh
+    m.head = 0
+    m.cap = capacity
+}
+
+// Entry `i`, the oldest first.
+public function At(Model m, unsigned long i) -> Entry { return m.ring[(m.head + i) % m.ring.Length()].Copy() }
+
+public function CountLevels(Model m) -> Counts {
+    Counts c = Counts()
+    for (unsigned long i = 0; i < m.ring.Length(); i++) {
+        int l = m.ring[i].level
+        if (l == TRACE) { c.trace++ } else if (l == INFO) { c.info++ } else if (l == WARNING) { c.warning++ } else if (l == ERROR) { c.error++ }
+    }
+    return c
+}
+
+// ---- the view
+
+function TextMatches(Entry e, string_view text, bool cs) -> bool {
+    if (text.length == 0) { return true }
+    return du.Contains(e.message, text, cs) || du.Contains(e.category, text, cs) || du.Contains(e.source.path, text, cs)
+}
+function Passes(Entry e, Filter f) -> bool {
+    if ((f.levelMask & LevelBit(e.level)) == 0) { return false }
+    if (f.category.Length() > 0 && e.category.AsStr() != f.category.AsStr()) { return false }
+    return TextMatches(e, f.text, f.caseSensitive)
+}
+function RowKey(Entry e) -> string {
+    string k = string()
+    k.PushByte((48 + e.level) as unsigned char)
+    k.PushByte(0)
+    k.Append(e.category)
+    k.PushByte(0)
+    k.Append(e.message)
+    return k
+}
+
+// The rows of filter `f`, oldest first; with `collapse` entries with the same level, category and message are one row
+// (where the first one was; the count and the last* fields follow the newest).
+public function RowsWith(Model m, Filter f, bool collapse) -> List<Row> {
+    List<Row> rows = List<Row>()
+    Map<string, unsigned long> byKey = Map<string, unsigned long>()
+    unsigned long n = m.ring.Length()
+    for (unsigned long i = 0; i < n; i++) {
+        ref var e = m.ring.Get((m.head + i) % n)
+        if (!Passes(e, f)) { continue }
+        if (collapse) {
+            string key = RowKey(e)
+            if (byKey.Has(key)) {
+                ref var r = rows.At(byKey.Get(key))
+                r.repeat++
+                r.lastSeq = e.seq
+                r.lastFrame = e.frame
+                r.lastTimeSec = e.timeSec
+                continue
+            }
+            byKey.Set(key, rows.Length())
+        }
+        Row r = Row()
+        r.entry = e.Copy()
+        r.repeat = 1
+        r.lastSeq = e.seq
+        r.lastFrame = e.frame
+        r.lastTimeSec = e.timeSec
+        rows.Push(r)
+    }
+    return rows
+}
+public function Rows(Model m) -> List<Row> { return RowsWith(m, m.filter, m.collapse) }
+
+// The row index (in Rows) of the next row containing `query` from `startRow` on (or back), wrapping; -1 if none.
+public function Find(Model m, string_view query, unsigned long startRow0, bool forward, bool caseSensitive) -> long {
+    if (query.length == 0) { return -1 }
+    List<Row> rows = Rows(m)
+    unsigned long n = rows.Length()
+    if (n == 0) { return -1 }
+    unsigned long startRow = startRow0
+    if (startRow >= n) { startRow = if (forward) 0 else n - 1 }
+    for (unsigned long k = 0; k < n; k++) {
+        unsigned long i = if (forward) (startRow + k) % n else (startRow + n - (k % n)) % n
+        if (TextMatches(rows[i].entry, query, caseSensitive)) { return i as long }
+    }
+    return -1
+}
+
+public function FindAll(Model m, string_view query, bool caseSensitive) -> List<unsigned long> {
+    List<unsigned long> out = List<unsigned long>()
+    if (query.length == 0) { return out }
+    List<Row> rows = Rows(m)
+    for (unsigned long i = 0; i < rows.Length(); i++) {
+        if (TextMatches(rows[i].entry, query, caseSensitive)) { out.Push(i) }
+    }
+    return out
+}
+
+public function LevelName(int l) -> string_view {
+    if (l == TRACE) { return "TRACE" }
+    if (l == WARNING) { return "WARN" }
+    if (l == ERROR) { return "ERROR" }
+    return "INFO"
+}
+
+// `[12.345s f60] ERROR [net] message (x3)`
+public function FormatRow(Row row) -> string {
+    string out = string("[")
+    out.AppendFixed(row.entry.timeSec, 3)
+    out.Append("s f")
+    out.AppendU64(row.entry.frame)
+    out.Append("] ")
+    out.Append(LevelName(row.entry.level))
+    out.PushByte(32)
+    if (row.entry.category.Length() > 0) {
+        out.PushByte(91)
+        out.Append(row.entry.category)
+        out.Append("] ")
+    }
+    out.Append(row.entry.message)
+    if (row.repeat > 1) {
+        out.Append(" (x")
+        out.AppendI64(row.repeat as long)
+        out.Append(")")
+    }
+    return out
+}
+
+// The rows of the current view, one per line; with visibleOnly false every stored entry, uncollapsed, unfiltered.
+public function CopyAll(Model m, bool visibleOnly) -> string {
+    string out = string()
+    if (visibleOnly) {
+        List<Row> rows = Rows(m)
+        for (unsigned long i = 0; i < rows.Length(); i++) {
+            out.Append(FormatRow(rows[i]))
+            out.PushByte(10)
+        }
+    } else {
+        unsigned long n = m.ring.Length()
+        for (unsigned long i = 0; i < n; i++) {
+            Row r = Row()
+            r.entry = m.ring[(m.head + i) % n].Copy()
+            r.repeat = 1
+            out.Append(FormatRow(r))
+            out.PushByte(10)
+        }
+    }
+    return out
+}

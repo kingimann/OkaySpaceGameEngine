@@ -1,0 +1,1 @@
+bad/const_array_ref_local.okay:9:17: error OS2022: `K` is a constant array: `ref` cannot name a place in it (copy it into a variable to change the copy: `var t = K`)

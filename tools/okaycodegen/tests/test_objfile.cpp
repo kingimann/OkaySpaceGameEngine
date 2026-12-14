@@ -107,10 +107,11 @@ int main() {
     check("executable made", !exe.empty() && error.empty(), error);
     if (exe.size() >= 120) {
         check("executable e_type ET_EXEC", rd(exe, 16, 2) == 2 && rd(exe, 18, 2) == 62);
-        // One program header (e_phoff 64, e_phnum 1): PT_LOAD (1), flags RWX (7), at 0x400000.
+        // One program header (e_phoff 64, e_phnum 1): PT_LOAD (1), flags RWX (7), at 0x400000, over the loaded bytes;
+        // the section table (.text and .data, so strip keeps them) follows it in the file.
         check("executable program header", rd(exe, 32, 8) == 64 && rd(exe, 56, 2) == 1 && rd(exe, 64, 4) == 1 &&
                                                rd(exe, 68, 4) == 7 && rd(exe, 80, 8) == 0x400000 &&
-                                               rd(exe, 96, 8) == exe.size());
+                                               rd(exe, 96, 8) <= exe.size() && rd(exe, 40, 8) >= rd(exe, 96, 8));
         std::uint64_t entry = rd(exe, 24, 8);
         check("executable entry inside the image", entry > 0x400000 + 120 && entry < 0x400000 + exe.size());
         check("executable runs, exit 42", runFile(exe) == 42);

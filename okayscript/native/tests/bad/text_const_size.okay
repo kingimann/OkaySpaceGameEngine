@@ -1,0 +1,4 @@
+// Design note 150: a text constant is not a number, so it is no array size. OS2020.
+const string_view NAME = "hero"
+long[NAME] slots
+print(slots[0])

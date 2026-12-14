@@ -32,7 +32,7 @@ namespace okay {
 /// copy that ends with Lifetime, Projectile3D or `Scene::Despawn` goes back to the pool and the next spawn reuses it
 /// (reset to a fresh copy of the template, see ObjectPool). A copy destroyed any other way is simply gone, as without
 /// the pool. Waves of bullets, sparks and pickups do not make garbage or hitch.
-class Spawner : public Behaviour {
+class Spawner final : public Behaviour {
 public:
     std::string templateName;       // object to clone (takes priority)
     std::string prefabPath;         // or a .okayprefab file when no template is set

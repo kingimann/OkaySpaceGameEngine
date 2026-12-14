@@ -1,0 +1,8 @@
+module math_gamma_of_int
+import okay.math
+
+// design note 180: Erf, Erfc, Gamma and LogGamma take float or double only, like Sqrt (no int version: write 5.0)
+function main() {
+    int n = 5
+    print(math.Gamma(n))
+}

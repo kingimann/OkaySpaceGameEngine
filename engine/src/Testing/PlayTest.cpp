@@ -1,6 +1,12 @@
 #include "okay/Testing/PlayTest.hpp"
 
 #include "okay/Core/Game.hpp"
+#include "okay/Audio/AudioMixer.hpp"
+#include "okay/Components/Traversal.hpp"
+#include "okay/Core/SaveData.hpp"
+#include "okay/Input/Gestures.hpp"
+#include "okay/Platform/Steam/Steam.hpp"
+#include "okay/VisualScript/VsVariables.hpp"
 #include "okay/Core/Random.hpp"
 #include "okay/Core/Time.hpp"
 #include "okay/Input/Input.hpp"
@@ -437,5 +443,32 @@ void EventProbe::OnCollisionExit3D(const Collision3D& c) { events.push_back(Entr
 void EventProbe::OnTriggerEnter3D(Collider3D* o) { events.push_back(Entry("trigger_enter", OwnerOf(o))); }
 void EventProbe::OnTriggerStay3D(Collider3D* o) { events.push_back(Entry("trigger_stay", OwnerOf(o))); }
 void EventProbe::OnTriggerExit3D(Collider3D* o) { events.push_back(Entry("trigger_exit", OwnerOf(o))); }
+
+void ResetProcessState() {
+    Time::SetTimeScale(1.0f);
+    Time::CancelHitStop();
+    Game::CancelQuit();
+    for (const std::string& r : Game::PauseReasons()) Game::ClearPause(r);
+    AudioMixer::masterVolume = 1.0f; AudioMixer::muted = false;
+    for (int i = 0; i < (int)AudioGroup::Count; ++i) { AudioMixer::groupVolume[i] = 1.0f; AudioMixer::groupMuted[i] = false; }
+    AudioMixer::duckMusicUnderVoice = false; AudioMixer::duckLevel = 0.35f;   // the mixer's own starting values
+    Steam::Shutdown();
+    vs::GlobalVariables().clear();
+    Save::Clear();
+    TraverseJobs().clear(); HangPoints().clear(); HangEdges().clear(); HangGravity().clear();
+    LiftAllFingers();
+}
+
+void LiftAllFingers() {
+    std::vector<long long> ids;
+    std::vector<Vec2> at;
+    for (int i = 0; i < Input::TouchCount(); ++i) {
+        ids.push_back(Input::GetTouch(i).id);
+        at.push_back(Input::GetTouch(i).position);
+    }
+    for (std::size_t i = 0; i < ids.size(); ++i) Input::FeedTouch(ids[i], 2, at[i]);
+    Input::ClearTypedText();
+    Gestures::Reset();
+}
 
 } // namespace okay::testing

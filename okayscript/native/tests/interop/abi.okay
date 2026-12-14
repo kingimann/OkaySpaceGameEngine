@@ -3,12 +3,14 @@ module abi
 // Scalars, structs of every System V class, results in registers and through the hidden pointer, more arguments than
 // registers, and calls back into C. The C++ side (abi.cpp) declares the same functions and checks every answer.
 
-struct Vec3 { public float x; public float y; public float z }           // 12 bytes: two SSE eightbytes (xmm, xmm)
-struct Pair { public long a; public long b }                   // 16 bytes: two INTEGER eightbytes (rax, rdx)
-struct Mixed { public int n; public float w; public double d }           // 16 bytes: INTEGER (n and w share it), then SSE
-struct FirstFloat { public double d; public int n }             // 16 bytes: SSE, then INTEGER
-struct Big { public long a; public long b; public long c; public double d }      // 32 bytes: MEMORY
-struct Small { public unsigned char a; public bool b; public short c }           // 4 bytes: one INTEGER eightbyte
+// @c_layout (design note 122): the compiler checks that each struct has C's layout and only fields C has; abi.cpp
+// declares the same structs.
+@c_layout struct Vec3 { public float x; public float y; public float z }           // 12 bytes: two SSE eightbytes (xmm, xmm)
+@c_layout struct Pair { public long a; public long b }                   // 16 bytes: two INTEGER eightbytes (rax, rdx)
+@c_layout struct Mixed { public int n; public float w; public double d }           // 16 bytes: INTEGER (n and w share it), then SSE
+@c_layout struct FirstFloat { public double d; public int n }             // 16 bytes: SSE, then INTEGER
+@c_layout struct Big { public long a; public long b; public long c; public double d }      // 32 bytes: MEMORY
+@c_layout struct Small { public unsigned char a; public bool b; public short c }           // 4 bytes: one INTEGER eightbyte
 
 extern "C" {
     function host_add(int a, int b) -> int

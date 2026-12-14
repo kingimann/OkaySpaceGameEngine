@@ -1,0 +1,214 @@
+module engine.debug.console_model_c
+import okay.mem
+import okay.math
+import engine.debug.console_model as cm
+import engine.okayinput.text_bytes as tb
+
+// The C interface of console_model.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`. The
+// model is a handle that also holds the two sources the next Add uses (the explicit one and the active, "ambient" one,
+// which the C++ takes from a ConsoleSourceScope). Text in is a pointer and a count, text out a buffer and its room (the
+// whole length returned). Rows, entries and sources come out as debug_console_compare.cpp writes the C++'s: fields
+// separated by 0x1f, rows ended by 0x1e; a time as its 16 hex digits.
+//   okay_debug_console_new(capacity) -> uint64_t, free(h), source(h, which, kind, path, guid, component, nodeId, line,
+//   column), add(h, level, message, category, useExplicit, now), add_log(h, level, message, now), parse_prefix(h, on),
+//   set_frame(h, f), next_frame(h), frame(h), paused(h, on), dropped(h), pause_on_error(h, on), pause_requested(h),
+//   consume_pause(h), clear(h), capacity(h, n), size(h), total(h), counts(h, out), filter(h, mask, category, text, cs),
+//   collapse(h, on), rows(h, out), rows_with(h, mask, category, text, cs, collapse, out), entries(h, out),
+//   find(h, query, start, forward, cs) -> int64_t, find_all(h, query, cs, out), copy_all(h, visibleOnly, out),
+//   parse_source(message, out)
+// Our own code.
+
+struct Handle {
+    internal cm.Model m
+    internal cm.Source explicitSrc
+    internal cm.Source ambient
+}
+
+function New(unsigned long capacity) -> unsigned long {
+    unsafe {
+        ptr<Handle> h = mem.Alloc(SizeOf<Handle>()) as ptr<Handle>
+        *h = Handle()
+        (*h).m = cm.NewModel(capacity)
+        return h as unsigned long
+    }
+}
+function Free(unsigned long h) {
+    if (h == 0) { return }
+    unsafe {
+        ptr<Handle> p = h as ptr<Handle>
+        Handle t = *p   // moved out: cleaned up when this function ends
+        mem.Free(p as ptr<unsigned char>, SizeOf<Handle>())
+    }
+}
+unsafe function P(unsigned long h) -> ptr<Handle> { return h as ptr<Handle> }
+
+function SetSource(unsigned long h, int which, int kind, unsigned char[] path, unsigned char[] guid, unsigned char[] component,
+                   unsigned char[] nodeId, int line, int column) {
+    cm.Source s = cm.Source()
+    s.kind = kind
+    s.path = tb.FromC(path)
+    s.guid = tb.FromC(guid)
+    s.component = tb.FromC(component)
+    s.nodeId = tb.FromC(nodeId)
+    s.line = line
+    s.column = column
+    unsafe {
+        if (which == 0) { (*P(h)).explicitSrc = s } else { (*P(h)).ambient = s }
+    }
+}
+function Add(unsigned long h, int level, unsigned char[] message, unsigned char[] category, bool useExplicit, double now) {
+    unsafe {
+        cm.Source ex = (*P(h)).explicitSrc.Copy()
+        cm.Source am = (*P(h)).ambient.Copy()
+        cm.Add(ref (*P(h)).m, level, tb.FromC(message), tb.FromC(category), useExplicit, ex, am, now)
+    }
+}
+function AddLog(unsigned long h, int level, unsigned char[] message, double now) {
+    unsafe {
+        cm.Source am = (*P(h)).ambient.Copy()
+        cm.AddFromLog(ref (*P(h)).m, level, tb.FromC(message), am, now)
+    }
+}
+function ParsePrefix(unsigned long h, bool on) { unsafe { (*P(h)).m.parsePrefix = on } }
+function SetFrame(unsigned long h, unsigned long f) { unsafe { (*P(h)).m.frame = f } }
+function NextFrame(unsigned long h) { unsafe { (*P(h)).m.frame++ } }
+function Frame(unsigned long h) -> unsigned long { unsafe { return (*P(h)).m.frame } }
+function Paused(unsigned long h, bool on) { unsafe { (*P(h)).m.paused = on } }
+function Dropped(unsigned long h) -> unsigned long { unsafe { return (*P(h)).m.dropped } }
+function PauseOnError(unsigned long h, bool on) { unsafe { (*P(h)).m.pauseOnError = on } }
+function PauseRequested(unsigned long h) -> bool { unsafe { return (*P(h)).m.pauseRequested } }
+function ConsumePause(unsigned long h) -> bool { unsafe { return cm.ConsumePauseRequest(ref (*P(h)).m) } }
+function Clear(unsigned long h) { unsafe { cm.Clear(ref (*P(h)).m) } }
+function Capacity(unsigned long h, unsigned long n) { unsafe { cm.SetCapacity(ref (*P(h)).m, n) } }
+function Size(unsigned long h) -> unsigned long { unsafe { return (*P(h)).m.ring.Length() } }
+function Total(unsigned long h) -> unsigned long { unsafe { return (*P(h)).m.nextSeq } }
+function CountsText(unsigned long h, unsigned char[] out) -> unsigned long {
+    cm.Counts c = cm.Counts()
+    unsafe { c = cm.CountLevels((*P(h)).m) }
+    string s = string()
+    s.AppendU64(c.trace)
+    s.PushByte(32)
+    s.AppendU64(c.info)
+    s.PushByte(32)
+    s.AppendU64(c.warning)
+    s.PushByte(32)
+    s.AppendU64(c.error)
+    return tb.ToC(s, out)
+}
+function MakeFilter(unsigned int mask, unsigned char[] category, unsigned char[] text, bool cs) -> cm.Filter {
+    cm.Filter f = cm.Filter()
+    f.levelMask = mask
+    f.category = tb.FromC(category)
+    f.text = tb.FromC(text)
+    f.caseSensitive = cs
+    return f
+}
+function SetFilter(unsigned long h, unsigned int mask, unsigned char[] category, unsigned char[] text, bool cs) {
+    unsafe { (*P(h)).m.filter = MakeFilter(mask, category, text, cs) }
+}
+function Collapse(unsigned long h, bool on) { unsafe { (*P(h)).m.collapse = on } }
+
+function Sep(ref string s) { s.PushByte(31) }
+function Hex(ref string s, double v) { s.AppendHex(math.Bits(v), 16) }
+function EntryText(ref string s, cm.Entry e) {
+    s.AppendU64(e.seq)
+    Sep(ref s)
+    s.AppendI64(e.level as long)
+    Sep(ref s)
+    s.Append(e.category)
+    Sep(ref s)
+    s.Append(e.message)
+    Sep(ref s)
+    cm.SourceText(ref s, e.source)
+    Sep(ref s)
+    Hex(ref s, e.timeSec)
+    Sep(ref s)
+    s.AppendU64(e.frame)
+}
+function RowsText(List<cm.Row> rows) -> string {
+    string s = string()
+    for (unsigned long i = 0; i < rows.Length(); i++) {
+        ref var r = rows.Get(i)
+        EntryText(ref s, r.entry)
+        Sep(ref s)
+        s.AppendI64(r.repeat as long)
+        Sep(ref s)
+        s.AppendU64(r.lastSeq)
+        Sep(ref s)
+        s.AppendU64(r.lastFrame)
+        Sep(ref s)
+        Hex(ref s, r.lastTimeSec)
+        s.PushByte(30)
+    }
+    return s
+}
+function RowsOut(unsigned long h, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(RowsText(cm.Rows((*P(h)).m)), out) }
+}
+function RowsWith(unsigned long h, unsigned int mask, unsigned char[] category, unsigned char[] text, bool cs, bool collapse,
+                  unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(RowsText(cm.RowsWith((*P(h)).m, MakeFilter(mask, category, text, cs), collapse)), out) }
+}
+function Entries(unsigned long h, unsigned char[] out) -> unsigned long {
+    string s = string()
+    unsafe {
+        ref var m = (*P(h)).m
+        for (unsigned long i = 0; i < m.ring.Length(); i++) {
+            EntryText(ref s, cm.At(m, i))
+            s.PushByte(30)
+        }
+    }
+    return tb.ToC(s, out)
+}
+function Find(unsigned long h, unsigned char[] query, unsigned long start, bool forward, bool cs) -> long {
+    unsafe { return cm.Find((*P(h)).m, tb.FromC(query), start, forward, cs) }
+}
+function FindAll(unsigned long h, unsigned char[] query, bool cs, unsigned char[] out) -> unsigned long {
+    List<unsigned long> all = List<unsigned long>()
+    unsafe { all = cm.FindAll((*P(h)).m, tb.FromC(query), cs) }
+    string s = string()
+    for (unsigned long i = 0; i < all.Length(); i++) {
+        s.AppendU64(all[i])
+        s.PushByte(32)
+    }
+    return tb.ToC(s, out)
+}
+function CopyAll(unsigned long h, bool visibleOnly, unsigned char[] out) -> unsigned long {
+    unsafe { return tb.ToC(cm.CopyAll((*P(h)).m, visibleOnly), out) }
+}
+function ParseSourceText(unsigned char[] message, unsigned char[] out) -> unsigned long {
+    string s = string()
+    cm.SourceText(ref s, cm.ParseSource(tb.FromC(message)))
+    return tb.ToC(s, out)
+}
+
+export "C" "okay_debug_console_" {
+    new = New
+    free = Free
+    source = SetSource
+    add = Add
+    add_log = AddLog
+    parse_prefix = ParsePrefix
+    set_frame = SetFrame
+    next_frame = NextFrame
+    frame = Frame
+    paused = Paused
+    dropped = Dropped
+    pause_on_error = PauseOnError
+    pause_requested = PauseRequested
+    consume_pause = ConsumePause
+    clear = Clear
+    capacity = Capacity
+    size = Size
+    total = Total
+    counts = CountsText
+    filter = SetFilter
+    collapse = Collapse
+    rows = RowsOut
+    rows_with = RowsWith
+    entries = Entries
+    find = Find
+    find_all = FindAll
+    copy_all = CopyAll
+    parse_source = ParseSourceText
+}

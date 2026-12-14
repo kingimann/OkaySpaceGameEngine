@@ -17,6 +17,7 @@
 #include "okay/Backend/SupabaseRoutes.hpp"
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/Privacy.hpp"
+#include <cstdint>
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -30,18 +31,18 @@ namespace okay {
 struct AdminUser {
     std::string id, username, display, avatar;
     bool verified = false, online = false;
-    long lastSeen = 0, joined = 0;
+    std::int64_t lastSeen = 0, joined = 0;
     std::vector<std::string> badges;       // admin, staff, moderator, developer, beta, partner
     bool banned = false;                   // an active site ban
-    std::string banReason; long banUntil = 0;   // 0 = permanent
+    std::string banReason; std::int64_t banUntil = 0;   // 0 = permanent
 };
-struct AdminBan { std::string userId, username, reason; long until = 0, when = 0; };
-struct AdminLogEntry { std::string actor, action, target, detail; long when = 0; };
+struct AdminBan { std::string userId, username, reason; std::int64_t until = 0, when = 0; };
+struct AdminLogEntry { std::string actor, action, target, detail; std::int64_t when = 0; };
 struct AdminStats {
     bool ok = false;
-    long players = 0, newWeek = 0, onlineNow = 0, banned = 0, staff = 0, threadsWeek = 0, items = 0, pending = 0;
+    std::int64_t players = 0, newWeek = 0, onlineNow = 0, banned = 0, staff = 0, threadsWeek = 0, items = 0, pending = 0;
 };
-struct MyBanInfo { bool banned = false; std::string reason; long until = 0; };
+struct MyBanInfo { bool banned = false; std::string reason; std::int64_t until = 0; };
 
 class Admin {
 public:
@@ -52,7 +53,7 @@ public:
         auto r = acct_.Api("/rest/v1/rpc/my_role_rank", "POST", "{}");
         if (!r.ok) return -1;
         std::string t = r.body; t.erase(std::remove_if(t.begin(), t.end(), [](char c) { return !std::isdigit((unsigned char)c); }), t.end());
-        return t.empty() ? 0 : std::atoi(t.c_str());
+        return t.empty() ? 0 : okay::numparse::Atoi(t.c_str());
     }
     static int RankOf(const std::vector<std::string>& badges) {
         int r = 0;
@@ -67,7 +68,7 @@ public:
         if (!r.ok) return s;
         auto o = SplitObjects(r.body);
         if (o.empty()) return s;
-        auto n = [&](const char* k) { return std::atol(Field(o[0], k).c_str()); };
+        auto n = [&](const char* k) { return okay::numparse::Atol(Field(o[0], k).c_str()); };
         s.ok = true;
         s.players = n("players"); s.newWeek = n("new_week"); s.onlineNow = n("online_now"); s.banned = n("banned");
         s.staff = n("staff"); s.threadsWeek = n("threads_week"); s.items = n("items"); s.pending = n("pending");
@@ -108,19 +109,19 @@ public:
         return acct_.Api("/rest/v1/profiles?id=eq." + Url(uid), "PATCH", on ? "{\"verified\":true}" : "{\"verified\":false}").ok;
     }
     /// Ban for `hours` (0 = permanent). Replaces an existing ban.
-    bool Ban(const std::string& uid, const std::string& reason, long hours) {
+    bool Ban(const std::string& uid, const std::string& reason, std::int64_t hours) {
         // the gateway takes one line of at most 300 characters and at most ten years
         std::string line;
         for (char c : reason) line += (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) ? ' ' : c;
         if (line.size() > 300) line.resize(300);
         while (!line.empty() && (static_cast<unsigned char>(line.back()) & 0xC0) == 0x80) line.pop_back();   // no cut UTF-8 tail
         if (!line.empty() && (static_cast<unsigned char>(line.back()) & 0xC0) == 0xC0) line.pop_back();
-        const long h = hours < 0 ? 0 : hours > 87600 ? 87600 : hours;
+        const std::int64_t h = hours < 0 ? 0 : hours > 87600 ? 87600 : hours;
         const int g = GatewayPost("admin/users/ban", "{\"user_id\":" + JStr(uid) + ",\"reason\":" + JStr(line) + ",\"hours\":" +
                                                      std::to_string(h) + "}");
         if (g >= 0) return g == 1;
         std::string until = "null";
-        if (hours > 0) until = JStr(IsoAt((long)std::time(nullptr) + hours * 3600));
+        if (hours > 0) until = JStr(IsoAt((std::int64_t)std::time(nullptr) + hours * 3600));
         return acct_.Api("/rest/v1/site_bans?on_conflict=user_id", "POST",
                          "{\"user_id\":" + JStr(uid) + ",\"reason\":" + JStr(reason) + ",\"until\":" + until + "}",
                          "Prefer: resolution=merge-duplicates").ok;
@@ -135,7 +136,7 @@ public:
         auto r = acct_.Api("/rest/v1/site_bans?select=user_id,reason,until,created_at&order=created_at.desc&limit=200", "GET");
         if (!r.ok) return out;
         std::vector<std::string> ids;
-        const long now = (long)std::time(nullptr);
+        const std::int64_t now = (std::int64_t)std::time(nullptr);
         for (const auto& o : SplitObjects(r.body)) {
             AdminBan b; b.userId = Field(o, "user_id"); b.reason = Field(o, "reason");
             b.until = ParseIso(Field(o, "until")); b.when = ParseIso(Field(o, "created_at"));
@@ -167,7 +168,7 @@ public:
         auto o = SplitObjects(r.body);
         if (o.empty()) return m;
         m.until = ParseIso(Field(o[0], "until"));
-        if (m.until > 0 && m.until <= (long)std::time(nullptr)) return m;   // expired
+        if (m.until > 0 && m.until <= (std::int64_t)std::time(nullptr)) return m;   // expired
         m.banned = true; m.reason = Field(o[0], "reason");
         return m;
     }
@@ -218,10 +219,10 @@ private:
             for (auto& u : us) if (u.id == id) u.badges.push_back(b);
         }
         auto rs = acct_.Api("/rest/v1/site_bans?select=user_id,reason,until&user_id=in.(" + in + ")", "GET");
-        const long now = (long)std::time(nullptr);
+        const std::int64_t now = (std::int64_t)std::time(nullptr);
         if (rs.ok) for (const auto& o : SplitObjects(rs.body)) {
             const std::string id = Field(o, "user_id");
-            const long until = ParseIso(Field(o, "until"));
+            const std::int64_t until = ParseIso(Field(o, "until"));
             if (until > 0 && until <= now) continue;
             for (auto& u : us) if (u.id == id) { u.banned = true; u.banReason = Field(o, "reason"); u.banUntil = until; }
         }
@@ -251,7 +252,7 @@ private:
         }
         return o;
     }
-    static std::string IsoAt(long t) {
+    static std::string IsoAt(std::int64_t t) {
         std::time_t tt = (std::time_t)t; std::tm g{};
 #if defined(_WIN32)
         gmtime_s(&g, &tt);
@@ -261,16 +262,8 @@ private:
         char b[32]; std::strftime(b, sizeof(b), "%Y-%m-%dT%H:%M:%SZ", &g);
         return b;
     }
-    static long ParseIso(const std::string& ls) {
-        if (ls.size() < 19) return 0;
-        std::tm tm{};
-        if (std::sscanf(ls.c_str(), "%d-%d-%dT%d:%d:%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min, &tm.tm_sec) != 6) return 0;
-        tm.tm_year -= 1900; tm.tm_mon -= 1;
-#if defined(_WIN32)
-        return (long)_mkgmtime(&tm);
-#else
-        return (long)timegm(&tm);
-#endif
+    static std::int64_t ParseIso(const std::string& ls) {
+        return (std::int64_t)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
     }
     static std::vector<std::string> SplitObjects(const std::string& json) {
         std::vector<std::string> out; int depth = 0; std::size_t start = std::string::npos;

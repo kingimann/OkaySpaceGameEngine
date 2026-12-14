@@ -1,0 +1,50 @@
+PING: PONG
+GET greeting: "hello"
+GET missing: None
+binary value with CR LF, a command, 0 and 255 back the same: true
+greeting still there (no FLUSHALL ran): true
+1 MB value back the same: true
+SET EX 100, TTL in 1..100: true
+TTL greeting (no expiry): -1, TTL missing: -2
+EXPIRE greeting 50: true, EXPIRE missing: false
+INCR n: 1, INCRBY n 41: 42, INCRBY n -2: 40
+DEL n: 1, DEL n again: 0, EXISTS n: false
+HSET h name ann: true, HSET h name bea: false
+HGET h name: "bea", HGET h none: None
+  name = bea
+  age = 7
+RPUSH l b: 1, RPUSH l c: 2, LPUSH l a: 3
+LRANGE l 0 -1: [a, b, c], LRANGE l -2 -1: [b, c]
+LPOP l: "a", RPOP l: "c", RPOP l: "b", RPOP l: None
+SADD s x: true, SADD s y: true, SADD s x: false
+SMEMBERS s (sorted): [x, y], SISMEMBER s y: true, z: false
+LPUSH on a string: Query WRONGTYPE
+an unknown command: Query ERR
+INCR on text: Query ERR
+still usable after errors: PONG
+pipeline: 101 replies, the 100th :100, the last true
+MULTI SET INCRBY GET EXEC: +OK :15 "15"
+EXEC after another client changed a watched key: aborted, t = "changed"
+after DISCARD t = "changed"
+a wrong command inside MULTI: Query ERR
+EXEC: Query EXECABORT
+GET greeting in database 4: None
+subscribed: 3
+PUBLISH news: 1 receiver, PUBLISH weather.rain: 1
+  message  news first
+  pmessage weather.* weather.rain wet
+nothing within 100 ms: true
+after UNSUBSCRIBE: 1
+after PUNSUBSCRIBE: 0, PING: PONG
+HELLO 3: a map with proto 3: true, protocol 3
+HGETALL h over RESP3: 2 fields
+SMEMBERS over RESP3: ~[]
+ZSCORE (a double): ,1.5
+GET missing (RESP3 null): (nil)
+RESP3 subscriber, PING while subscribed: PONG
+PUBLISH live: 1
+  message live pushed
+PING without AUTH: Query NOAUTH
+AUTH wrong: Query WRONGPASS
+AUTH right, PING: PONG
+AUTH default s3cret: OK

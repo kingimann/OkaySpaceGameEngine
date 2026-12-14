@@ -1,0 +1,6 @@
+module greeting
+
+/// The greeting for `who`: "Hello, <who>!".
+public function Hello(string_view who) -> string {
+    return $"Hello, {who}!"
+}

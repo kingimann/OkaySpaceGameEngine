@@ -1,0 +1,14 @@
+enum Oops { Bad }
+
+// `F(x) catch v` takes a thrown error, never a panic (design note 182)
+function Risky(long n) -> long throws Oops {
+    if (n < 0) {
+        throw Oops.Bad
+    }
+    if (n == 0) {
+        panic("zero is not allowed")
+    }
+    return n * 2
+}
+print(Risky(-1) catch 7)
+print(Risky(0) catch 9)

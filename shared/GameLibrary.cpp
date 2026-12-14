@@ -1,6 +1,7 @@
 // The game library (GameLibrary.hpp). Moved out of launcher/main.cpp (FindScenes, FindWebGames, ExportInfoOf, ExportBytes,
 // GameTitleFromPath, CommunityItemRoot, the history's launcher.cfg keys, LoadPlaytime and the Play page's list) so the launcher
 // and OkayConsole share one copy. Our own code.
+#include <cstdint>
 #include "GameLibrary.hpp"
 #include "okay/Core/BuildPipeline.hpp"   // okay::buildpipe::ManifestVersionNear: an export's version
 #include "okay/AntiCheat/AntiCheatIntegrity.hpp"   // okayac::CheckLaunch, ParseMode: the anti-cheat check before a game starts
@@ -126,7 +127,7 @@ bool ApplyHistoryPref(const std::string& k, const std::string& v, History& h) {
         if (a != std::string::npos && b != std::string::npos) {
             PlayStat st; std::string path = v.substr(b + 1);
             try { st.count = std::stoi(v.substr(0, a)); } catch (...) {}
-            try { st.last = std::stol(v.substr(a + 1, b - a - 1)); } catch (...) {}
+            try { st.last = std::stoll(v.substr(a + 1, b - a - 1)); } catch (...) {}
             if (!path.empty()) h.stats[path] = st;
         }
         return true;
@@ -169,13 +170,13 @@ std::vector<okay::PlaytimeEntry> PlaytimeFromText(const std::string& text) {
         while (std::getline(ss, t, '|')) parts.push_back(t);
         if (parts.size() < 3 || parts[0].empty()) continue;
         okay::PlaytimeEntry e; e.key = parts[0]; e.title = parts[1];
-        e.seconds = std::atol(parts[2].c_str()); e.lastPlayed = parts.size() > 3 ? std::atol(parts[3].c_str()) : 0;
+        e.seconds = std::atoll(parts[2].c_str()); e.lastPlayed = parts.size() > 3 ? std::atoll(parts[3].c_str()) : 0;
         out.push_back(e);
     }
     return out;
 }
 
-void RecordPlay(History& h, const std::string& path, long now) {
+void RecordPlay(History& h, const std::string& path, std::int64_t now) {
     auto it = std::find(h.recent.begin(), h.recent.end(), path);
     if (it != h.recent.end()) h.recent.erase(it);
     h.recent.insert(h.recent.begin(), path);
@@ -195,14 +196,14 @@ bool MergeHistory(History& mine, const History& disk) {
     // The recent list: both lists' games, the one played last first (a game with no time keeps its place after them).
     std::vector<std::string> all = mine.recent;
     for (const std::string& p : disk.recent) if (std::find(all.begin(), all.end(), p) == all.end()) { all.push_back(p); changed = true; }
-    auto lastOf = [&](const std::string& p) { auto f = mine.stats.find(p); return f == mine.stats.end() ? 0L : f->second.last; };
+    auto lastOf = [&](const std::string& p) { auto f = mine.stats.find(p); return f == mine.stats.end() ? std::int64_t{0} : f->second.last; };
     std::stable_sort(all.begin(), all.end(), [&](const std::string& a, const std::string& b) { return lastOf(a) > lastOf(b); });
     if (all.size() > 16) all.resize(16);
     if (all != mine.recent) { mine.recent = all; changed = true; }
     return changed;
 }
 
-bool RecordPlayInFile(const fs::path& launcherCfg, const std::string& path, long now) {
+bool RecordPlayInFile(const fs::path& launcherCfg, const std::string& path, std::int64_t now) {
     // Under launcher.cfg's lock (shared/FileLock.hpp): the launcher's SavePrefs takes the same one, so neither loses the other's write.
     return okayfile::RewriteLocked(launcherCfg, [&](std::string& text) {
         History h = HistoryFromText(text);
@@ -234,7 +235,7 @@ bool WritePlaytime(const fs::path& file, const std::vector<okay::PlaytimeEntry>&
     return okayfile::RewriteLocked(file, [&](std::string& text) { text = PlaytimeText(entries); return true; });
 }
 
-bool CreditPlaytime(const fs::path& file, const std::string& key, const std::string& title, long secs, long now,
+bool CreditPlaytime(const fs::path& file, const std::string& key, const std::string& title, std::int64_t secs, std::int64_t now,
                     std::vector<okay::PlaytimeEntry>* out) {
     // Read, add, write under playtime.txt's lock: the launcher and OkayConsole credit the same file.
     std::vector<okay::PlaytimeEntry> all;
@@ -288,15 +289,15 @@ LaunchCheck CheckGameLaunch(const std::string& scene, bool exported, int antiChe
     return c;
 }
 
-std::map<std::string, long> ReadPlaytimeSeconds(const fs::path& file) {
-    std::map<std::string, long> out;
+std::map<std::string, std::int64_t> ReadPlaytimeSeconds(const fs::path& file) {
+    std::map<std::string, std::int64_t> out;
     for (const okay::PlaytimeEntry& e : ReadPlaytime(file)) out[e.key] = e.seconds;
     return out;
 }
 
 std::vector<okay::launcherlayout::PlayGame> CollectLibrary(const std::vector<fs::path>& scenes, const std::vector<fs::path>& webGames,   // dup-allow: the definition of GameLibrary.hpp's declaration
                                                             ExportCache& exports, std::uint32_t nowMs, const History& history,
-                                                            const std::map<std::string, long>& playtimeSeconds,
+                                                            const std::map<std::string, std::int64_t>& playtimeSeconds,
                                                             const std::function<bool(const std::string&)>& installed,
                                                             const std::function<bool(const std::string&)>& inCollection) {
     namespace PL = okay::launcherlayout;

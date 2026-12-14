@@ -117,7 +117,7 @@ int main() {
     for (const Function& f : m.funcs) arm64::selectFunction(ref, f);
     std::size_t helperOff = ref.labels["helper"], mainOff = ref.labels["main"];
     check("helper is first, main follows", helperOff == 0 && mainOff > 0 && mainOff % 4 == 0);
-    const std::uint64_t kBase = 0x400000, kLoad = 0x400000 + 64 + 56;
+    const std::uint64_t kBase = 0x400000, kLoad = executablePayloadAddress();  // after room for 8 program headers
 
     // File header: 0x7F "ELF", ELFCLASS64 (2), little-endian (1), version 1; ET_EXEC (2); EM_AARCH64 (183).
     if (exe.size() < 120) return okaycodegen_test::finish("arm64 elf");
@@ -127,14 +127,15 @@ int main() {
     check("EM_AARCH64", rd(exe, 18, 2) == 183);
     check("e_version 1", rd(exe, 20, 4) == 1);
     check("program header table follows the header", rd(exe, 32, 8) == 64 && rd(exe, 54, 2) == 56 && rd(exe, 56, 2) == 1);
-    check("no sections", rd(exe, 40, 8) == 0 && rd(exe, 60, 2) == 0);
+    // two sections over the loaded bytes, .text and .data (and .shstrtab), so strip keeps them
+    check("sections .text and .data", rd(exe, 40, 8) >= rd(exe, 96, 8) && rd(exe, 60, 2) == 4);
 
     // Program header: PT_LOAD (1), flags R+W+X (7), offset 0, at 0x400000, the whole file, 64 KiB aligned
     // (the largest page size of AArch64 Linux), and vaddr congruent to offset modulo the alignment.
     check("one PT_LOAD", rd(exe, 64, 4) == 1);
     check("flags rwx", rd(exe, 68, 4) == 7);
     check("offset 0, vaddr 0x400000", rd(exe, 72, 8) == 0 && rd(exe, 80, 8) == kBase && rd(exe, 88, 8) == kBase);
-    check("file and memory size are the file", rd(exe, 96, 8) == exe.size() && rd(exe, 104, 8) == exe.size());
+    check("file and memory size are the loaded bytes", rd(exe, 96, 8) <= exe.size() && rd(exe, 104, 8) == rd(exe, 96, 8));
     std::uint64_t align = rd(exe, 112, 8);
     check("aligned to 64 KiB, congruent", align == 0x10000 && (rd(exe, 80, 8) % align) == (rd(exe, 72, 8) % align));
 

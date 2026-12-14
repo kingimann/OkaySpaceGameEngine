@@ -5,6 +5,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 
 | You see or say | Sub-area |
 |---|---|
+| (nothing shipped yet) | [14.10](14-visual-scripting.md#1410-okaybuilder-guided-generation-of-visual-scripts) OkayBuilder (guided generation of visual scripts) |
 | (test build)" after a version | [18.9](18-build-export-release.md#189-test-builds-the-dev-channel) Test builds (the dev channel) |
 | -- OkaySpace: 39 engine modules | [41.13](41-build-tools-infra.md#4113-engine-modules-stage-0-groups-test-labels-module-list-dependency-check) Engine modules (stage 0: groups, test labels, module list, dependency check) |
 | ... files of okay_engine in modules` while configuring | [41.13](41-build-tools-infra.md#4113-engine-modules-stage-0-groups-test-labels-module-list-dependency-check) Engine modules (stage 0: groups, test labels, module list, dependency check) |
@@ -47,6 +48,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | a build is missing an asset | [15.7](15-editor.md#157-build-settings) Build Settings |
 | a build says "built without libsodium | [16.1](16-networking.md#161-transport-sealed-channels-packets) Transport, sealed channels, packets |
 | a build stops with "visual script error(s) - see Build Settings | [14.2](14-visual-scripting.md#142-typed-pins-variables-and-scopes-object-references) Typed pins, variables and scopes, object references |
+| a build that uploaded but is not live | [18.23](18-build-export-release.md#1823-publishing-manager-launcher-admin-steam-first-every-store-behind-one-interface) Publishing Manager (launcher admin: Steam first, every store behind one interface) |
 | a built game behaves differently from Play in the editor | [42.6](42-examples-samples.md#426-standalone-player-runtime) Standalone player runtime |
 | a built structure floats | [11.5](11-gameplay-systems.md#115-building-build-mode-structure-builder-snapping) Building: build mode, structure builder, snapping |
 | a builtin exists but is missing from the docs | [57.2](43-proposals.md#572-generated-api-reference) Generated API reference |
@@ -537,6 +539,9 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | CI red on one test | [19.2](19-docs-tests-health.md#192-test-suite) Test suite |
 | CI red with "AddressSanitizer" or "runtime error | [19.7](19-docs-tests-health.md#197-compiler-warnings-and-sanitizers) Compiler warnings and sanitizers |
 | CJK text shows boxes | [15.6](15-editor.md#156-navigation-behavior-tree-dialogue-localization-modeling-windows) Navigation, Behavior Tree, Dialogue, Localization, Modeling windows |
+| Claude cannot give a distance | [3.13](03-modeling-import.md#313-table-of-modeling-operations-one-list-real-numbers) Table of modeling operations (one list, real numbers) |
+| Claude cannot give a distance | [3.14](03-modeling-import.md#314-modeling-commands-for-automation-model) Modeling commands for automation (model.*) |
+| Claude guesses face numbers | [3.14](03-modeling-import.md#314-modeling-commands-for-automation-model) Modeling commands for automation (model.*) |
 | click-to-move walks through walls | [4.4](04-characters-cameras.md#44-shooter-and-top-down) Shooter and top-down |
 | clicking a menu button also swings the weapon or digs | [8.5](08-input.md#85-gameplay-input-blocking) Gameplay input blocking |
 | clicks go through to ImGui | [40.3](40-okayui-library.md#403-backends-and-frame-loop) Backends and frame loop |
@@ -612,6 +617,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | events at time 0 never fire | [5.11](05-animation-ik.md#511-animation-script-control) Animation script control |
 | events come in the wrong order | [16.15](16-networking.md#1615-the-easy-layer-one-call-or-one-node-per-action) The easy layer: one call or one node per action |
 | events fire twice or never | [5.2](05-animation-ik.md#52-clips-and-curves) Clips and curves |
+| every model step is its own undo | [3.14](03-modeling-import.md#314-modeling-commands-for-automation-model) Modeling commands for automation (model.*) |
 | every object using the shared file changes at once | [3.5](03-modeling-import.md#35-mesh-assets-and-primitives) Mesh assets and primitives |
 | every tree in the forest looks the same | [3.10](03-modeling-import.md#310-add-library-and-procedural-props) Add library and procedural props |
 | everything the same volume | [7.1](07-audio.md#71-mixer-and-audio-mixer) Mixer and Audio Mixer |
@@ -620,6 +626,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | F-keys or Alt cannot be bound | [8.1](08-input.md#81-keyboard-and-mouse) Keyboard and mouse |
 | faces dark | [3.6](03-modeling-import.md#36-model-import) Model import |
 | faces look dark or inside out after a weld or mirror | [3.1](03-modeling-import.md#31-edit-mode) Edit mode |
+| Failed to get application info | [18.23](18-build-export-release.md#1823-publishing-manager-launcher-admin-steam-first-every-store-behind-one-interface) Publishing Manager (launcher admin: Steam first, every store behind one interface) |
 | falls through the floor forever | [4.2](04-characters-cameras.md#42-stances-and-movement) Stances and movement |
 | far away textures shimmer or look dark | [2.13](02-rendering-world.md#213-texture-library-mipmaps-atlases-compression-streaming) Texture library (mipmaps, atlases, compression, streaming) |
 | far chunks pop in or never unload | [2.6](02-rendering-world.md#26-terrain-and-water) Terrain and water |
@@ -682,6 +689,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | holding two keys drops one | [8.1](08-input.md#81-keyboard-and-mouse) Keyboard and mouse |
 | honest players with bad ping flagged when the thresholds are too tight | [39.12](39-security-anticheat.md#3912-detection-engine-behavioural-detectors-risk-score-evidence-export) Detection engine: behavioural detectors, risk score, evidence export |
 | HTML game opens in the browser | [17.13](17-launcher-platform.md#1713-play-page-library-web-games-collections-playtime) Play page: library, web games, collections, playtime |
+| HTTP 403 from the Web API | [18.23](18-build-export-release.md#1823-publishing-manager-launcher-admin-steam-first-every-store-behind-one-interface) Publishing Manager (launcher admin: Steam first, every store behind one interface) |
 | huge map uses too much memory | [27.4](20-35-planned.md#274-streaming) Streaming |
 | huge terrain is heavy | [29.1](20-35-planned.md#291-terrain-sculpting) Terrain sculpting |
 | I broke a scene yesterday and need yesterday's version | [28.3](20-35-planned.md#283-project-history) Project history |
@@ -712,6 +720,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | I want to commit from the editor | [28.1](20-35-planned.md#281-git-integration) Git integration |
 | I want to make and build a game from a terminal | [41.14](41-build-tools-infra.md#4114-okay-command-line-with-git-underneath) okay command line (with Git underneath) |
 | I want to paint forests | [29.2](20-35-planned.md#292-vegetation-painting) Vegetation painting |
+| I want to place hundreds of things from a script | [2.14](02-rendering-world.md#214-world-building-placing-ground-queries-placement-check) World building (placing, ground queries, placement check) |
 | I want to play on my TV from the sofa | [17.22](17-launcher-platform.md#1722-okayconsole-the-fullscreen-controller-first-home-for-a-tv) OkayConsole: the fullscreen, controller-first home for a TV |
 | I want to run my own account server | [42.4](42-examples-samples.md#424-account-server-example) Account server example |
 | I want to see the engine run without the editor | [42.1](42-examples-samples.md#421-sandbox-demo-solar-system) Sandbox demo (solar system) |
@@ -729,6 +738,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | imported model walks but elbows or knees look torn | [30.2](20-35-planned.md#302-rig-generation) Rig generation |
 | in-world text is mirrored or too big far away | [12.6](12-ingame-ui.md#126-world-space-ui) World-space UI |
 | indoor levels slow | [27.2](20-35-planned.md#272-occlusion-culling) Occlusion culling |
+| inset border is uneven on a long wall | [3.13](03-modeling-import.md#313-table-of-modeling-operations-one-list-real-numbers) Table of modeling operations (one list, real numbers) |
 | instanced trees float above terrain | [2.11](02-rendering-world.md#211-splines-and-spline-tools) Splines and spline tools |
 | invite pop-up missing | [17.15](17-launcher-platform.md#1715-multiplayer-page-and-game-link) Multiplayer page and game link |
 | invites do not reach the running game | [37.6](37-platform-windowing.md#376-native-http-and-the-game-to-launcher-link) Native HTTP and the game-to-launcher link |
@@ -864,6 +874,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | objects entering water make no ripples | [52.3](43-proposals.md#523-fluids) Fluids |
 | objects fall through a thin floor | [6.2](06-physics.md#62-3d-bodies-and-colliders-collider-fit) 3D bodies and colliders, collider fit |
 | objects float above the ground | [44.1](43-proposals.md#441-blockout-and-grid-placement) Blockout and grid placement |
+| objects float above the terrain or sink into it | [2.14](02-rendering-world.md#214-world-building-placing-ground-queries-placement-check) World building (placing, ground queries, placement check) |
 | objects pop when they change detail | [27.1](20-35-planned.md#271-lod-generation) LOD generation |
 | objects rotate around the wrong axis | [36.2](36-math-geometry.md#362-quaternions-and-matrices) Quaternions and matrices |
 | objects shake far from the centre | [45.2](43-proposals.md#452-large-world-coordinates) Large world coordinates |
@@ -877,6 +888,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | OkaySpace crashed" box | [22.3](20-35-planned.md#223-crash-recovery) Crash recovery |
 | OkaySpace missing from Apps & features | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | OkayUI draws under ImGui or the game | [40.3](40-okayui-library.md#403-backends-and-frame-loop) Backends and frame loop |
+| old id shape.subdiv_+_smooth | [3.13](03-modeling-import.md#313-table-of-modeling-operations-one-list-real-numbers) Table of modeling operations (one list, real numbers) |
 | old project opens with missing pieces | [25.3](20-35-planned.md#253-migration) Migration |
 | old save will not load after an update | [35.4](20-35-planned.md#354-versioned-save-data) Versioned save data |
 | on_level_up never fires | [11.9](11-gameplay-systems.md#119-rpg-stats-and-xp) RPG stats and XP |
@@ -932,6 +944,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | published item not showing (needs review) | [17.6](17-launcher-platform.md#176-marketplace-and-workshop) Marketplace and Workshop |
 | publishing is refused" before the SQL is run | [17.14](17-launcher-platform.md#1714-official-game-install-update-publish) Official game: install, update, publish |
 | pull leaves a broken scene | [28.1](20-35-planned.md#281-git-integration) Git integration |
+| push out is always 0.3 | [3.13](03-modeling-import.md#313-table-of-modeling-operations-one-list-real-numbers) Table of modeling operations (one list, real numbers) |
 | rain does not make the player wet or cold | [53.2](43-proposals.md#532-weather-gameplay-effects) Weather gameplay effects |
 | rain follows the camera in the editor preview | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
 | ran out of its instruction budget | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
@@ -1019,9 +1032,11 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | Start runs before the object is ready | [1.4](01-core-scene.md#14-scene-lifecycle) Scene lifecycle |
 | stats differ from the build | [15.11](15-editor.md#1511-console-and-diagnostics-panels) Console and diagnostics panels |
 | stats not updating after a match | [16.9](16-networking.md#169-match-results-stats-and-leaderboards) Match results, stats and leaderboards |
+| status = 6" on upload | [18.23](18-build-export-release.md#1823-publishing-manager-launcher-admin-steam-first-every-store-behind-one-interface) Publishing Manager (launcher admin: Steam first, every store behind one interface) |
 | Steam not running" falls back silently | [17.10](17-launcher-platform.md#1710-steam-and-playfab) Steam and PlayFab |
 | Steam overlay missing | [17.10](17-launcher-platform.md#1710-steam-and-playfab) Steam and PlayFab |
 | Steam players don't get an update (not set live) | [18.8](18-build-export-release.md#188-steam-release-steampipe) Steam release (SteamPipe) |
+| steamcmd asks for a Steam Guard code | [18.23](18-build-export-release.md#1823-publishing-manager-launcher-admin-steam-first-every-store-behind-one-interface) Publishing Manager (launcher admin: Steam first, every store behind one interface) |
 | steamcmd asks for Steam Guard | [18.8](18-build-export-release.md#188-steam-release-steampipe) Steam release (SteamPipe) |
 | step goes to the wrong node | [14.5](14-visual-scripting.md#145-debugger-breakpoints-step-call-stack-watch) Debugger (breakpoints, step, call stack, watch) |
 | steps run in the wrong order | [14.6](14-visual-scripting.md#146-action-framework) Action framework |
@@ -1063,7 +1078,9 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the 3D view draws with a different API than expected | [38.13](38-render-backends.md#3813-okayrenderer-one-rendering-system-on-bgfx) OkayRenderer (one rendering system on bgfx) |
 | the 3D view is black or very slow | [38.1](38-render-backends.md#381-renderer-interface-and-backend-selection) Renderer interface and backend selection |
 | the About popup lists the stack | [41.11](41-build-tools-infra.md#4111-own-stack-dogfood-switch-and-startup-line) Own-stack dogfood switch and startup line |
+| the AI builds a grey, messy map | [2.14](02-rendering-world.md#214-world-building-placing-ground-queries-placement-check) World building (placing, ground queries, placement check) |
 | the Animation tab loses a key | [15.5](15-editor.md#155-animator-animation-tab-timeline) Animator, Animation tab, Timeline |
+| the answer was cut off in the middle | [3.14](03-modeling-import.md#314-modeling-commands-for-automation-model) Modeling commands for automation (model.*) |
 | the API page diverges from the engine | [19.1](19-docs-tests-health.md#191-readme-and-docs) README and docs |
 | the app and the editor's window disagree about a graph | [14.9](14-visual-scripting.md#149-visual-script-app-and-program) Visual Script app and program |
 | the bag empties when the scene changes | [11.1](11-gameplay-systems.md#111-inventory-bag-grid-chests-equipment) Inventory: bag, grid, chests, equipment |
@@ -1104,6 +1121,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the chest dips when reaching just past the hand | [5.7](05-animation-ik.md#57-look-at-aim-and-full-body-ik) Look-at, aim and full-body IK |
 | the chest shows items to players who are not near | [11.8](11-gameplay-systems.md#118-server-authoritative-inventory) Server-authoritative inventory |
 | the clip plays too fast or does not loop | [5.2](05-animation-ik.md#52-clips-and-curves) Clips and curves |
+| the collider does not match after Claude changed the model | [3.14](03-modeling-import.md#314-modeling-commands-for-automation-model) Modeling commands for automation (model.*) |
 | the collider ignores the modified mesh | [3.3](03-modeling-import.md#33-modifiers) Modifiers |
 | the Console is flooded by one repeated line | [15.11](15-editor.md#1511-console-and-diagnostics-panels) Console and diagnostics panels |
 | the Console lists Visual Script errors when Play starts | [14.2](14-visual-scripting.md#142-typed-pins-variables-and-scopes-object-references) Typed pins, variables and scopes, object references |
@@ -1333,6 +1351,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | touch controls do not work on a phone | [37.5](37-platform-windowing.md#375-web-and-mobile-shims) Web and mobile shims |
 | transition does not fire or fires at once | [5.1](05-animation-ik.md#51-animator-and-state-machines) Animator and state machines |
 | trees and grass stand still in the wind | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
+| trees inside houses | [2.14](02-rendering-world.md#214-world-building-placing-ground-queries-placement-check) World building (placing, ground queries, placement check) |
 | triggers act as buttons too early or late | [8.2](08-input.md#82-gamepad) Gamepad |
 | tumbles through the floor | [5.8](05-animation-ik.md#58-ragdolls-and-hit-reactions) Ragdolls and hit reactions |
 | turns skip a unit | [11.6](11-gameplay-systems.md#116-spawners-turn-manager-minimap) Spawners, turn manager, minimap |
@@ -1395,6 +1414,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | Virtual controller output" is greyed out in OkayInput | [8.8](08-input.md#88-okayinput-driver-virtual-controller-output-designed-not-built) OkayInput Driver: virtual controller output (designed, not built) |
 | W A S D dead on a Russian keyboard | [8.7](08-input.md#87-input-upgrade-timing-curves-per-player-actions-recording-the-input-panel) Input upgrade: timing, curves, per-player actions, recording, the Input panel |
 | Wait skips | [14.6](14-visual-scripting.md#146-action-framework) Action framework |
+| waiting for mobile confirmation | [18.23](18-build-export-release.md#1823-publishing-manager-launcher-admin-steam-first-every-store-behind-one-interface) Publishing Manager (launcher admin: Steam first, every store behind one interface) |
 | waiting to be sent" never changes | [17.16](17-launcher-platform.md#1716-crash-reports-launcher-side) Crash reports (launcher side) |
 | walk and run look alike | [5.4](05-animation-ik.md#54-humanoid-retarget-and-library) Humanoid retarget and library |
 | walk hips snap at every footfall | [5.4](05-animation-ik.md#54-humanoid-retarget-and-library) Humanoid retarget and library |

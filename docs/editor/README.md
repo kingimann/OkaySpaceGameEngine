@@ -10,6 +10,7 @@
 - [Build Settings upgrade](build_settings_upgrade.md): Owner request: "Building settings needs improvements.
 - [Editor plugins](editor-plugins.md): You can extend the OkaySpace editor itself with **plugins** written in OkayScript (the same language as game scripts).
 - [OkaySpace Editor](editor.md): The desktop editor (first written on Dear ImGui and SDL2; both replaced on 2026-11-27).
+- [Editor UI audit](editor_ui_audit.md): How the editor looks and feels: problems with file and line (sizes at 125% and 150%, cut labels, the default layout), what was fixed (2026-12-06) and what is left.
 - [Editor menus: audit and map](editor_menus.md): The editor's main menu bar and the Hierarchy panel's right-click menus, cleaned up on 2026-11-15 at the owner's request ("clean the menu bar better, and improve the context menus, add more").
 - [Editor speed: seeing it, measuring it, tuning it](editor_performance.md): The editor shows how long each frame takes and where the time goes, and has a few switches to make it cheaper.
 - [Editor undo and redo](editor_undo.md): How the editor's Ctrl+Z works, which edits it covers, and which edits have an undo of their own or none.

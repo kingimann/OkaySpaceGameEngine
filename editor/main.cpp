@@ -9,6 +9,7 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "EditorState.hpp"
 #include "EditorPerf.hpp"            // frame-time maths, idle throttle, viewport scale, performance mode (tests/test_editor_perf.cpp)
+#include "okay/Core/Jobs.hpp"   // the engine job system this program owns (main: EngineJobsOwner)
 #include "okay/Core/Memory.hpp"       // the memory report (OKAY_MEMORY_REPORT=1 prints it at exit)
 #include "okay/Animation/AnimationLogic.hpp"   // the "[anim] animation math" start-up line: OkayScript or C++
 #include "SaveBeforePrompt.hpp"         // the Save-before-Play/Stop/Open prompt's order: stop first, then save (#888)
@@ -26665,6 +26666,14 @@ int main(int argc, char** argv) {
     oked::automation::ViewCaptureHook() = &CaptureViewForAutomation;   // viewport.screenshot draws with OkayRenderer here   // model.* leaves a shape that is being edited alone
 #endif
     okay::StartupMark("[startup] editor", "main() entered");   // OKAY_STARTUP_REPORT: the start-up milestones (okay/Core/Memory.hpp)
+    // The engine's job system, made here on the main thread and installed for the whole run: work posted with
+    // RunOnMainThread runs in this program's frames (pumped at the top of each frame, and by the Play loop), and the pool
+    // stops in shutDown before the renderers go. Nothing installed or pumped one before (docs/status/lifecycle.md LC-78).
+    struct EngineJobsOwner {
+        okay::JobSystem jobs{okay::JobSystem::kAuto};
+        EngineJobsOwner() { okay::SetEngineJobs(&jobs); }
+        ~EngineJobsOwner() { jobs.Shutdown(true); okay::SetEngineJobs(nullptr); }
+    } engineJobs;
     okay::editor::ExamplesExeDir() = OkayExeDir();   // File > Examples finds the shipped "examples" folder beside the program
     okay::ownswitches::Startup();   // View > Rendering & Performance > Experimental (same file as the launcher's Settings page): set the variables before anything reads them
     okay::ownstack::Startup();   // OKAY_OWN_STACK=1 sets the own-backend switches; logs which parts are ours (docs/status/own_stack_rollout.md)
@@ -27257,6 +27266,9 @@ int main(int argc, char** argv) {
         shutDownDone = true;
         OKAY_BREADCRUMB("Shutdown");   // the hang watchdog keeps watching: a close that hangs is reported too (stopped at the end)
         okaycrash::ctx::NextFrame();
+        // Background work first: what has not started is cancelled, a running job is waited for, so no job touches a
+        // renderer, window or device below once it is gone (LC-91). Work submitted later runs inline.
+        engineJobs.jobs.Shutdown(true);
         okay::imguirender::Shutdown(*okay::pb::For(renderer), ImGui::GetIO());
         g_imguiFeed.Shutdown(ImGui::GetIO());
         ImGui::DestroyContext();
@@ -27322,6 +27334,7 @@ int main(int argc, char** argv) {
     while (running) {
         std::uint64_t g_frameT0 = okay::platform::PerfCounter();
         okaycrash::ctx::NextFrame();
+        engineJobs.jobs.PumpMainThread();   // work handed to the main thread (RunOnMainThread); in Play the Play loop pumps too
 #ifdef OKAY_ENABLE_TEST_HOOKS
         testHooks.Frame();   // due scripted events are pushed into the queue polled below
         if (testHooks.QuitNow()) { testExitCode = testHooks.ExitCode(); running = false; }

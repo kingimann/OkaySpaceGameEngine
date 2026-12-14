@@ -4,8 +4,11 @@
 #include "okay/Core/Clock.hpp"
 #include "okay/Core/Game.hpp"
 #include "okay/Core/GameLoop.hpp"
+#include "okay/Core/Jobs.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Core/Time.hpp"
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -441,6 +444,44 @@ int main() {
         };
         const std::string a = run(), b = run();
         CHECK(!a.empty() && a == b);
+        Fresh();
+    }
+
+    // ---- The engine job system's main-thread queue runs inside BeginFrame (docs/status/lifecycle.md LC-78) --------
+    // A worker posts work with RunOnMainThread; it runs in the next frame, on the main thread, before the frame's
+    // updates. Without SetEngineJobs the loop pumps nothing (and creates no job system).
+    {
+        Fresh();
+        JobSystem jobs(2);
+        SetEngineJobs(&jobs);
+        std::atomic<bool> posted{false};
+        bool ran = false, ranOnMain = false;
+        int updatesBeforeRun = -1, updates = 0;
+        GameLoop loop;
+        loop.OnUpdate = [&](float) { ++updates; };
+        jobs.Submit([&] {
+            jobs.RunOnMainThread([&] { ran = true; ranOnMain = jobs.IsMainThread(); updatesBeforeRun = updates; });
+            posted.store(true);
+        });
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (!posted.load() && std::chrono::steady_clock::now() < until) {}   // no Wait: it would run main-thread jobs itself
+        CHECK(posted.load());
+        CHECK(!ran);                                   // nothing runs it before a frame
+        CHECK(jobs.Stats().mainQueueDepth == 1);
+        loop.BeginFrame(0.016);
+        CHECK(ran && ranOnMain);
+        CHECK(updatesBeforeRun == 0 && updates == 1);  // before the frame's updates, so they see its result
+        CHECK(jobs.Stats().mainQueueDepth == 0);
+
+        // Shut down at exit (Shutdown(true), as the programs do): a queued main-thread job is cancelled, never run, nothing
+        // is left queued, and later frames are fine.
+        bool late = false;
+        jobs.RunOnMainThread([&] { late = true; });
+        jobs.Shutdown(true);
+        SetEngineJobs(nullptr);
+        CHECK(jobs.Stats().mainQueueDepth == 0);
+        loop.BeginFrame(0.016);
+        CHECK(updates == 2 && !late);
         Fresh();
     }
 

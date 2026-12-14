@@ -1290,6 +1290,12 @@ add_executable(test_editor_hooks test_editor_hooks.cpp)   # EditorState cancels 
 target_include_directories(test_editor_hooks PRIVATE ${PROJECT_SOURCE_DIR}/editor)
 target_link_libraries(test_editor_hooks PRIVATE okay_editor_core okay::engine)
 add_test(NAME editor_hooks COMMAND test_editor_hooks)
+# Lifecycle soak (docs/status/lifecycle.md): 100 cycles of scene switch, additive load / unload, Play / Stop, a script change
+# during Play, an asset change and a project switch; exact counts and the heap trend checked after every cycle.
+add_executable(test_lifecycle_soak test_lifecycle_soak.cpp)
+target_include_directories(test_lifecycle_soak PRIVATE ${PROJECT_SOURCE_DIR}/editor)
+target_link_libraries(test_lifecycle_soak PRIVATE okay_editor_core okay::engine)
+add_test(NAME lifecycle_soak COMMAND test_lifecycle_soak)
 # Issue #888 findings 140 (particle fade), 141 (Scene Manager rename keeps unsaved edits in memory),
 # 142 (quit request while another modal is open) and 131 (UIInputField repeat, Delete, caret).
 add_executable(test_fix_140_141_142_131 test_fix_140_141_142_131.cpp)

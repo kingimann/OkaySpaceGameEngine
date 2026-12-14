@@ -208,6 +208,13 @@ public:
         return n;
     }
 
+    /// Subscribers of every event type (leak checks: tests/test_lifecycle_soak.cpp).
+    std::size_t TotalSubscriberCount() const {
+        std::size_t n = 0;
+        for (const auto& kv : m_handlers) for (const auto& e : kv.second) if (e->alive) ++n;
+        return n;
+    }
+
     /// Remove every subscriber (deferred to the end of the running Publish, if any).
     void Clear() {
         for (auto& kv : m_handlers) for (auto& e : kv.second) e->alive = false;
@@ -292,6 +299,15 @@ struct GameQuit {
     std::string reason;
     int code = 0;
     bool accepted = true;
+};
+
+/// The editor's Play mode starts or ends (EditorState::Play and Stop publish it on the main thread). In order:
+/// Entering (before the session is set up), Entered (the game is about to run its first frame), Stopping (the
+/// session's objects still exist), Stopped (the edit scene is back). Script services reset on Entering and Stopped
+/// (okayapi, OkayApi_Services.cpp), so nothing one session stored or listened for reaches edit mode or the next one.
+struct PlaySession {
+    enum class Phase { Entering, Entered, Stopping, Stopped };
+    Phase phase = Phase::Entering;
 };
 
 /// The bus Game publishes on. One per process. Not thread safe.

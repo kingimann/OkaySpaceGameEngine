@@ -3,8 +3,9 @@
 > **What this is:** Internal tracker (owner request 2026-12-14: one lifecycle architecture, Unity's observable workflows as
 > the reference). Rows are numbered LC-n. Rule 19j: Unity is the baseline.
 >
-> **Last checked:** 2026-12-14 against main `952d9f0a`, by reading code and tests. **Nothing was built or run for this
-> page** (the machine was overloaded). Every status comes from reading; where a test exists, it was read, not run.
+> **Last checked:** 2026-12-14 against main `952d9f0a`, by reading code and tests. The audit itself was not built or run.
+> Rows LC-44, 45, 49, 56, 72, 78, 91 were then changed and checked by running `lifecycle_soak` and `game_loop` on Linux
+> (headless, software paths); see "Soak test: results" below.
 >
 > **Status words.** Done = works, is reachable where it applies, and a test checks the real result. Partial = part of it
 > works. Missing = not there. Broken = there but wrong. Unverified = needs Windows or a GPU to know.
@@ -27,16 +28,14 @@ There is no one lifecycle. Each phase exists, mostly working, but each program w
 - **Five ways to run background work with progress**: the job system (`Core/Jobs.hpp`), the automation `JobTable`
   (`Automation/Automation.hpp:145`), Scene async loads (`Scene.hpp:197`), the AssetManager queue (`AssetManager.hpp:164`),
   and a raw thread for the project index (`editor/ProjectBrowser.cpp:601`).
-- **The job system's main-thread queue is never pumped** in the player or the editor: no caller of
-  `JobSystem::PumpMainThread` (`Core/Jobs.hpp:159`) outside tests. Anything posted with `RunOnMainThread` from a worker
-  would never run. Nobody calls `SetEngineJobs` either, so `Game.cpp:122` always takes the direct path.
-- **Play does not reset the script services.** `okayapi::ResetServices()` (`engine/src/Scripting/OkayApi_Services.cpp:175`:
-  program store, `Events.listen` listeners, timers) is called only by tests. `EditorState::Play/Stop`
-  (`editor/EditorState.cpp:1175`, `:1235`) never call it, so `Store.set_global` values and listeners of one Play are still
-  there in the next one (Broken, LC-49).
-- **The engine event bus is almost unused**: `EngineBus()` (`Core/EventBus.hpp:298`) carries only the pause and quit events
-  (`engine/src/Core/Game.cpp:42,118`). No scene, play, project or asset events.
-- **No test cycles anything many times.** No soak test, no memory-growth check over repeated loads or Play/Stop.
+- **Fixed 2026-12-14: the job system's main-thread queue is now pumped.** `GameLoop::BeginFrame` runs the main-thread
+  queue of the installed engine job system each frame; the editor and the player install one at start (`SetEngineJobs`),
+  the editor pumps it every frame too, and both shut it down before the renderers go (LC-78, LC-91).
+- **Fixed 2026-12-14: Play resets the script services.** `EditorState::Play/Stop` publish `PlaySession` on `EngineBus`;
+  `okayapi::ResetServices` listens (Entering, Stopped). Found by the soak with three more leaks, all fixed (LC-49, LC-45).
+- **The engine event bus is almost unused**: `EngineBus()` carries the pause and quit events and now `PlaySession`. No
+  scene, project or asset events yet (plan step 3).
+- **`lifecycle_soak` now cycles 100 times** (OKAY_SOAK_CYCLES for more) with exact counts and a heap-trend check.
 
 What is good and should be extended, not copied: `GameLoop` (one loop for player and editor Play), `Scene` async and
 additive loads with handles and DontDestroyOnLoad, `SceneManager`, `JobSystem` (deps, priorities, cancel), `AssetManager`
@@ -106,8 +105,8 @@ additive loads with handles and DontDestroyOnLoad, `SceneManager`, `JobSystem` (
 | LC-41 | Keep serialized values | `CarryGlobals` + `CarryRuntimeStateFrom` (`OkayScriptVM.cpp:540-575`): names and kinds that match | Done | Renamed fields lose values (SP-66) |
 | LC-42 | Reset runtime-only state | Coroutines and timers dropped and reported (`OkayScriptVM.cpp:572-573`) | Done | - |
 | LC-43 | Compile failure handled | Old version keeps running, error logged (`ScriptComponent.cpp:141-146`); tested | Done | - |
-| LC-44 | No duplicate subscriptions | `+=` listeners carried once (`OkayScriptVM.cpp:559-570`, `SameListener`); `Events.listen` dedups (`OkayApi_Services.cpp:196-202`) | Done (by reading) | No test that reloads 10 times and counts listeners (soak) |
-| LC-45 | No stale script instances | Old VM freed by `unique_ptr` swap | Partial | `Listeners()` keeps instance ids of destroyed objects until `ResetServices`, which nothing calls (LC-49) |
+| LC-44 | No duplicate subscriptions | `+=` listeners carried once (`OkayScriptVM.cpp:559-570`, `SameListener`); `Events.listen` dedups | Done | `lifecycle_soak`: 100 hot reloads during Play (25 of them broken), an announce is heard exactly once per object after each |
+| LC-45 | No stale script instances | Old VM freed by `unique_ptr` swap; `Events.listen` drops entries of gone objects; a timer's record goes with its scheduler task | Done (soak) | Fixed 2026-12-14: every scene load with `Timer.every` left records for good (120 per Play in the soak) and listeners of gone objects stayed until announced |
 
 ## 5. Play mode (editor)
 
@@ -116,14 +115,14 @@ additive loads with handles and DontDestroyOnLoad, `SceneManager`, `JobSystem` (
 | LC-46 | Snapshot of the edit state | Scene text kept in memory (`EditorState.cpp:1180` `m_snapshot = m_known`) | Done | Text, so Stop rebuilds every object (cost grows with scene size) |
 | LC-47 | Isolated runtime world | Play runs in the same `Scene` object | Partial (ED-61) | Not a second world; globals shared with edit mode |
 | LC-48 | Gameplay systems init | `Play()` sets input, remaps, clip folders, audio, graph checks (`EditorState.cpp:1175-1233`) | Partial (ED-59) | A hand list in one function; all on the click frame (`play_start_bench` measures it) |
-| LC-49 | Runtime changes do not leak into edit mode or the next Play | `vs::ClearGlobalVariables`, `ActionList::ResetVars`, `InputRuntime::Reset` | **Broken** | `okayapi::ResetServices` (program store, listeners, timers) never called by the editor; other subsystem statics unchecked (ED-61) |
+| LC-49 | Runtime changes do not leak into edit mode or the next Play | `vs::ClearGlobalVariables`, `ActionList::ResetVars`, `InputRuntime::Reset`; `PlaySession` on `EngineBus` (Play/Stop) with `okayapi::ResetServices` listening; `Scene::Clear` drops the scene's `Okay.Store` values | Partial | Script services fixed and checked every cycle by `lifecycle_soak` (set_global value, scene Store value, listeners, timers gone after Stop). Other subsystem statics still unchecked (ED-61) |
 | LC-50 | Script lifecycle callbacks | `on_create/on_start/on_update/on_destroy` via `ScriptComponent` | Partial (SP-2) | - |
 | LC-51 | Physics start | `UseFixedStepPhysics(true)` (`EditorState.cpp:1183`) | Done (test `editor_hooks`) | - |
 | LC-52 | Pause and frame step | `SetPaused`, `StepFrame`, `RunFrames` (`EditorState.cpp`); test `editor_hooks` | Done (ED-57) | - |
 | LC-53 | Stop destroys the runtime world | `Deserialize(m_snapshot)` (`EditorState.cpp:1249`) | Done | - |
 | LC-54 | Restore edit state | Scene and dirty flag restored | Partial | Selection cleared, not restored (`EditorState.cpp:1253` `Select(nullptr)`) |
 | LC-55 | Enter Play options | - | Missing | No options (skip snapshot, keep globals, keep selection), unlike Unity's Enter Play Mode settings |
-| LC-56 | Play/Stop repeated | Tests do 2-3 cycles (`test_editor_hooks.cpp:107-131`) | Partial | No 100-cycle test with memory and count checks (LC-95) |
+| LC-56 | Play/Stop repeated | `lifecycle_soak`: 100 Play/Stop cycles with a script change in each, exact counts, the scene text after Stop equal to before Play, heap trend | Done (headless) | - |
 
 ## 6. Asset refresh and hot reload
 
@@ -149,7 +148,7 @@ additive loads with handles and DontDestroyOnLoad, `SceneManager`, `JobSystem` (
 | LC-69 | Unload unused | `TrimToBudget`, textures idle trim (`TextureAsset.cpp:588-607`), `AudioClip::TrimCache` on Stop | Partial | Budget-driven, not unload-driven |
 | LC-70 | Release GPU resources safely | OkayRenderer mesh LRU over a budget (`SceneRenderer.cpp:2918` `EvictToBudget`); texture uploads tracked (`GLRendererResources.cpp:116-192`) | Partial, Unverified | GPU meshes of an unloaded scene stay until over budget |
 | LC-71 | Cancel obsolete loads | `CancelStream` (`AssetManager.hpp:192`), `UnloadAdditiveSpread` cancels reads; `JobSystem::Cancel` | Done for streamed loads (test `asset_streaming`) | Not for editor imports (none queued) |
-| LC-72 | No leaks / dangling references | `Scheduler::Options::object` drops tasks of dead objects; `onObjectsRebuilt` (#732); `alive(ed.selected())` check (`main.cpp:28126`) | Partial | No leak test over many cycles |
+| LC-72 | No leaks / dangling references | `Scheduler::Options::object` drops tasks of dead objects; `onObjectsRebuilt` (#732); `alive(ed.selected())` check; `lifecycle_soak` checks every replaced, unloaded or stopped object looks up as gone and 11 counts return exactly | Partial | CPU side checked; GPU resources unverified (LC-70); no ASan run of the soak yet |
 | LC-73 | Memory per scene | - | Missing | Nothing counts what one load brought in |
 | LC-74 | Background streaming | `WorldStreamer`, streamed loads (`Scene.hpp:205-213`); tests `asset_streaming`, `asset_streaming_stress` | Done (SC-22) | - |
 
@@ -160,7 +159,7 @@ additive loads with handles and DontDestroyOnLoad, `SceneManager`, `JobSystem` (
 | LC-75 | One central scheduler | `JobSystem` (`Core/Jobs.hpp`), `EngineJobs()` (`:245`); tests `jobs`, `jobs_adoption` | Partial | Five parallel paths (main finding); `ProjectBrowser` uses a raw thread |
 | LC-76 | Dependency-based execution | `Submit(fn, deps)` | Done (test `jobs`) | Loads do not use it |
 | LC-77 | Background workers | Worker pool | Done | - |
-| LC-78 | Main-thread coordination | `RunOnMainThread`, `PumpMainThread` (`Jobs.hpp:149-159`) | **Broken** | Never pumped by the player or editor; `SetEngineJobs` never called |
+| LC-78 | Main-thread coordination | `RunOnMainThread`, `PumpMainThread`; `GameLoop::BeginFrame` pumps the installed engine job system before the frame's updates; editor `main` and `RunPlayer` install one (`SetEngineJobs`); the editor pumps each frame | Done (loop, test `game_loop`) | Editor and player wiring compiled (syntax) only, not run; Windows unverified |
 | LC-79 | Real progress | `AssetManager::Progress`, `Scene::LoadProgress`, automation `JobInfo::Report` | Partial | Three separate progress numbers; none combined |
 | LC-80 | Priorities | `JobPriority`, streamed `priority` | Done | - |
 | LC-81 | Cancel and recovery | `Cancel`, `CancelPending`, automation `job.cancel`; failed loads leave the scene as it was | Partial | No retry or "what failed" list for loads |
@@ -183,7 +182,7 @@ additive loads with handles and DontDestroyOnLoad, `SceneManager`, `JobSystem` (
 | ID | Sub-item | Existing code | Status | Gap |
 |---|---|---|---|---|
 | LC-90 | Prompt for unsaved changes | `QuitPromptState` (`editor/QuitPromptState.hpp`), `DrawQuitPrompt` (`main.cpp:7019`); test `fix_140_141_142_131` | Done | - |
-| LC-91 | Cancel / finish background work | Project index thread detached (`ProjectBrowser.cpp:585-591`); `JobSystem::Global` cancels pending in its static destructor (`Jobs.cpp:547-553`) | Partial | No explicit `Shutdown` before subsystems go; a running job could touch freed state during static destruction (unverified) |
+| LC-91 | Cancel / finish background work | Editor `shutDown` and the player end call `Shutdown(true)` on their job system before the renderers go; project index thread still detached (`ProjectBrowser.cpp:585-591`) | Partial | Project index still a raw thread (plan step 1); not run in the real programs |
 | LC-92 | Save editor prefs | `SaveDockLayout`, `SaveSettings`, `SyncProjectFiles` (`main.cpp:29069-29071`); player `Prefs::Save` (`PlayerRun.cpp:3736`) | Done (by reading) | - |
 | LC-93 | Unload scenes, destroy scripting | The scene is a local (player) or `EditorState` member, freed at the end | Partial | Not an explicit step; script VMs die with components |
 | LC-94 | Reverse-order subsystem shut-down | Hand order in `shutDown` (`main.cpp:27255-27290`) and player end (`PlayerRun.cpp:3722-3765`), with crash fixes (bgfx first) | Partial | Not derived from the start order |
@@ -210,11 +209,11 @@ additive loads with handles and DontDestroyOnLoad, `SceneManager`, `JobSystem` (
 | 1 Start-up (LC-1..10) | 1 | 8 | 1 | 0 |
 | 2 Project loading (LC-11..22) | 3 | 6 | 3 | 0 |
 | 3 Scenes (LC-23..36) | 7 | 4 | 3 | 0 |
-| 4 Script reload (LC-37..45) | 6 | 3 | 0 | 0 |
-| 5 Play mode (LC-46..56) | 4 | 5 | 1 | 1 |
+| 4 Script reload (LC-37..45) | 7 | 2 | 0 | 0 |
+| 5 Play mode (LC-46..56) | 5 | 5 | 1 | 0 |
 | 6 Asset refresh (LC-57..67) | 1 | 5 | 4 | 1 |
 | 7 Resources (LC-68..74) | 2 | 4 | 1 | 0 |
-| 8 Loading system (LC-75..83) | 3 | 5 | 0 | 1 |
+| 8 Loading system (LC-75..83) | 4 | 5 | 0 | 0 |
 | 9 Editor refresh (LC-84..89) | 3 | 2 | 1 | 0 |
 | 10 Shut-down (LC-90..95) | 2 | 4 | 0 | 0 |
 | 11 Diagnostics (LC-96..104) | 0 | 6 | 3 | 0 |
@@ -329,6 +328,31 @@ cycles, ms per cycle (min / avg / max), heap slope, final counts.
 (LC-61), shader recompile on a GPU (LC-64), GPU mesh release (LC-70), the C# runtime load (LC-7), `ReadDirectoryChangesW`
 watching (LC-57 on Windows), Windows memory numbers (`K32GetProcessMemoryInfo`, HeapWalk). The soak runs on Linux
 software paths; a Windows run is a separate, manual step until CI has one.
+
+## Soak test: results (2026-12-14, Linux, Release, headless)
+
+`tests/test_lifecycle_soak.cpp`, registered as `lifecycle_soak`. Differences from the design above: live objects are
+counted by looking up every instance id (no `GameObject::LiveCount()`: adding it to `GameObject.hpp` rebuilds every engine
+file); the scene-switch world is a player-style `Scene` that ends each cycle; no OBJ model or `MemoryTracker` count yet.
+
+Before the fixes it failed from cycle 1: Store.set values survived loading another scene and Stop; Store.set_global
+values, 20 listeners and 120 more timer records per cycle survived Stop; heap slope 7.8 KB per cycle. After the fixes,
+100 cycles, 6796 checks, 0 failures:
+
+| kind | cycles | min ms | avg ms | max ms |
+|---|---|---|---|---|
+| scene switch (A, B, A) | 100 | 232 | 252 | 335 |
+| additive load / unload | 100 | 1.6 | 2.6 | 5.0 |
+| Play / Stop (30 frames) | 100 | 199 | 259 | 377 |
+| script change in Play | 100 | 55 | 108 | 173 |
+| asset change | 100 | 0.3 | 0.8 | 2.9 |
+| project switch | 100 | 121 | 132 | 181 |
+
+Counts at the baseline (cycle 10) and the end were equal: live objects 200, editor objects 200, cached assets 1, textures
+1, program store 0, listeners 0, timers 0, EngineBus subscribers 1 (the PlaySession reset), Scheduler::Global 0, pending
+jobs 0, hot reload history 64 (its cap). Heap (mallinfo2): slope 0.35 KB per cycle over cycles 11..100, growth 37.5 KB;
+the limits stay at the design's starting guess (4 KB per cycle, 2 MB). VmRSS 53.5 MB to 53.9 MB (reported only).
+Times were measured on a loaded 4-core machine. Not run: ASan, Windows, a GPU renderer.
 
 ## Conflicts and IP
 

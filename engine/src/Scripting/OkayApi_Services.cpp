@@ -20,6 +20,7 @@
 #include "okay/Components/Spawner.hpp"
 #include "okay/Components/StoryState.hpp"
 #include "okay/Components/VisualScriptComponent.hpp"
+#include "okay/Core/EventBus.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Inventory/InventoryOps.hpp"
 #include "okay/Inventory/ItemDatabase.hpp"
@@ -60,7 +61,9 @@ struct Listener { std::uint64_t object; std::string handler; };
 std::unordered_map<std::string, std::vector<Listener>>& Listeners() { static std::unordered_map<std::string, std::vector<Listener>> l; return l; }
 
 struct TimerRec { std::uint64_t owner; Scheduler::Handle handle; };
-std::unordered_map<int, TimerRec>& Timers() { static std::unordered_map<int, TimerRec> t; return t; }
+// Never freed: a timer's record is dropped when its scheduler task goes (Schedule), and a scene can be destroyed during
+// static destruction, after a plain static map would already be gone.
+std::unordered_map<int, TimerRec>& Timers() { static auto* t = new std::unordered_map<int, TimerRec>(); return *t; }
 int g_nextTimer = 1;
 
 GameObject* Me(GameObject* self, const V& v) { return NeedObject(self, v, self, "object"); }
@@ -80,7 +83,15 @@ int Schedule(GameObject* owner, float seconds, bool repeat, std::function<void()
     o.object = owner;
     o.tag = "okay-api";
     const int id = g_nextTimer++;
-    auto wrapped = [fn = std::move(fn), id, repeat] {
+    // The record goes when the scheduler lets go of the task, however that happens: it ran once, it was cancelled, its
+    // object was destroyed, its scene was cleared or freed. A record of a task that could never run again used to stay
+    // until ResetServices, so every scene load with a repeating timer added one for good (lifecycle soak, LC-45).
+    struct Forget {
+        int id;
+        explicit Forget(int i) : id(i) {}
+        ~Forget() { Timers().erase(id); }
+    };
+    auto wrapped = [fn = std::move(fn), id, repeat, forget = std::make_shared<Forget>(id)] {
         if (!repeat) Timers().erase(id);
         fn();
     };
@@ -178,6 +189,20 @@ void ResetServices() {
     Timers().clear();
 }
 
+// Play mode starts and ends with empty script services (LC-49): EditorState::Play and Stop publish PlaySession, and
+// what one session stored with set_global, listened for or timed never reaches edit mode or the next session.
+const int g_playSessionReset = EngineBus().Subscribe<PlaySession>([](const PlaySession& e) {
+    if (e.phase == PlaySession::Phase::Entering || e.phase == PlaySession::Phase::Stopped) ResetServices();
+});
+
+ServiceCounts CountServices() {
+    ServiceCounts c;
+    c.programStore = ProgramStore().size();
+    for (const auto& kv : Listeners()) c.listeners += kv.second.size();
+    c.timers = Timers().size();
+    return c;
+}
+
 // ---- Events ----
 V EventsSend(GameObject* self, Args& a) {
     GameObject* g = Me(self, a[2]);
@@ -196,6 +221,10 @@ V EventsSendAll(GameObject* self, Args& a) {
 V EventsListen(GameObject* self, Args& a) {
     GameObject* g = Me(self, a[2]);
     auto& list = Listeners()[a[0].AsString()];
+    // Listeners whose object is gone go first: a scene loaded again listens again, and the old entries used to stay until
+    // the event was next announced (lifecycle soak, LC-45).
+    list.erase(std::remove_if(list.begin(), list.end(), [](const Listener& l) { return !GameObject::FromInstanceId(l.object); }),
+               list.end());
     const std::string handler = a[1].AsString();
     for (const Listener& l : list) if (l.object == g->InstanceId() && l.handler == handler) return V();
     list.push_back({g->InstanceId(), handler});

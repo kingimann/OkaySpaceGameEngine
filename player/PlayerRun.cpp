@@ -39,6 +39,7 @@
 #include "okay/Render/RHI/RHI.hpp"        // rhi::Caps of the renderer that started (okay::hw)
 #include "okay/Render/TextureAsset.hpp"   // textures::Pump once a frame
 #include "okay/Core/GameLoop.hpp"        // the per-frame driver (clamp, smoothing, Time, update, quit)
+#include "okay/Core/Jobs.hpp"            // the engine job system a run installs (RunPlayer: RunJobs)
 #include "okay/Core/ConsoleHost.hpp"     // the ` console: typed line, --cvar, standard cvars (game.speed, r.vsync, debug.*)
 #include "okay/Core/Cvar.hpp"
 #include "okay/Core/LiveUpdates.hpp"   // the script hooks of Live Updates (LiveUpdate.* / live_update_*)
@@ -1236,6 +1237,15 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
     runState.errors.Attach();   // the error list hears the log from here on (the previous sink still gets every line)
     struct DetachErrors { ~DetachErrors() { okay::player::S().errors.Detach(); } } detachErrors;
     const bool headless = opts && opts->headless;
+    // The engine's job system for this run, unless the host already installed one (the editor's in-app player): made on
+    // the main thread, pumped by the GameLoop each frame (RunOnMainThread work runs), stopped before the renderers go
+    // and when the run returns. Nothing installed or pumped one before (docs/status/lifecycle.md LC-78, LC-91).
+    struct RunJobs {
+        std::unique_ptr<okay::JobSystem> own;
+        RunJobs() { if (!okay::RunningEngineJobs()) { own = std::make_unique<okay::JobSystem>(); okay::SetEngineJobs(own.get()); } }
+        void Stop() { if (own) own->Shutdown(true); }   // cancel what has not started, wait for what runs
+        ~RunJobs() { Stop(); if (own) okay::SetEngineJobs(nullptr); }
+    } runJobs;
     okay::ownstack::Startup("none");   // OKAY_OWN_STACK=1 sets the own-backend switches; logs which parts are ours (docs/status/own_stack_rollout.md)
     okay::Log::Info("[okay] modules: ", okay::ModuleRegistry::Get().Summary());   // engine modules in this player (docs/engine/modular_engine.md)
     // Which version of the engine's input glue runs (okay/Input/InputLogic.hpp; OKAY_OKAYSCRIPT_INPUT, docs/try_it.md).
@@ -3740,6 +3750,7 @@ static int RunPlayer(int argc, char** argv, const okay::player::RunOptions* opts
 
     // OkayRenderer (bgfx) goes first, while the painter's textures and device it may draw into still exist; at the end of the
     // program bgfx::shutdown would run from a static destructor after bx's own statics are gone (the editor crashed so).
+    runJobs.Stop();   // background work ends before the renderers, the audio device and the window go
     okRenderer = nullptr;
     okay::okr::ShutdownShared();
 

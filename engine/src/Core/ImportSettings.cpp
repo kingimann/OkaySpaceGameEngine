@@ -16,30 +16,51 @@ std::string Lower(std::string s) {
     return s;
 }
 
+// THE file-type table (rule 19c): the asset database, the Project panel's filters and labels, the Asset Manager's categories
+// and the build report's kinds all read it through AssetTypeFromExtension, so a format added here is known everywhere.
+// Models: every extension one of our model readers takes (okay::ImportableExtensions, ModelImport.cpp) whose name says it is
+// a model. Names other formats also use (.x, .xml, .raw, .mesh, .scn, .prj, .mdl, .bsp, .ter, .irr, .mot, .pk3) are left out: a
+// file with one of them is read as a model only when picked as one, never counted as one by its name alone
+// (test_asset_database "every model reader's extension" keeps the two lists in step).
 struct ExtRow { const char* ext; AssetType kind; };
 const ExtRow kExtensions[] = {
     {"png", AssetType::Texture}, {"jpg", AssetType::Texture}, {"jpeg", AssetType::Texture},
     {"bmp", AssetType::Texture}, {"tga", AssetType::Texture}, {"gif", AssetType::Texture},
-    {"psd", AssetType::Texture}, {"hdr", AssetType::Texture},
-    {"glb", AssetType::Model}, {"gltf", AssetType::Model}, {"fbx", AssetType::Model},
-    {"obj", AssetType::Model}, {"dae", AssetType::Model},
+    {"psd", AssetType::Texture}, {"hdr", AssetType::Texture}, {"webp", AssetType::Texture}, {"svg", AssetType::Texture},
+    {"pnm", AssetType::Texture}, {"pbm", AssetType::Texture}, {"pgm", AssetType::Texture}, {"ppm", AssetType::Texture},
+    {"pam", AssetType::Texture},
+    {"glb", AssetType::Model}, {"gltf", AssetType::Model}, {"vrm", AssetType::Model}, {"fbx", AssetType::Model},
+    {"obj", AssetType::Model}, {"dae", AssetType::Model}, {"zae", AssetType::Model}, {"stl", AssetType::Model},
+    {"ply", AssetType::Model}, {"3ds", AssetType::Model}, {"blend", AssetType::Model}, {"3mf", AssetType::Model},
+    {"amf", AssetType::Model}, {"x3d", AssetType::Model}, {"x3db", AssetType::Model}, {"dxf", AssetType::Model},
+    {"lwo", AssetType::Model}, {"lws", AssetType::Model}, {"lxo", AssetType::Model}, {"off", AssetType::Model},
+    {"smd", AssetType::Model}, {"vta", AssetType::Model}, {"md5mesh", AssetType::Model}, {"md5camera", AssetType::Model},
+    {"ms3d", AssetType::Model}, {"ase", AssetType::Model}, {"ask", AssetType::Model}, {"md2", AssetType::Model},
+    {"md3", AssetType::Model}, {"mdc", AssetType::Model}, {"irrmesh", AssetType::Model}, {"b3d", AssetType::Model},
+    {"ac", AssetType::Model}, {"acc", AssetType::Model}, {"ac3d", AssetType::Model}, {"xgl", AssetType::Model},
+    {"zgl", AssetType::Model}, {"nff", AssetType::Model}, {"enff", AssetType::Model}, {"hmp", AssetType::Model},
+    {"csm", AssetType::Model}, {"q3o", AssetType::Model}, {"q3s", AssetType::Model}, {"iqm", AssetType::Model},
+    {"cob", AssetType::Model}, {"pmx", AssetType::Model}, {"ogex", AssetType::Model}, {"sib", AssetType::Model},
     {"wav", AssetType::Audio}, {"ogg", AssetType::Audio}, {"mp3", AssetType::Audio}, {"flac", AssetType::Audio},
     {"okaymesh", AssetType::Mesh},
     {"okaymat", AssetType::Material},
     {"okayscene", AssetType::Scene},
     {"okayprefab", AssetType::Prefab},
     {"okayanim", AssetType::Animation}, {"okayclip", AssetType::Animation}, {"bvh", AssetType::Animation},
+    {"md5anim", AssetType::Animation},
     {"okaydialog", AssetType::Dialogue},
     {"okayquest", AssetType::Quest},
     {"okaybt", AssetType::BehaviorTree},
     {"okayvs", AssetType::VisualScript},
     {"okayseq", AssetType::Sequence},
-    {"cs", AssetType::Script}, {"lua", AssetType::Script}, {"js", AssetType::Script}, {"mjs", AssetType::Script},
+    {"okay", AssetType::Script}, {"cs", AssetType::Script}, {"lua", AssetType::Script}, {"js", AssetType::Script},
+    {"mjs", AssetType::Script},
     {"okaydata", AssetType::Data}, {"okayitems", AssetType::Data}, {"okayloot", AssetType::Data},
     {"okayweapon", AssetType::Data},
     {"okayrecipes", AssetType::Data}, {"okayloc", AssetType::Data}, {"okaynav", AssetType::Data},
-    {"json", AssetType::Data}, {"txt", AssetType::Data}, {"bin", AssetType::Data},
-    {"ttf", AssetType::Font}, {"otf", AssetType::Font},
+    {"json", AssetType::Data}, {"txt", AssetType::Data}, {"bin", AssetType::Data}, {"csv", AssetType::Data},
+    {"xml", AssetType::Data},
+    {"ttf", AssetType::Font}, {"otf", AssetType::Font}, {"ttc", AssetType::Font}, {"fnt", AssetType::Font},
 };
 
 const char* const kKindNames[] = {
@@ -345,6 +366,25 @@ std::string ImportSettings::Fingerprint() const {
     for (const auto& kv : ToPairs()) { out += ';'; out += kv.first; out += '='; out += kv.second; }
     return out;
 }
+
+int ImporterVersion(AssetType kind) {
+    switch (kind) {
+        case AssetType::Texture: return 1;
+        case AssetType::Model:   return 1;
+        case AssetType::Audio:   return 1;
+        default: return 0;
+    }
+}
+
+std::uint64_t ImportKey(std::uint64_t contentHash, const ImportSettings& settings, const std::string& platform) {
+    std::string text = settings.Fingerprint();
+    text += "|importer=" + std::to_string(ImporterVersion(settings.kind));
+    text += "|platform=" + platform;
+    text += "|content=" + savefmt::Hex16(contentHash);
+    return savefmt::Fnv1a(text.data(), text.size());
+}
+
+std::string ImportKeyText(std::uint64_t key) { return savefmt::Hex16(key); }
 
 bool ImportSettings::SameAs(const ImportSettings& other) const {
     return kind == other.kind && ToPairs() == other.ToPairs();

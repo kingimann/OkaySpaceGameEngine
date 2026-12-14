@@ -2,7 +2,8 @@
 // imported into the open project. Moved out of main.cpp unchanged (docs/editor/main_split_plan.md, move 5).
 #include "EditorCommon.hpp"
 #include "AssetManagerWindow.hpp"
-#include "MainShared.hpp"          // g_showAssetManager, g_showProject, g_pingAsset, OkayExeDir, IsModelExt, SysNoWindow, GetThumb, extide (main.cpp)
+#include "MainShared.hpp"
+#include "okay/Core/ImportSettings.hpp"   // AssetTypeFromExtension: the one file-type table          // g_showAssetManager, g_showProject, g_pingAsset, OkayExeDir, IsModelExt, SysNoWindow, GetThumb, extide (main.cpp)
 #include "ConsolePanel.hpp"        // ConsoleLog
 #include "EditorWidgets.hpp"       // IconButton, AccentToggleButton, SearchField, TbIcon
 #include "okay/Platform/Platform.hpp"   // okay::platform
@@ -25,14 +26,18 @@ struct DlAsset {
 };
 static const char* kAssetCats[] = {"Other", "Models", "Textures", "Audio", "Scripts", "Packages", "Scenes", "Fonts"};
 static int AssetCategoryOf(const std::string& extLower) {
-    if (IsModelExt(extLower)) return 1;
-    for (const char* e : {".png", ".jpg", ".jpeg", ".tga", ".bmp", ".gif", ".hdr", ".psd"}) if (extLower == e) return 2;
-    for (const char* e : {".wav", ".ogg", ".mp3", ".flac"}) if (extLower == e) return 3;
-    for (const char* e : {".okay", ".lua", ".cs", ".okayvs"}) if (extLower == e) return 4;
+    using T = okay::AssetType;   // the one file-type table (ImportSettings.cpp); packages are this window's own idea
+    switch (okay::AssetTypeFromExtension(extLower)) {
+        case T::Model: case T::Mesh: return 1;
+        case T::Texture: return 2;
+        case T::Audio: return 3;
+        case T::Script: case T::VisualScript: return 4;
+        case T::Scene: case T::Prefab: return 6;
+        case T::Font: return 7;
+        default: break;
+    }
     for (const char* e : {".zip", ".okaypkg", ".7z", ".tar", ".gz"}) if (extLower == e) return 5;
-    if (extLower == ".okayscene" || extLower == ".okayprefab") return 6;
-    if (extLower == ".ttf" || extLower == ".otf") return 7;
-    return 0;
+    return IsModelExt(extLower) ? 1 : 0;   // a model reader's shared name (.x, .mesh ...) picked from a downloads folder
 }
 static std::string AssetDownloadsDir() {
     if (const char* e = std::getenv("OKAY_DOWNLOADS_DIR"); e && *e) return e;

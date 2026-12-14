@@ -635,13 +635,8 @@ std::string CodeOnly(const std::string& line, bool& inBlock) {
 }
 
 std::vector<std::string> SplitLines(const std::string& s) {
-    std::vector<std::string> lines;
-    std::string cur;
-    for (char c : s) {
-        if (c == '\n') { if (!cur.empty() && cur.back() == '\r') cur.pop_back(); lines.push_back(cur); cur.clear(); }
-        else cur += c;
-    }
-    if (!cur.empty()) lines.push_back(cur);
+    std::vector<std::string> lines = str::SplitExact(s, '\n');
+    for (std::string& l : lines) if (!l.empty() && l.back() == '\r') l.pop_back();   // Windows line ends
     return lines;
 }
 

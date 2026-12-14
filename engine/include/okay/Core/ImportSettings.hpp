@@ -4,6 +4,7 @@
 // layout is migrated on load, and a file written by a newer one is read best-effort and
 // never rewritten. See docs/engine/asset_database.md.
 #include <map>
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -12,22 +13,22 @@ namespace okay {
 
 enum class AssetType {
     Unknown,        ///< not decided (a default-constructed value)
-    Texture,        ///< png jpg jpeg bmp tga gif psd hdr
-    Model,          ///< glb gltf fbx obj dae
+    Texture,        ///< png jpg jpeg bmp tga gif psd hdr webp svg pnm
+    Model,          ///< every extension our model readers take by name (kExtensions in ImportSettings.cpp)
     Audio,          ///< wav ogg mp3 flac
     Mesh,           ///< okaymesh
     Material,       ///< okaymat
     Scene,          ///< okayscene
     Prefab,         ///< okayprefab
-    Animation,      ///< okayanim okayclip bvh
+    Animation,      ///< okayanim okayclip bvh md5anim
     Dialogue,       ///< okaydialog
     Quest,          ///< okayquest
     BehaviorTree,   ///< okaybt
     VisualScript,   ///< okayvs
     Sequence,       ///< okayseq
-    Script,         ///< cs lua
-    Data,           ///< okaydata okayitems okayloot okayweapon okayrecipes okayloc okaynav json txt bin
-    Font,           ///< ttf otf
+    Script,         ///< okay cs lua js mjs
+    Data,           ///< okaydata okayitems okayloot okayweapon okayrecipes okayloc okaynav json txt bin csv xml
+    Font,           ///< ttf otf ttc fnt
     Other           ///< any extension not listed above
 };
 
@@ -122,6 +123,16 @@ public:
     /// A stable text of the stored values: equal fingerprints mean no reimport is needed.
     std::string Fingerprint() const;
 };
+
+/// The version of what the importer of `kind` makes from a source file (0 for kinds that are not imported). Raised in the same
+/// change as any change to that output, so every cached import of that kind is made again; old caches never serve new code.
+int ImporterVersion(AssetType kind);
+/// The import key (asset pipeline step 2): one number for the source's content hash, the import settings (their kind and
+/// every value, ImportSettings::Fingerprint), the importer's version and the target platform ("" for the editor). The same
+/// key means the same imported result, so a cached result with this key may be used; labels are not part of it.
+std::uint64_t ImportKey(std::uint64_t contentHash, const ImportSettings& settings, const std::string& platform = {});
+/// The key as 16 lower-case hex digits (cache file names).
+std::string ImportKeyText(std::uint64_t key);
 
 /// The `importer <kind> [version]` block of a `.okaymeta` text for the kind named `kindName` (lower case): its version
 /// (left as it was when the line has none) and its `set <key> <value>` lines, values unescaped; a key that comes again

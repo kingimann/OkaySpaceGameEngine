@@ -298,6 +298,13 @@ Detail lives in `docs/rendering/okay_renderer.md` and parity rows RN-1..RN-54. O
   source and colour bleed, AS-21 power-of-two, AS-31 sprite settings on the picture, AS-64 presets and folder rules).
   Their rows here change when they merge.
 
+- Foundation steps 1 and 2 written (branch `claude/tender-tesla-e2zje2`, tests written, not yet run): one file-type table in
+  `ImportSettings.cpp` read by the Project panel's filters, the Asset Manager's categories and the build report's kinds
+  (their own copies deleted); every model reader's extension is a Model by name except names other formats share; `webp`,
+  `svg`, `pnm`, `okay`, `csv`, `xml`, `ttc`, `fnt` added. `ImporterVersion` and `ImportKey` (content hash, settings,
+  importer version, platform; not labels). `ModelImport.cpp`'s advertised list stays the list of readers; a test keeps the
+  two in step.
+
 ## Foundation plan: the first 8 steps, in dependency order
 
 Rule for every step: extend what is named, delete what it replaces in the same PR (rules 19c, 19d). Each test runs

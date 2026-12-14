@@ -1,4 +1,5 @@
 #include "test_framework.hpp"
+#include "okay/Render/ModelImport.hpp"
 #include <Okay.hpp>
 #include "okay/Audio/AudioClip.hpp"
 #include "okay/Core/AssetDatabase.hpp"
@@ -171,6 +172,43 @@ int main() {
         CHECK(std::string(AssetTypeName(AssetType::BehaviorTree)) == "behaviortree");
         const auto texExt = ExtensionsOfType(AssetType::Texture);
         CHECK(std::find(texExt.begin(), texExt.end(), "png") != texExt.end());
+        // Every model reader's extension: one file-type table (asset pipeline step 1). A name other formats also use stays
+        // out of it (read as a model only when picked as one); every other extension a reader takes is a Model by name.
+        const std::set<std::string> shared = {"x", "xml", "mesh.xml", "raw", "mesh", "scn", "prj", "mdl", "bsp", "ter", "irr", "mot", "pk3",
+                                              "bvh", "md5anim"};   // the last two: animation files the model importer also reads
+        std::set<std::string> readers;
+        {
+            std::istringstream in(ImportableExtensions());
+            std::string e;
+            while (in >> e) readers.insert(e.substr(1));
+        }
+        for (const std::string& e : readers)
+            if (!shared.count(e) && AssetTypeFromExtension(e) != AssetType::Model) { std::cout << "  not a Model by name: ." << e << "\n"; CHECK(false); }
+        for (const std::string& e : ExtensionsOfType(AssetType::Model))
+            if (!readers.count(e)) { std::cout << "  a Model by name but no reader: ." << e << "\n"; CHECK(false); }
+        CHECK(AssetTypeFromExtension("stl") == AssetType::Model && AssetTypeFromExtension("PLY") == AssetType::Model &&
+              AssetTypeFromExtension("blend") == AssetType::Model);
+        CHECK(AssetTypeFromExtension("xml") == AssetType::Data && AssetTypeFromExtension("x") == AssetType::Other);
+        CHECK(AssetTypeFromExtension("webp") == AssetType::Texture && AssetTypeFromExtension("svg") == AssetType::Texture);
+        CHECK(AssetTypeFromExtension("okay") == AssetType::Script && AssetTypeFromExtension("csv") == AssetType::Data);
+        CHECK(ImportSettings::HasSettings(AssetTypeFromPath("Models/part.stl")));   // an STL now gets model import settings
+    }
+    // --- The import key (asset pipeline step 2): content, settings, importer version, platform; not labels -----------------
+    {
+        ImportSettings t = ImportSettings::Defaults(AssetType::Texture);
+        const std::uint64_t k = ImportKey(0x1234, t);
+        CHECK(k == ImportKey(0x1234, t) && ImportKeyText(k).size() == 16);
+        CHECK(k != ImportKey(0x1235, t));                 // the file changed
+        CHECK(k != ImportKey(0x1234, t, "android"));      // another platform
+        ImportSettings t2 = t;
+        t2.texture.maxSize = 512;
+        CHECK(k != ImportKey(0x1234, t2));                // a setting changed
+        ImportSettings m = ImportSettings::Defaults(AssetType::Model);
+        CHECK(ImportKey(0x1234, m) != k);                 // another importer
+        CHECK(ImporterVersion(AssetType::Texture) > 0 && ImporterVersion(AssetType::Scene) == 0);
+        AssetRecord a, b;
+        a.hash = b.hash = 77; a.settings = b.settings = t; b.labels = {"rock", "grey"};
+        CHECK(ImportKey(a.hash, a.settings) == ImportKey(b.hash, b.settings));   // labels are not part of it
     }
 
     // --- Import settings: defaults, round trip, clamping ----------------------------------------------

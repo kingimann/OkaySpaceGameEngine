@@ -120,6 +120,11 @@ static void NormalizeImportedClips(GameObject* root) {
         // smaller scenes, faster loads, cheaper sampling.
         ma->OptimizeClips();
         for (auto& c : ma->clips) ModelAnimator::NormalizeClip(c);
+        // The clip that plays on its own: a take named like an idle when the file has several (a character exported
+        // with Running, Walking and Idle takes stands and breathes instead of running in place), else the first.
+        if (ma->active == 0)
+            for (std::size_t i = 0; i < ma->clips.size(); ++i)
+                if (model_import::Lower(ma->clips[i].name).find("idle") != std::string::npos) { ma->active = (int)i; break; }
     }
 }
 
@@ -1566,7 +1571,9 @@ static GameObject* ImportFbxSceneGraphOwn(Scene& scene, const std::string& path,
     }
     GameObject* root = scene.CreateGameObject(BaseName(path));
     std::vector<GameObject*> goOf(sc.nodes.size(), nullptr);
-    std::unordered_map<std::string, int> nameUse;
+    // The root carries the file's name; a node inside with the same name gets a suffix, so clips and skins (which bind by
+    // the final object name) never mean the root by mistake (a "BMXBike" node in BMXBike.fbx).
+    std::unordered_map<std::string, int> nameUse{{root->name, 1}};
     int texSerial = 0;
 
     for (std::size_t i = 0; i < sc.nodes.size(); ++i) {   // parents come before children
@@ -1820,8 +1827,8 @@ static GameObject* ImportModelSceneRaw(Scene& scene, const std::string& path, bo
     std::vector<GameObject*> go(nodeCount, nullptr);
     std::vector<int> skinnedNodes;
     // Names are made unique: clips and skins bind to nodes by name, and two
-    // "Bone" nodes would otherwise animate / skin to the same one.
-    std::unordered_map<std::string, int> nameUse;
+    // "Bone" nodes would otherwise animate / skin to the same one. The root's own name (the file's) counts as used too.
+    std::unordered_map<std::string, int> nameUse{{root->name, 1}};
     for (int i = 0; i < nodeCount; ++i) {
         const JVal& n = nodes->arr[i];
         std::string nm = n.Find("name") ? n.Find("name")->Text() : ("node" + std::to_string(i));

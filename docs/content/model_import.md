@@ -88,7 +88,7 @@ Textures named with another machine's path (`C:\Users\...\Art\Models\Textures\x.
 `FindModelTexture` (`okay/Render/TexturePath.hpp`): the written path's trailing parts, longest first, under the model's folder
 and up to six folders above it, then `Textures/` and `textures/` there. Every candidate goes through `ResolveModelTexturePath`,
 so only the model's folder and the allowed roots (the open project) are searched. FBX files keep the size their unit states
-(the 2-unit rescale applies only past 10 km or under 1 mm).
+(the 2-unit rescale of big models applies only past 10 km; models under 2 cm are still scaled up).
 
 ## The seam
 

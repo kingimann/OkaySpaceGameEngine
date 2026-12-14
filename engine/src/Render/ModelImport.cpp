@@ -371,8 +371,8 @@ static void ApplyGltfMaterial(MeshRenderer& mr, const gltf_detail::GltfMat& gm) 
 // big (or microscopically small), scale the ROOT transform so it lands at a usable
 // size; the mesh data itself is untouched, and the user can still adjust Scale.
 // `knownUnits`: the file states its unit and the reader already converted to metres (FBX's UnitScaleFactor), so a
-// 40 m building or a 2 cm screw is kept at its real size; only a size no real model has (over 10 km, under 1 mm) is
-// still brought to about 2 units.
+// 40 m building keeps its real size; only a size no real model has (over 10 km) is still brought to about 2 units.
+// A model under 2 cm is still scaled up as before (a millimetre export that states the wrong unit).
 static void AutoNormalizeImportScale(Scene& scene, GameObject* root, bool knownUnits = false) {
     if (!root || !root->transform) return;
     float maxDim = 0.0f;
@@ -404,7 +404,7 @@ static void AutoNormalizeImportScale(Scene& scene, GameObject* root, bool knownU
     }
     if (maxDim <= 0.0f) return;
     float s = 1.0f;
-    const float big = knownUnits ? 10000.0f : 20.0f, tiny = knownUnits ? 0.001f : 0.02f;
+    const float big = knownUnits ? 10000.0f : 20.0f, tiny = 0.02f;
     if (maxDim > big)          s = 2.0f / maxDim;      // cm-style export: bring to ~2 units
     else if (maxDim < tiny)    s = 2.0f / maxDim;      // mm/tiny export: scale up
     if (s != 1.0f)
@@ -2158,7 +2158,7 @@ GameObject* ImportModelScene(Scene& scene, const std::string& path, bool* ok) {
     if (opt.conventions) {
         const ModelConventionReport cr = ApplyModelConventions(scene, root);
         if (cr.colliders || cr.lodSets || cr.lodHidden)
-            Log::Info("model import '", path, "': ", cr.colliders, " collision part(s) made colliders and hidden, ", cr.lodSets,
+            Log::Info("naming conventions of '", path, "': ", cr.colliders, " collision part(s) made colliders and hidden, ", cr.lodSets,
                       " LOD set(s) (", cr.lodHidden, " lower level(s) switched off), ", cr.markers, " marker(s)");
     }
     if (opt.normals != ModelImportOptions::Import) {

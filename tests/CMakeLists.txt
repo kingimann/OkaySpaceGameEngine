@@ -4853,6 +4853,14 @@ add_test(NAME fbx_file_keys COMMAND test_fbx_file_keys)
 add_executable(test_fbx_exact test_fbx_exact.cpp test_fbx_exact_numbers.cpp ${PROJECT_SOURCE_DIR}/engine/src/Render/FbxSceneClips.cpp)
 target_include_directories(test_fbx_exact PRIVATE ${PROJECT_SOURCE_DIR}/engine/include ${PROJECT_SOURCE_DIR}/engine/src/Render)
 add_test(NAME fbx_exact COMMAND test_fbx_exact)
+# The FBX node transform rules real files rely on (Model property templates, RotationActive /
+# RotationSpaceForLimitOnly, InheritType RrSs and Rrs) and a bone idle clip with a PreRotation and a take offset, on small
+# ASCII files the test writes in memory, against hand-worked values. White-box like test_fbx_exact. docs/content/model_readers.md (FBX part).
+add_executable(test_fbx_transform_rules test_fbx_transform_rules.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Render/FbxReader.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Render/FbxSceneClips.cpp)
+target_include_directories(test_fbx_transform_rules PRIVATE ${PROJECT_SOURCE_DIR}/engine/include ${PROJECT_SOURCE_DIR}/engine/src/Render)
+add_test(NAME fbx_transform_rules COMMAND test_fbx_transform_rules)
 # The exact decimal-to-double conversion used for ASCII numbers (engine/src/Render/DecimalToDouble.hpp) against strtod,
 # bit for bit, and its 5^q table re-derived with big integers. Standalone (header only). OKAY_DECIMAL_ITERS=100000000 for
 # the full run (docs/content/model_readers.md (FBX part), "Exact ASCII numbers").

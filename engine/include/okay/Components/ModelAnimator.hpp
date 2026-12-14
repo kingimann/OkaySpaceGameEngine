@@ -871,14 +871,21 @@ public:
         if (ver != m_nodeVer || m_nodeMap.empty()) {
             m_nodeMap.clear(); m_extMap.clear(); m_bind.clear(); m_pairs.clear();
             m_nodeVer = ver;
-            // Depth-first, first name wins (the order the old lookup used).
-            std::vector<Transform*> stack{gameObject->transform};
+            // Depth-first, first name wins (the order the old lookup used), but the animator's own object comes last: an
+            // imported model's top object is named after the file, and a node inside with that name (a file "Box001.fbx"
+            // whose top node is "Box001") is the one the clip animates; the top object keeps where it was placed.
+            std::vector<Transform*> stack;
+            {
+                const auto& top = gameObject->transform->Children();
+                for (auto it = top.rbegin(); it != top.rend(); ++it) stack.push_back(*it);
+            }
             while (!stack.empty()) {
                 Transform* t = stack.back(); stack.pop_back();
                 if (t->gameObject) m_nodeMap.emplace(t->gameObject->name, t);
                 const auto& ch = t->Children();
                 for (auto it = ch.rbegin(); it != ch.rend(); ++it) stack.push_back(*it);
             }
+            m_nodeMap.emplace(gameObject->name, gameObject->transform);
         }
         auto it = m_nodeMap.find(name);
         if (it != m_nodeMap.end()) return it->second;

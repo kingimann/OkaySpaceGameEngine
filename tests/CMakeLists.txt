@@ -4105,6 +4105,10 @@ add_test(NAME scene_diff COMMAND test_scene_diff)
 add_executable(test_scene_merge test_scene_merge.cpp)
 target_link_libraries(test_scene_merge PRIVATE okay::engine)
 add_test(NAME scene_merge COMMAND test_scene_merge)
+# Unity project import (okay/Scene/UnityFiles.hpp): the YAML reader, every converted component, templates, the Z mirror.
+add_executable(test_unity_files test_unity_files.cpp)
+target_link_libraries(test_unity_files PRIVATE okay::engine)
+add_test(NAME unity_files COMMAND test_unity_files)
 # Project cloud sync's scene merge hook (okay::projectsync::SceneMergeHook) on the engine's real SceneMerge: a clean merge is
 # taken, a clash is refused (then the sync keeps both copies).
 add_executable(test_mobile_backend_scene test_mobile_backend_scene.cpp)

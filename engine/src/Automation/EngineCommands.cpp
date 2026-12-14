@@ -408,6 +408,52 @@ void AddAutomation(Registry& r) {
                   if (!k) return Result::Fail(code::NotFound, "There is no command called '" + c.Str("name") + "'.");
                   return Result::Ok(Registry::Describe(*k));
               }, {code::NotFound}));
+    r.Add(MakeCommand("automation.history", "The commands run so far, newest last: who asked (mcp, chat, script, cli, editor), the command, its parameters, whether it worked and how long it took. Changes are also kept in the project's .okaylogs/automation.jsonl.",
+              {ArgDefault("limit", ParamType::Integer, "How many of the newest runs (1 to 1000).", Value::Num(50)),
+               Arg("caller", ParamType::String, "Only runs asked by this caller (\"mcp\", \"chat\" ...)."),
+               ArgDefault("changes_only", ParamType::Boolean, "Only commands that change something.", Value::Boolean(false)),
+               ArgDefault("failed_only", ParamType::Boolean, "Only runs that failed or were refused.", Value::Boolean(false))},
+              "{count, stopped, runs: [{time, caller, command, params, ok, error?, ms}]}", 0, [&r](Call& c) {
+                  const double lim = std::clamp(c.Num("limit", 50), 1.0, 1000.0);
+                  const std::string who = c.Str("caller");
+                  const bool changesOnly = c.Bool("changes_only", false), failedOnly = c.Bool("failed_only", false);
+                  Value runs = Value::Arr();
+                  const std::vector<HistoryEntry> all = r.History(1000);
+                  std::vector<const HistoryEntry*> kept;
+                  for (auto it = all.rbegin(); it != all.rend() && kept.size() < (std::size_t)lim; ++it) {
+                      if (!who.empty() && it->caller != who) continue;
+                      if (changesOnly && !it->changes) continue;
+                      if (failedOnly && it->ok) continue;
+                      kept.push_back(&*it);
+                  }
+                  for (auto it = kept.rbegin(); it != kept.rend(); ++it) {
+                      const HistoryEntry& e = **it;
+                      Value v = Value::Obj().Set("time", Value::Num(e.time)).Set("caller", Value::Str(e.caller))
+                                    .Set("command", Value::Str(e.command)).Set("params", Value::Str(e.params))
+                                    .Set("ok", Value::Boolean(e.ok)).Set("ms", Value::Num(std::round(e.ms * 100.0) / 100.0));
+                      if (!e.ok) v.Set("error", Value::Obj().Set("code", Value::Str(e.errorCode)).Set("message", Value::Str(e.error)));
+                      runs.Push(std::move(v));
+                  }
+                  const double n = (double)runs.array.size();
+                  return Result::Ok(Value::Obj().Set("count", Value::Num(n)).Set("stopped", Value::Boolean(r.Stopped())).Set("runs", std::move(runs)));
+              }));
+    r.Add(MakeCommand("automation.stop", "Emergency stop: cancel every running long command and refuse every command that changes something, from every caller, until a person resumes (automation.resume, or Resume in the editor). Looking still works.",
+              {Arg("reason", ParamType::String, "Why, shown in every refusal.")},
+              "{stopped, cancelled_jobs}", 0, [&r](Call& c) {
+                  // Not Mutates on purpose: stopping must always be possible, also while stopped or playing.
+                  r.SetStopped(true, c.caller().empty() ? std::string("the engine") : c.caller(), c.Str("reason"));
+                  Value cancelled = Value::Arr();
+                  for (const JobInfo* j : c.host().jobs().List())
+                      if (j->state == JobInfo::State::Running && c.host().jobs().Cancel(j->id)) cancelled.Push(Value::Str(j->id));
+                  return Result::Ok(Value::Obj().Set("stopped", Value::Boolean(true)).Set("cancelled_jobs", std::move(cancelled)));
+              }));
+    r.Add(MakeCommand("automation.resume", "Lift the emergency stop. Only a person may: an AI caller (an MCP client or the editor's chat) is refused.",
+              {}, "{stopped}", 0, [&r](Call& c) {
+                  if (IsAiCaller(c.caller()))
+                      return Result::Fail(code::Refused, "Only a person can resume automation after a stop (the editor's Resume button, or okay automation).");
+                  r.SetStopped(false);
+                  return Result::Ok(Value::Obj().Set("stopped", Value::Boolean(false)));
+              }, {code::Refused}));
     r.Add(MakeCommand("automation.host", "Say where commands run: the running editor or a headless host, the project, the scene, and whether the game is playing.",
               {}, "{kind, editor, playing, project, scene, objects, commands}", 0, [&r](Call& c) {
                   Value v = Value::Obj();

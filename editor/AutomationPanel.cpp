@@ -542,6 +542,26 @@ void DrawInput(EditorAgent& a, okay::editor::EditorState& ed) {
         }
     }
     DrawApproval(a);
+    // The emergency stop (automation.stop): every caller's changes refused, running long commands cancelled, until a person
+    // resumes. Shown here because this is where a person watches an AI work; MCP clients and the chat are stopped alike.
+    {
+        auto& reg = okay::automation::Commands();
+        okay::automation::RunOptions ro;
+        ro.caller = "editor";   // a person: the only kind of caller that may resume
+        if (reg.Stopped()) {
+            ImGui::TextColored(kBad, "%s", "Automation is stopped: no AI or script may change anything.");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Resume") && a.host) reg.Run(*a.host, "automation.resume", okay::json::Value::Obj(), ro);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Let AI clients, the chat and scripts make changes again.");
+        } else {
+            if (ImGui::SmallButton("Stop all automation") && a.host) {
+                if (running) a.agent->Stop();
+                reg.Run(*a.host, "automation.stop", okay::json::Value::Obj().Set("reason", okay::json::Value::Str("Stop all in the editor")), ro);
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", "Emergency stop: cancel what is running and refuse every change from Claude, MCP clients and scripts until you press Resume. Undo still works.");
+        }
+    }
     // A chip for the selected object: ticked, the next message tells Claude which object is selected.
     if (okay::GameObject* sel = ed.selected()) {
         const std::string chip = (v.attachSelection ? "[x] " : "[ ] ") + std::string("Selected: ") + sel->name;

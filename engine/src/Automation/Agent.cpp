@@ -1330,6 +1330,7 @@ void Agent::RunNextTool() {
         s.undoSteps = m_host.UndoCount();   // the count before; FinishTool turns it into the steps this command made
         RunOptions ro;
         ro.background = true;   // a long command goes on as a job; Tick follows it
+        ro.caller = "chat";
         Result r = m_registry.Run(m_host, s.command, s.params, ro);
         if (!r.job.empty()) {
             s.job = r.job;
@@ -1398,6 +1399,7 @@ void Agent::Approve(bool yes, bool always) {
     s.undoSteps = m_host.UndoCount();
     RunOptions ro;
     ro.background = true;
+    ro.caller = "chat";
     Result r = m_registry.Run(m_host, s.command, s.params, ro);
     (void)c;
     if (!r.job.empty()) { s.job = r.job; s.state = AgentStep::State::Running; Note("Step " + std::to_string(s.index) + ": " + s.plain + " (running...)"); return; }

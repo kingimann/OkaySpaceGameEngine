@@ -59,6 +59,22 @@ Claude panel (`editor/AutomationPanel.cpp`): the switches, "Set up Claude Deskto
 updates only `mcpServers.okayspace`, keeps the rest, `.bak` first, refuses broken JSON, writes only on the click),
 "Copy Claude Code command" and a status line.
 
+## Who asked, the history and the emergency stop
+
+Every caller says who it is in `RunOptions::caller`: `mcp` (an outside AI client through `okay mcp` or the link), `chat`
+(the editor's AI chat), `cli` (`okay automation`), `editor` (a person's button), `""` (the engine itself, a test).
+`Registry::Run` records each top-level run (a command run by a command is not recorded again) in a ring of the newest 1,000:
+the caller, the command, its parameters (cut to 400 characters), whether it worked, the error and the time it took.
+`automation.history` reads it with filters. Changing commands of a host with a project are also appended to
+`<project>/.okaylogs/automation.jsonl` (one JSON object a line; past 2 MB the file becomes `automation.1.jsonl`), so the
+record outlives the session.
+
+`automation.stop` is the emergency stop: it cancels every running job and, until a person resumes, `Registry::Run` refuses
+every `Mutates` command from every caller with `refused`, naming who stopped it and why. Looking still works, and so do the
+`undo.*` commands, so what an AI did can be taken back. `automation.resume` is refused for AI callers (`mcp`, `chat`); the AI
+panel's "Stop all automation" and "Resume" run the same two commands as `editor`. The table's history and stop live in one
+shared block, so a copy of the table cannot hide a run or lift a stop.
+
 ## Long commands: jobs (round 3)
 
 A command that can take long (a real `build.run`, `play.step` of more than 30 frames, `light.bake`, `nav.bake`) calls

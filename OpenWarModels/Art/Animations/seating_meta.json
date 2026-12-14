@@ -1,0 +1,204 @@
+{
+ "rootConvention": "clip root = stand point (feet), seat pelvis point = root + back * feetFwd (+ up seatHeight)",
+ "hipAboveSeat": 0.1,
+ "hipAboveSeatSofa": 0.105,
+ "hipAboveMattress": 0.1,
+ "seatHeights": {
+  "Low": 0.4,
+  "Mid": 0.47,
+  "High": 0.65
+ },
+ "feetFwd": {
+  "Low": 0.48,
+  "Mid": 0.44,
+  "High": 0.34
+ },
+ "sofaHeight": 0.46,
+ "sofaFeetFwd": 0.62,
+ "bedHeight": 0.56,
+ "bedFeetFwd": 0.39,
+ "lieBack": 0.3,
+ "standHipsHeight": 0.968,
+ "clips": [
+  {
+   "name": "Sit_Down_Low",
+   "frames": 43,
+   "seconds": 1.4,
+   "loop": false
+  },
+  {
+   "name": "Sit_Idle_Low",
+   "frames": 181,
+   "seconds": 6.0,
+   "loop": true
+  },
+  {
+   "name": "Sit_Idle_Lean_Low",
+   "frames": 181,
+   "seconds": 6.0,
+   "loop": false
+  },
+  {
+   "name": "Sit_Idle_Look_Low",
+   "frames": 151,
+   "seconds": 5.0,
+   "loop": false
+  },
+  {
+   "name": "Sit_Phone_Low",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": true
+  },
+  {
+   "name": "Sit_Stand_Up_Low",
+   "frames": 41,
+   "seconds": 1.333,
+   "loop": false
+  },
+  {
+   "name": "Sit_Down_Mid",
+   "frames": 43,
+   "seconds": 1.4,
+   "loop": false
+  },
+  {
+   "name": "Sit_Idle_Mid",
+   "frames": 181,
+   "seconds": 6.0,
+   "loop": true
+  },
+  {
+   "name": "Sit_Idle_Lean_Mid",
+   "frames": 181,
+   "seconds": 6.0,
+   "loop": false
+  },
+  {
+   "name": "Sit_Idle_Look_Mid",
+   "frames": 151,
+   "seconds": 5.0,
+   "loop": false
+  },
+  {
+   "name": "Sit_Phone_Mid",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": true
+  },
+  {
+   "name": "Sit_Stand_Up_Mid",
+   "frames": 41,
+   "seconds": 1.333,
+   "loop": false
+  },
+  {
+   "name": "Sit_Down_High",
+   "frames": 43,
+   "seconds": 1.4,
+   "loop": false
+  },
+  {
+   "name": "Sit_Idle_High",
+   "frames": 181,
+   "seconds": 6.0,
+   "loop": true
+  },
+  {
+   "name": "Sit_Idle_Lean_High",
+   "frames": 181,
+   "seconds": 6.0,
+   "loop": false
+  },
+  {
+   "name": "Sit_Idle_Look_High",
+   "frames": 151,
+   "seconds": 5.0,
+   "loop": false
+  },
+  {
+   "name": "Sit_Phone_High",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": true
+  },
+  {
+   "name": "Sit_Stand_Up_High",
+   "frames": 41,
+   "seconds": 1.333,
+   "loop": false
+  },
+  {
+   "name": "Sit_Bench",
+   "frames": 181,
+   "seconds": 6.0,
+   "loop": true
+  },
+  {
+   "name": "Sit_Down_Sofa",
+   "frames": 52,
+   "seconds": 1.7,
+   "loop": false
+  },
+  {
+   "name": "Sit_Sofa_Relaxed",
+   "frames": 211,
+   "seconds": 7.0,
+   "loop": true
+  },
+  {
+   "name": "Sit_Sofa_Phone",
+   "frames": 211,
+   "seconds": 7.0,
+   "loop": true
+  },
+  {
+   "name": "Sit_Stand_Up_Sofa",
+   "frames": 57,
+   "seconds": 1.867,
+   "loop": false
+  },
+  {
+   "name": "Bed_Sit_Edge",
+   "frames": 181,
+   "seconds": 6.0,
+   "loop": true
+  },
+  {
+   "name": "Bed_Lie_Down_L",
+   "frames": 83,
+   "seconds": 2.733,
+   "loop": false
+  },
+  {
+   "name": "Bed_Lie_Down_R",
+   "frames": 83,
+   "seconds": 2.733,
+   "loop": false
+  },
+  {
+   "name": "Bed_Sleep_Idle_L",
+   "frames": 271,
+   "seconds": 9.0,
+   "loop": true
+  },
+  {
+   "name": "Bed_Sleep_Idle_R",
+   "frames": 271,
+   "seconds": 9.0,
+   "loop": true
+  },
+  {
+   "name": "Bed_Get_Up_L",
+   "frames": 91,
+   "seconds": 3.0,
+   "loop": false
+  },
+  {
+   "name": "Bed_Get_Up_R",
+   "frames": 91,
+   "seconds": 3.0,
+   "loop": false
+  }
+ ]
+}

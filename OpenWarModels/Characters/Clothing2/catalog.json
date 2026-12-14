@@ -1,0 +1,1463 @@
+{
+ "version": 1,
+ "source": "ArtSource/Clothing2 (ow_art.garments generator)",
+ "rig": "HBM (Tools/RigFixer/work/*_fix.blend)",
+ "notes": [
+  "Garments are skinned to the HBM Armature (same bone names/rest pose as HBM_Male/Female.fbx).",
+  "Albedo is greyscale: final colour = Albedo x tint(zone) x AO; Mask RGBA = zones A/B/C + metal.",
+  "Shoes raise the foot: offset the character root by soleHeight when shoes are worn.",
+  "hidesMasks hides whole body regions only; partial cover needs per-vertex cover bits (TODO)."
+ ],
+ "items": [
+  {
+   "id": "Bomber_M",
+   "sex": "male",
+   "template": "bomber",
+   "slot": "Outer",
+   "layer": 5,
+   "fbx": "Bomber_M.fbx",
+   "lods": [
+    "Bomber_M_LOD0",
+    "Bomber_M_LOD1",
+    "Bomber_M_LOD2"
+   ],
+   "tris": [
+    24250,
+    12125,
+    5334
+   ],
+   "hidesRegions": [
+    "Torso",
+    "UpperArms",
+    "Forearms"
+   ],
+   "hidesMasks": 7,
+   "conflicts": [
+    "Hoodie_M",
+    "Hoodie_F"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.2,
+      0.24,
+      0.17
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.1,
+      0.11,
+      0.09
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.2,
+      0.24,
+      0.17
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "nylon",
+   "textures": {
+    "Albedo": "Textures/Bomber_M_Albedo.png",
+    "Normal": "Textures/Bomber_M_Normal.png",
+    "Rough": "Textures/Bomber_M_Rough.png",
+    "Mask": "Textures/Bomber_M_Mask.png",
+    "AO": "Textures/Bomber_M_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old",
+    "Corr_LeftLowerArm_Bend90",
+    "Corr_LeftUpperArm_Down75",
+    "Corr_LeftUpperArm_Forward90",
+    "Corr_LeftUpperArm_Raise90",
+    "Corr_RightLowerArm_Bend90",
+    "Corr_RightUpperArm_Down75",
+    "Corr_RightUpperArm_Forward90",
+    "Corr_RightUpperArm_Raise90"
+   ],
+   "qa": "FAILED"
+  },
+  {
+   "id": "Boots_M",
+   "sex": "male",
+   "template": "boots",
+   "slot": "Feet",
+   "layer": 1,
+   "fbx": "Boots_M.fbx",
+   "lods": [
+    "Boots_M_LOD0",
+    "Boots_M_LOD1",
+    "Boots_M_LOD2"
+   ],
+   "tris": [
+    8730,
+    4365,
+    1919
+   ],
+   "hidesRegions": [
+    "Feet"
+   ],
+   "hidesMasks": 64,
+   "conflicts": [
+    "Sneakers_M"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.3,
+      0.2,
+      0.12
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.1,
+      0.09,
+      0.08
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.55,
+      0.42,
+      0.25
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "leather",
+   "textures": {
+    "Albedo": "Textures/Boots_M_Albedo.png",
+    "Normal": "Textures/Boots_M_Normal.png",
+    "Rough": "Textures/Boots_M_Rough.png",
+    "Mask": "Textures/Boots_M_Mask.png",
+    "AO": "Textures/Boots_M_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old"
+   ],
+   "qa": "OK",
+   "soleHeight": 0.034,
+   "soleHeightToe": 0.018
+  },
+  {
+   "id": "Chinos_M",
+   "sex": "male",
+   "template": "chinos",
+   "slot": "Legs",
+   "layer": 2,
+   "fbx": "Chinos_M.fbx",
+   "lods": [
+    "Chinos_M_LOD0",
+    "Chinos_M_LOD1",
+    "Chinos_M_LOD2"
+   ],
+   "tris": [
+    14526,
+    7263,
+    3195
+   ],
+   "hidesRegions": [
+    "Thighs",
+    "Shins"
+   ],
+   "hidesMasks": 48,
+   "conflicts": [
+    "Jeans_M",
+    "Joggers_M",
+    "Shorts_M"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.62,
+      0.55,
+      0.42
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.62,
+      0.55,
+      0.42
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.62,
+      0.55,
+      0.42
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "twill",
+   "textures": {
+    "Albedo": "Textures/Chinos_M_Albedo.png",
+    "Normal": "Textures/Chinos_M_Normal.png",
+    "Rough": "Textures/Chinos_M_Rough.png",
+    "Mask": "Textures/Chinos_M_Mask.png",
+    "AO": "Textures/Chinos_M_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old",
+    "Corr_Spine_Crouch",
+    "Corr_Hips_Sit",
+    "Corr_LeftLowerLeg_Bend90",
+    "Corr_LeftUpperLeg_Raise90",
+    "Corr_RightLowerLeg_Bend90",
+    "Corr_RightUpperLeg_Raise90"
+   ],
+   "qa": "FAILED"
+  },
+  {
+   "id": "Hoodie_M",
+   "sex": "male",
+   "template": "hoodie",
+   "slot": "Top",
+   "layer": 4,
+   "fbx": "Hoodie_M.fbx",
+   "lods": [
+    "Hoodie_M_LOD0",
+    "Hoodie_M_LOD1",
+    "Hoodie_M_LOD2"
+   ],
+   "tris": [
+    24250,
+    12125,
+    5335
+   ],
+   "hidesRegions": [
+    "Torso",
+    "UpperArms",
+    "Forearms"
+   ],
+   "hidesMasks": 7,
+   "conflicts": [
+    "Bomber_M",
+    "Shirt_M",
+    "Tee_M"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.28,
+      0.29,
+      0.31
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.28,
+      0.29,
+      0.31
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.28,
+      0.29,
+      0.31
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "fleece",
+   "textures": {
+    "Albedo": "Textures/Hoodie_M_Albedo.png",
+    "Normal": "Textures/Hoodie_M_Normal.png",
+    "Rough": "Textures/Hoodie_M_Rough.png",
+    "Mask": "Textures/Hoodie_M_Mask.png",
+    "AO": "Textures/Hoodie_M_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old",
+    "Corr_LeftLowerArm_Bend90",
+    "Corr_LeftUpperArm_Down75",
+    "Corr_LeftUpperArm_Forward90",
+    "Corr_LeftUpperArm_Raise90",
+    "Corr_RightLowerArm_Bend90",
+    "Corr_RightUpperArm_Down75",
+    "Corr_RightUpperArm_Forward90",
+    "Corr_RightUpperArm_Raise90"
+   ],
+   "qa": "OK"
+  },
+  {
+   "id": "Jeans_M",
+   "sex": "male",
+   "template": "jeans",
+   "slot": "Legs",
+   "layer": 2,
+   "fbx": "Jeans_M.fbx",
+   "lods": [
+    "Jeans_M_LOD0",
+    "Jeans_M_LOD1",
+    "Jeans_M_LOD2"
+   ],
+   "tris": [
+    13910,
+    6955,
+    3060
+   ],
+   "hidesRegions": [
+    "Thighs",
+    "Shins"
+   ],
+   "hidesMasks": 48,
+   "conflicts": [
+    "Chinos_M",
+    "Joggers_M",
+    "Shorts_M"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.2,
+      0.28,
+      0.46
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.2,
+      0.28,
+      0.46
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.8,
+      0.52,
+      0.22
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "denim",
+   "textures": {
+    "Albedo": "Textures/Jeans_M_Albedo.png",
+    "Normal": "Textures/Jeans_M_Normal.png",
+    "Rough": "Textures/Jeans_M_Rough.png",
+    "Mask": "Textures/Jeans_M_Mask.png",
+    "AO": "Textures/Jeans_M_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old",
+    "Corr_Spine_Crouch",
+    "Corr_Hips_Sit",
+    "Corr_LeftLowerLeg_Bend90",
+    "Corr_LeftUpperLeg_Raise90",
+    "Corr_RightLowerLeg_Bend90",
+    "Corr_RightUpperLeg_Raise90"
+   ],
+   "qa": "FAILED"
+  },
+  {
+   "id": "Joggers_M",
+   "sex": "male",
+   "template": "joggers",
+   "slot": "Legs",
+   "layer": 2,
+   "fbx": "Joggers_M.fbx",
+   "lods": [
+    "Joggers_M_LOD0",
+    "Joggers_M_LOD1",
+    "Joggers_M_LOD2"
+   ],
+   "tris": [
+    12509,
+    6253,
+    2750
+   ],
+   "hidesRegions": [
+    "Thighs",
+    "Shins"
+   ],
+   "hidesMasks": 48,
+   "conflicts": [
+    "Chinos_M",
+    "Jeans_M",
+    "Shorts_M"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.3,
+      0.3,
+      0.31
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.3,
+      0.3,
+      0.31
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.3,
+      0.3,
+      0.31
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "fleece",
+   "textures": {
+    "Albedo": "Textures/Joggers_M_Albedo.png",
+    "Normal": "Textures/Joggers_M_Normal.png",
+    "Rough": "Textures/Joggers_M_Rough.png",
+    "Mask": "Textures/Joggers_M_Mask.png",
+    "AO": "Textures/Joggers_M_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old",
+    "Corr_Spine_Crouch",
+    "Corr_Hips_Sit",
+    "Corr_LeftLowerLeg_Bend90",
+    "Corr_LeftUpperLeg_Raise90",
+    "Corr_RightLowerLeg_Bend90",
+    "Corr_RightUpperLeg_Raise90"
+   ],
+   "qa": "FAILED"
+  },
+  {
+   "id": "Shirt_M",
+   "sex": "male",
+   "template": "shirt",
+   "slot": "Top",
+   "layer": 3,
+   "fbx": "Shirt_M.fbx",
+   "lods": [
+    "Shirt_M_LOD0",
+    "Shirt_M_LOD1",
+    "Shirt_M_LOD2"
+   ],
+   "tris": [
+    24848,
+    12423,
+    5465
+   ],
+   "hidesRegions": [
+    "Torso",
+    "UpperArms",
+    "Forearms"
+   ],
+   "hidesMasks": 7,
+   "conflicts": [
+    "Hoodie_M",
+    "Tee_M"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.8,
+      0.84,
+      0.9
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.8,
+      0.84,
+      0.9
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.8,
+      0.84,
+      0.9
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "poplin",
+   "textures": {
+    "Albedo": "Textures/Shirt_M_Albedo.png",
+    "Normal": "Textures/Shirt_M_Normal.png",
+    "Rough": "Textures/Shirt_M_Rough.png",
+    "Mask": "Textures/Shirt_M_Mask.png",
+    "AO": "Textures/Shirt_M_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old",
+    "Corr_LeftLowerArm_Bend90",
+    "Corr_LeftUpperArm_Down75",
+    "Corr_LeftUpperArm_Forward90",
+    "Corr_LeftUpperArm_Raise90",
+    "Corr_RightLowerArm_Bend90",
+    "Corr_RightUpperArm_Down75",
+    "Corr_RightUpperArm_Forward90",
+    "Corr_RightUpperArm_Raise90"
+   ],
+   "qa": "FAILED"
+  },
+  {
+   "id": "Shorts_M",
+   "sex": "male",
+   "template": "shorts",
+   "slot": "Legs",
+   "layer": 2,
+   "fbx": "Shorts_M.fbx",
+   "lods": [
+    "Shorts_M_LOD0",
+    "Shorts_M_LOD1",
+    "Shorts_M_LOD2"
+   ],
+   "tris": [
+    7129,
+    3564,
+    1567
+   ],
+   "hidesRegions": [
+    "Thighs"
+   ],
+   "hidesMasks": 16,
+   "conflicts": [
+    "Chinos_M",
+    "Jeans_M",
+    "Joggers_M"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.45,
+      0.42,
+      0.33
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.45,
+      0.42,
+      0.33
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.45,
+      0.42,
+      0.33
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "twill",
+   "textures": {
+    "Albedo": "Textures/Shorts_M_Albedo.png",
+    "Normal": "Textures/Shorts_M_Normal.png",
+    "Rough": "Textures/Shorts_M_Rough.png",
+    "Mask": "Textures/Shorts_M_Mask.png",
+    "AO": "Textures/Shorts_M_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old",
+    "Corr_Spine_Crouch",
+    "Corr_Hips_Sit",
+    "Corr_LeftLowerLeg_Bend90",
+    "Corr_LeftUpperLeg_Raise90",
+    "Corr_RightLowerLeg_Bend90",
+    "Corr_RightUpperLeg_Raise90"
+   ],
+   "qa": "OK"
+  },
+  {
+   "id": "Sneakers_M",
+   "sex": "male",
+   "template": "sneakers",
+   "slot": "Feet",
+   "layer": 1,
+   "fbx": "Sneakers_M.fbx",
+   "lods": [
+    "Sneakers_M_LOD0",
+    "Sneakers_M_LOD1",
+    "Sneakers_M_LOD2"
+   ],
+   "tris": [
+    8730,
+    4365,
+    1920
+   ],
+   "hidesRegions": [
+    "Feet"
+   ],
+   "hidesMasks": 64,
+   "conflicts": [
+    "Boots_M"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.86,
+      0.86,
+      0.84
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.92,
+      0.91,
+      0.88
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.9,
+      0.9,
+      0.9
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "leather",
+   "textures": {
+    "Albedo": "Textures/Sneakers_M_Albedo.png",
+    "Normal": "Textures/Sneakers_M_Normal.png",
+    "Rough": "Textures/Sneakers_M_Rough.png",
+    "Mask": "Textures/Sneakers_M_Mask.png",
+    "AO": "Textures/Sneakers_M_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old"
+   ],
+   "qa": "OK",
+   "soleHeight": 0.024,
+   "soleHeightToe": 0.013
+  },
+  {
+   "id": "Tee_M",
+   "sex": "male",
+   "template": "tee",
+   "slot": "Top",
+   "layer": 3,
+   "fbx": "Tee_M.fbx",
+   "lods": [
+    "Tee_M_LOD0",
+    "Tee_M_LOD1",
+    "Tee_M_LOD2"
+   ],
+   "tris": [
+    16023,
+    8011,
+    3525
+   ],
+   "hidesRegions": [
+    "Torso"
+   ],
+   "hidesMasks": 1,
+   "conflicts": [
+    "Hoodie_M",
+    "Shirt_M"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.16,
+      0.3,
+      0.38
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.16,
+      0.3,
+      0.38
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.16,
+      0.3,
+      0.38
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "jersey",
+   "textures": {
+    "Albedo": "Textures/Tee_M_Albedo.png",
+    "Normal": "Textures/Tee_M_Normal.png",
+    "Rough": "Textures/Tee_M_Rough.png",
+    "Mask": "Textures/Tee_M_Mask.png",
+    "AO": "Textures/Tee_M_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old",
+    "Corr_LeftUpperArm_Down75",
+    "Corr_LeftUpperArm_Forward90",
+    "Corr_LeftUpperArm_Raise90",
+    "Corr_RightLowerArm_Bend90",
+    "Corr_RightUpperArm_Down75",
+    "Corr_RightUpperArm_Forward90",
+    "Corr_RightUpperArm_Raise90"
+   ],
+   "qa": "OK"
+  },
+  {
+   "id": "Blouse_F",
+   "sex": "female",
+   "template": "blouse",
+   "slot": "Top",
+   "layer": 3,
+   "fbx": "Blouse_F.fbx",
+   "lods": [
+    "Blouse_F_LOD0",
+    "Blouse_F_LOD1",
+    "Blouse_F_LOD2"
+   ],
+   "tris": [
+    24067,
+    12032,
+    5293
+   ],
+   "hidesRegions": [
+    "Torso",
+    "UpperArms",
+    "Forearms"
+   ],
+   "hidesMasks": 7,
+   "conflicts": [
+    "Hoodie_F",
+    "Tee_F"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.92,
+      0.9,
+      0.86
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.92,
+      0.9,
+      0.86
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.92,
+      0.9,
+      0.86
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "poplin",
+   "textures": {
+    "Albedo": "Textures/Blouse_F_Albedo.png",
+    "Normal": "Textures/Blouse_F_Normal.png",
+    "Rough": "Textures/Blouse_F_Rough.png",
+    "Mask": "Textures/Blouse_F_Mask.png",
+    "AO": "Textures/Blouse_F_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old",
+    "Corr_LeftLowerArm_Bend90",
+    "Corr_LeftUpperArm_Down75",
+    "Corr_LeftUpperArm_Forward90",
+    "Corr_LeftUpperArm_Raise90",
+    "Corr_RightLowerArm_Bend90",
+    "Corr_RightUpperArm_Down75",
+    "Corr_RightUpperArm_Forward90",
+    "Corr_RightUpperArm_Raise90"
+   ],
+   "qa": "FAILED"
+  },
+  {
+   "id": "Boots_F",
+   "sex": "female",
+   "template": "boots",
+   "slot": "Feet",
+   "layer": 1,
+   "fbx": "Boots_F.fbx",
+   "lods": [
+    "Boots_F_LOD0",
+    "Boots_F_LOD1",
+    "Boots_F_LOD2"
+   ],
+   "tris": [
+    8729,
+    4364,
+    1920
+   ],
+   "hidesRegions": [
+    "Feet"
+   ],
+   "hidesMasks": 64,
+   "conflicts": [
+    "Sneakers_F"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.17,
+      0.1,
+      0.055
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.07,
+      0.06,
+      0.05
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.55,
+      0.42,
+      0.25
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "leather",
+   "textures": {
+    "Albedo": "Textures/Boots_F_Albedo.png",
+    "Normal": "Textures/Boots_F_Normal.png",
+    "Rough": "Textures/Boots_F_Rough.png",
+    "Mask": "Textures/Boots_F_Mask.png",
+    "AO": "Textures/Boots_F_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old"
+   ],
+   "qa": "OK",
+   "soleHeight": 0.034,
+   "soleHeightToe": 0.018
+  },
+  {
+   "id": "Hoodie_F",
+   "sex": "female",
+   "template": "hoodie",
+   "slot": "Top",
+   "layer": 4,
+   "fbx": "Hoodie_F.fbx",
+   "lods": [
+    "Hoodie_F_LOD0",
+    "Hoodie_F_LOD1",
+    "Hoodie_F_LOD2"
+   ],
+   "tris": [
+    24249,
+    12124,
+    5333
+   ],
+   "hidesRegions": [
+    "Torso",
+    "UpperArms",
+    "Forearms"
+   ],
+   "hidesMasks": 7,
+   "conflicts": [
+    "Bomber_M",
+    "Blouse_F",
+    "Tee_F"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.55,
+      0.42,
+      0.45
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.55,
+      0.42,
+      0.45
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.55,
+      0.42,
+      0.45
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "fleece",
+   "textures": {
+    "Albedo": "Textures/Hoodie_F_Albedo.png",
+    "Normal": "Textures/Hoodie_F_Normal.png",
+    "Rough": "Textures/Hoodie_F_Rough.png",
+    "Mask": "Textures/Hoodie_F_Mask.png",
+    "AO": "Textures/Hoodie_F_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old",
+    "Corr_LeftLowerArm_Bend90",
+    "Corr_LeftUpperArm_Down75",
+    "Corr_LeftUpperArm_Forward90",
+    "Corr_LeftUpperArm_Raise90",
+    "Corr_RightLowerArm_Bend90",
+    "Corr_RightUpperArm_Down75",
+    "Corr_RightUpperArm_Forward90",
+    "Corr_RightUpperArm_Raise90"
+   ],
+   "qa": "FAILED"
+  },
+  {
+   "id": "Jeans_F",
+   "sex": "female",
+   "template": "jeans",
+   "slot": "Legs",
+   "layer": 2,
+   "fbx": "Jeans_F.fbx",
+   "lods": [
+    "Jeans_F_LOD0",
+    "Jeans_F_LOD1",
+    "Jeans_F_LOD2"
+   ],
+   "tris": [
+    14795,
+    7396,
+    3254
+   ],
+   "hidesRegions": [
+    "Thighs",
+    "Shins"
+   ],
+   "hidesMasks": 48,
+   "conflicts": [
+    "Leggings_F",
+    "Skirt_F"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.2,
+      0.28,
+      0.46
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.2,
+      0.28,
+      0.46
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.8,
+      0.52,
+      0.22
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "denim",
+   "textures": {
+    "Albedo": "Textures/Jeans_F_Albedo.png",
+    "Normal": "Textures/Jeans_F_Normal.png",
+    "Rough": "Textures/Jeans_F_Rough.png",
+    "Mask": "Textures/Jeans_F_Mask.png",
+    "AO": "Textures/Jeans_F_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old",
+    "Corr_Spine_Crouch",
+    "Corr_Hips_Sit",
+    "Corr_LeftLowerLeg_Bend90",
+    "Corr_LeftUpperLeg_Raise90",
+    "Corr_RightLowerLeg_Bend90",
+    "Corr_RightUpperLeg_Raise90"
+   ],
+   "qa": "FAILED"
+  },
+  {
+   "id": "Leggings_F",
+   "sex": "female",
+   "template": "leggings",
+   "slot": "Legs",
+   "layer": 1,
+   "fbx": "Leggings_F.fbx",
+   "lods": [
+    "Leggings_F_LOD0",
+    "Leggings_F_LOD1",
+    "Leggings_F_LOD2"
+   ],
+   "tris": [
+    14378,
+    7189,
+    3162
+   ],
+   "hidesRegions": [
+    "Thighs",
+    "Shins"
+   ],
+   "hidesMasks": 48,
+   "conflicts": [
+    "Jeans_F",
+    "Skirt_F"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.07,
+      0.07,
+      0.08
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.07,
+      0.07,
+      0.08
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.07,
+      0.07,
+      0.08
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "jersey",
+   "textures": {
+    "Albedo": "Textures/Leggings_F_Albedo.png",
+    "Normal": "Textures/Leggings_F_Normal.png",
+    "Rough": "Textures/Leggings_F_Rough.png",
+    "Mask": "Textures/Leggings_F_Mask.png",
+    "AO": "Textures/Leggings_F_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old",
+    "Corr_Spine_Crouch",
+    "Corr_Hips_Sit",
+    "Corr_LeftLowerLeg_Bend90",
+    "Corr_LeftUpperLeg_Raise90",
+    "Corr_RightLowerLeg_Bend90",
+    "Corr_RightUpperLeg_Raise90"
+   ],
+   "qa": "OK"
+  },
+  {
+   "id": "Skirt_F",
+   "sex": "female",
+   "template": "skirt",
+   "slot": "Legs",
+   "layer": 2,
+   "fbx": "Skirt_F.fbx",
+   "lods": [
+    "Skirt_F_LOD0",
+    "Skirt_F_LOD1",
+    "Skirt_F_LOD2"
+   ],
+   "tris": [
+    5732,
+    2865,
+    1261
+   ],
+   "hidesRegions": [],
+   "hidesMasks": 0,
+   "conflicts": [
+    "Jeans_F",
+    "Leggings_F"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.16,
+      0.16,
+      0.18
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.16,
+      0.16,
+      0.18
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.16,
+      0.16,
+      0.18
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "twill",
+   "textures": {
+    "Albedo": "Textures/Skirt_F_Albedo.png",
+    "Normal": "Textures/Skirt_F_Normal.png",
+    "Rough": "Textures/Skirt_F_Rough.png",
+    "Mask": "Textures/Skirt_F_Mask.png",
+    "AO": "Textures/Skirt_F_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old",
+    "Corr_Spine_Crouch",
+    "Corr_Hips_Sit",
+    "Corr_LeftUpperLeg_Raise90",
+    "Corr_RightUpperLeg_Raise90"
+   ],
+   "qa": "FAILED"
+  },
+  {
+   "id": "Sneakers_F",
+   "sex": "female",
+   "template": "sneakers",
+   "slot": "Feet",
+   "layer": 1,
+   "fbx": "Sneakers_F.fbx",
+   "lods": [
+    "Sneakers_F_LOD0",
+    "Sneakers_F_LOD1",
+    "Sneakers_F_LOD2"
+   ],
+   "tris": [
+    8730,
+    4364,
+    1919
+   ],
+   "hidesRegions": [
+    "Feet"
+   ],
+   "hidesMasks": 64,
+   "conflicts": [
+    "Boots_F"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.92,
+      0.9,
+      0.88
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.95,
+      0.94,
+      0.92
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.85,
+      0.65,
+      0.65
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "leather",
+   "textures": {
+    "Albedo": "Textures/Sneakers_F_Albedo.png",
+    "Normal": "Textures/Sneakers_F_Normal.png",
+    "Rough": "Textures/Sneakers_F_Rough.png",
+    "Mask": "Textures/Sneakers_F_Mask.png",
+    "AO": "Textures/Sneakers_F_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old"
+   ],
+   "qa": "OK",
+   "soleHeight": 0.024,
+   "soleHeightToe": 0.013
+  },
+  {
+   "id": "Tee_F",
+   "sex": "female",
+   "template": "tee",
+   "slot": "Top",
+   "layer": 3,
+   "fbx": "Tee_F.fbx",
+   "lods": [
+    "Tee_F_LOD0",
+    "Tee_F_LOD1",
+    "Tee_F_LOD2"
+   ],
+   "tris": [
+    14955,
+    7476,
+    3290
+   ],
+   "hidesRegions": [
+    "Torso"
+   ],
+   "hidesMasks": 1,
+   "conflicts": [
+    "Blouse_F",
+    "Hoodie_F"
+   ],
+   "colourZones": {
+    "A": {
+     "mask": "R",
+     "use": "main fabric",
+     "default": [
+      0.78,
+      0.74,
+      0.68
+     ]
+    },
+    "B": {
+     "mask": "G",
+     "use": "trim / rib / sole",
+     "default": [
+      0.78,
+      0.74,
+      0.68
+     ]
+    },
+    "C": {
+     "mask": "B",
+     "use": "thread / cords / laces",
+     "default": [
+      0.78,
+      0.74,
+      0.68
+     ]
+    },
+    "metal": {
+     "mask": "A",
+     "use": "buttons / rivets / zip / eyelets (untinted)"
+    }
+   },
+   "fabric": "jersey",
+   "textures": {
+    "Albedo": "Textures/Tee_F_Albedo.png",
+    "Normal": "Textures/Tee_F_Normal.png",
+    "Rough": "Textures/Tee_F_Rough.png",
+    "Mask": "Textures/Tee_F_Mask.png",
+    "AO": "Textures/Tee_F_AO.png"
+   },
+   "blendShapes": [
+    "Body_Heavy",
+    "Body_Thin",
+    "Body_Muscular",
+    "Body_Old",
+    "Corr_LeftLowerArm_Bend90",
+    "Corr_LeftUpperArm_Down75",
+    "Corr_LeftUpperArm_Forward90",
+    "Corr_LeftUpperArm_Raise90",
+    "Corr_RightLowerArm_Bend90",
+    "Corr_RightUpperArm_Down75",
+    "Corr_RightUpperArm_Forward90",
+    "Corr_RightUpperArm_Raise90"
+   ],
+   "qa": "OK"
+  }
+ ]
+}

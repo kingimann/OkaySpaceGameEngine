@@ -634,10 +634,8 @@ std::string CodeOnly(const std::string& line, bool& inBlock) {
     return out;
 }
 
-std::vector<std::string> SplitLines(const std::string& s) {
-    std::vector<std::string> lines = str::SplitExact(s, '\n');
-    for (std::string& l : lines) if (!l.empty() && l.back() == '\r') l.pop_back();   // Windows line ends
-    return lines;
+void DropCarriageReturns(std::vector<std::string>& lines) {   // Windows line ends
+    for (std::string& l : lines) if (!l.empty() && l.back() == '\r') l.pop_back();
 }
 
 // The setting line directly above line index `i` (blank lines between are allowed; any other line ends the search).
@@ -661,7 +659,8 @@ std::vector<ScriptSettingDecl> OkayScriptSettings(const std::string& source) {
     static const std::unordered_set<std::string> kHidden = {"private", "static", "const", "internal"};
     std::vector<ScriptSettingDecl> out;
     std::unordered_set<std::string> seen;
-    const std::vector<std::string> lines = SplitLines(source);
+    std::vector<std::string> lines = str::SplitExact(source, '\n');
+    DropCarriageReturns(lines);
     bool inBlock = false;
     int depth = 0;
     std::vector<bool> classAt;   // per open brace: true when it opened a class body
@@ -749,7 +748,8 @@ std::vector<ScriptSettingDecl> OkayScriptSettings(const std::string& source) {
 
 ScriptSettingInfo SettingLineFor(const std::string& source, const std::string& name) {
     if (!IsIdent(name)) return {};
-    const std::vector<std::string> lines = SplitLines(source);
+    std::vector<std::string> lines = str::SplitExact(source, '\n');
+    DropCarriageReturns(lines);
     for (std::size_t i = 0; i < lines.size(); ++i) {
         const std::string& l = lines[i];
         std::size_t p = 0;

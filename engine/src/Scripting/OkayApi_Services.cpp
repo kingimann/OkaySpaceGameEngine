@@ -178,6 +178,14 @@ void ResetServices() {
     Timers().clear();
 }
 
+ServiceCounts CountServices() {
+    ServiceCounts c;
+    c.programStore = ProgramStore().size();
+    for (const auto& kv : Listeners()) c.listeners += kv.second.size();
+    c.timers = Timers().size();
+    return c;
+}
+
 // ---- Events ----
 V EventsSend(GameObject* self, Args& a) {
     GameObject* g = Me(self, a[2]);

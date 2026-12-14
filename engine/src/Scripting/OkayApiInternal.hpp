@@ -54,4 +54,13 @@ int IntArg(const V& v);
 struct Contact { Vec3 point; Vec3 normal; float speed = 0.0f; };
 Contact& CurrentContact();
 
+/// How much the script services hold now (leak checks: tests/test_lifecycle_soak.cpp). Declared here, not in
+/// OkayApi.hpp, because Scene.hpp includes that header and every engine file would rebuild for a test-only query.
+struct ServiceCounts {
+    std::size_t programStore = 0;   ///< Okay.Store.set_global values
+    std::size_t listeners = 0;      ///< Okay.Events.listen entries, over every event
+    std::size_t timers = 0;         ///< Okay.Timer.after / every records
+};
+ServiceCounts CountServices();
+
 } // namespace okay::okayapi

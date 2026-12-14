@@ -208,6 +208,13 @@ public:
         return n;
     }
 
+    /// Subscribers of every event type (leak checks: tests/test_lifecycle_soak.cpp).
+    std::size_t TotalSubscriberCount() const {
+        std::size_t n = 0;
+        for (const auto& kv : m_handlers) for (const auto& e : kv.second) if (e->alive) ++n;
+        return n;
+    }
+
     /// Remove every subscriber (deferred to the end of the running Publish, if any).
     void Clear() {
         for (auto& kv : m_handlers) for (auto& e : kv.second) e->alive = false;

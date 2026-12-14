@@ -197,9 +197,10 @@ static void BuildingTests() {
     GameObject* door = Find(root, "Diner_Door");
     CHECK(door && Drawn(door->GetComponent<MeshRenderer>() ? door : door->transform->GetChild(0)->gameObject));
     // Many materials: one drawn part each under LOD0, with pictures from Buildings/Textures ("Textures\x.png").
+    // OW_Glass and OW_Emissive are colour-only materials (the file names no picture for them).
     int parts = 0, textured = 0;
     if (l0) l0->ForEachDescendant([&](GameObject& d) {
-        if (!Drawn(&d)) return;
+        if (!Drawn(&d) || EndsWith(d.name, "_OW_Glass") || EndsWith(d.name, "_OW_Emissive")) return;
         ++parts;
         const std::string t = fs::u8path(d.GetComponent<MeshRenderer>()->texture).generic_u8string();
         if (t.find("Buildings/Textures/OWB_") != std::string::npos || EndsWith(t, "Textures/OW_Palette.png")) ++textured;
@@ -239,6 +240,11 @@ static void FullSetTests() {
             }
             const Vec3 size = b.hi - b.lo;
             CHECK(size.z > 3.0f && size.z < 5.5f);   // a small car, metres
+            // No VeloraPico_LOD0: the plainly named parts (Body, Door_FL, ...) are the detailed level, so the file's
+            // LOD1 and LOD2 copies are both off instead of drawn over them.
+            CHECK(Find(root, "VeloraPico_LOD1") && !Find(root, "VeloraPico_LOD1")->ActiveInHierarchy());
+            CHECK(Find(root, "VeloraPico_LOD2") && !Find(root, "VeloraPico_LOD2")->ActiveInHierarchy());
+            CHECK(Find(root, "Body") && Find(root, "Body")->ActiveInHierarchy());
             CHECK(Near(Find(root, "Door_FL") ? Find(root, "Door_FL")->transform->localPosition : Vec3{}, Vec3{0.876f, 0.766f, 0.715f}, 2e-3f));
         }
     }

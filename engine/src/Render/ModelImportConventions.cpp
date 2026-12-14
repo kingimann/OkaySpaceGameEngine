@@ -5,7 +5,8 @@
 //                 Mesh Collider built from its own triangles, placed exactly where the part is (a dynamic body uses the
 //                 convex hull, see MeshCollider3D).
 //   * LOD levels: "<base>_LOD0", "<base>_LOD1", ... siblings under one parent form one LOD set. Only the most detailed
-//                 level present is shown; the other levels stay in the scene, switched off, so nothing is lost.
+//                 level present is shown; the other levels stay in the scene, switched off, so nothing is lost. A set
+//                 with no "_LOD0" next to plainly named drawn parts (those are the detailed level) is switched off whole.
 //   * markers:    objects with no mesh (seat, hand, camera-target points) stay plain invisible transforms; nothing is
 //                 added to them and the editor draws no shape for an object without components.
 // Blender's duplicate suffix (".001") is ignored when a name is read.
@@ -122,6 +123,21 @@ ModelConventionReport ApplyModelConventions(Scene& scene, GameObject* root) {
         auto& levels = kv.second;
         int best = levels.front().first;
         for (const auto& lv : levels) if (lv.first < best) best = lv.first;
+        // No "_LOD0" in the set: when the parent also holds drawn parts outside the set (a car whose detailed parts are
+        // "Body", "Door_FL", ... next to "Car_LOD1" and "Car_LOD2"), those parts are level 0 and every level of the set
+        // is a cheaper copy of them: all are switched off. Without such parts the lowest level present is shown.
+        if (best > 0) {
+            GameObject* parent = kv.first.first;
+            bool detailOutside = false;
+            if (parent && parent->transform) {
+                for (int c = 0; c < parent->transform->ChildCount() && !detailOutside; ++c) {
+                    GameObject* sib = parent->transform->GetChild(c)->gameObject;
+                    if (!sib || AuthoredLodLevel(sib->name) >= 0 || IsCollisionPartName(sib->name)) continue;
+                    if (sib->GetComponentInChildren<MeshRenderer>(true)) detailOutside = true;
+                }
+            }
+            if (detailOutside) best = -1;   // matches no level: all off
+        }
         bool shown = false;
         for (const auto& lv : levels) {
             if (lv.first == best && !shown) { shown = true; continue; }   // the most detailed level (one object of it)

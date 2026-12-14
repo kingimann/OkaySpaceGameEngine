@@ -47,7 +47,7 @@ GameObject* ImportModelScene(Scene& scene, const std::string& path, bool* ok = n
 /// Naming conventions read at import, for every model format (engine/src/Render/ModelImportConventions.cpp):
 /// "<name>_COL", "<name>_COL_<n>" and "UCX_<name>" parts are collision shapes (not drawn; a Mesh Collider on the part);
 /// "<base>_LOD0", "<base>_LOD1", ... siblings are one authored LOD set (only the most detailed level present is on, the
-/// others stay in the scene switched off); objects with no mesh stay invisible markers. Run by ImportModelScene unless the
+/// others stay in the scene switched off; a set with no LOD0 beside plainly named drawn parts is switched off whole); objects with no mesh stay invisible markers. Run by ImportModelScene unless the
 /// model's import settings turn `conventions` off.
 struct ModelConventionReport {
     int colliders = 0;       ///< collision parts turned into colliders

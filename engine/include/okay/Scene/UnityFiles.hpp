@@ -99,8 +99,9 @@ std::vector<GameObject*> ImportFile(const std::string& path, Scene& scene, Repor
                                     std::string* error = nullptr);
 
 /// Convert a whole Unity project: every `.unity` scene under `Assets/` becomes an `.okayscene` at the same
-/// relative path under `outDir`, and the textures and `.obj` models the scenes use are copied there too, so the
-/// paths stay right. Returns the number of scenes written; `report` gathers every scene's notes.
+/// relative path under `outDir`, and the textures, sounds and model files the scenes use are copied there too, so the
+/// paths stay right. Meshes from model files (any format our own readers take) are stored in the scene itself; a model
+/// placed as a template instance comes in as its tree of objects. Returns the number of scenes written; `report` gathers every scene's notes.
 int ImportProject(const std::string& unityRoot, const std::string& outDir, Report* report = nullptr,
                   std::string* error = nullptr);
 

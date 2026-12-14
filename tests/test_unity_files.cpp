@@ -9,6 +9,7 @@
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Physics/Collider3D.hpp"
 #include "okay/Physics/Rigidbody3D.hpp"
+#include "okay/Render/ModelImport.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Scene/UnityFiles.hpp"
 
@@ -335,6 +336,54 @@ static void TestProject() {
     uf::Report r1;
     CHECK(!uf::ImportFile((unity / "Assets/Prefabs/Crate.prefab").string(), one, &r1).empty());
     CHECK(one.Find("Crate") && one.Find("Lid"));
+
+    // Models. A mesh taken from a model file (an ASCII STL here) comes in through our own reader, turned a half turn
+    // about Y (Unity mirrors X when it imports a model, we mirror Z), and a model placed as a template instance (an OBJ)
+    // comes in as its objects with the instance's name and position.
+    Write(unity / "Assets/Models/tri.stl",
+          "solid t\nfacet normal 0 0 1\n outer loop\n  vertex 1 0 0.5\n  vertex 0 1 0.5\n  vertex 0 0 0.5\n endloop\nendfacet\nendsolid t\n");
+    Meta(unity / "Assets/Models/tri.stl", "1111000011110000111100001111abcd");
+    Write(unity / "Assets/Models/post.obj", "v 0 0 0\nv 1 0 0\nv 0 2 0\nf 1 2 3\n");
+    Meta(unity / "Assets/Models/post.obj", "2222000022220000222200002222abcd");
+    Write(unity / "Assets/Scenes/Models.unity",
+          "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"
+          "--- !u!1 &1\nGameObject:\n  m_Name: Rock\n  m_IsActive: 1\n"
+          "--- !u!4 &2\nTransform:\n  m_GameObject: {fileID: 1}\n  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}\n"
+          "  m_LocalPosition: {x: 0, y: 0, z: 0}\n  m_LocalScale: {x: 1, y: 1, z: 1}\n  m_Children: []\n  m_Father: {fileID: 0}\n"
+          "--- !u!33 &3\nMeshFilter:\n  m_GameObject: {fileID: 1}\n"
+          "  m_Mesh: {fileID: 4300000, guid: 1111000011110000111100001111abcd, type: 3}\n"
+          "--- !u!1001 &10\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {fileID: 0}\n    m_Modifications:\n"
+          "    - target: {fileID: 400000, guid: 2222000022220000222200002222abcd, type: 3}\n"
+          "      propertyPath: m_LocalPosition.x\n      value: 1\n      objectReference: {fileID: 0}\n"
+          "    - target: {fileID: 400000, guid: 2222000022220000222200002222abcd, type: 3}\n"
+          "      propertyPath: m_LocalPosition.z\n      value: 2\n      objectReference: {fileID: 0}\n"
+          "    - target: {fileID: 100000, guid: 2222000022220000222200002222abcd, type: 3}\n"
+          "      propertyPath: m_Name\n      value: Tree\n      objectReference: {fileID: 0}\n"
+          "    m_RemovedComponents: []\n  m_SourcePrefab: {fileID: 100100000, guid: 2222000022220000222200002222abcd, type: 3}\n");
+    Scene models("Models");
+    uf::Report rm;
+    CHECK(!uf::ImportFile((unity / "Assets/Scenes/Models.unity").string(), models, &rm, &err).empty());
+    GameObject* rock = models.Find("Rock");
+    bool stlOk = false;
+    const Mesh direct = ImportModel((unity / "Assets/Models/tri.stl").string(), &stlOk);
+    CHECK(stlOk && rock && rock->GetComponent<MeshRenderer>());
+    if (stlOk && rock && rock->GetComponent<MeshRenderer>()) {
+        const Mesh& got = rock->GetComponent<MeshRenderer>()->mesh;
+        CHECK(got.vertices.size() == direct.vertices.size() && !got.vertices.empty());
+        bool mirrored = got.vertices.size() == direct.vertices.size();
+        for (std::size_t i = 0; mirrored && i < got.vertices.size(); ++i)
+            mirrored = Near(got.vertices[i], Vec3{-direct.vertices[i].x, direct.vertices[i].y, -direct.vertices[i].z});
+        CHECK(mirrored);
+        CHECK(got.name.empty());   // stored in the scene itself, not as a built-in shape
+    }
+    GameObject* tree = models.Find("Tree");
+    CHECK(tree != nullptr);
+    if (tree) {
+        CHECK(Near(tree->transform->localPosition, Vec3{1, 0, -2}));
+        CHECK(Near(tree->transform->Rotation() * Vec3::Forward, Vec3{0, 0, -1}));   // the half turn
+    }
+    CHECK(rm.templates == 1);
+    CHECK(rm.Summary().find("cannot read") == std::string::npos);
 
     CHECK(uf::ImportProject((tmp / "nothing").string(), out.string(), nullptr, &err) == 0 && !err.empty());
     std::error_code ec;

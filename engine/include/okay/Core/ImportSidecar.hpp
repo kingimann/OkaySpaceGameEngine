@@ -105,6 +105,9 @@ struct ModelImportOptions {
     /// `lodMinTriangles`. On by default.
     bool  generateLods = true;
     int   lodMinTriangles = 2000;
+    /// Naming conventions (ApplyModelConventions: *_COL colliders, *_LOD<n> sets, markers). Key `conventions` (0 / 1).
+    /// On by default.
+    bool  conventions = true;
 };
 
 inline ModelImportOptions ReadModelImportOptions(const std::string& modelPath) {
@@ -121,6 +124,8 @@ inline ModelImportOptions ReadModelImportOptions(const std::string& modelPath) {
     if (!g.empty()) o.generateLods = ImportFlagOn(g);
     const std::string t = ReadImportSetting(modelPath, "model", "lodMinTriangles");
     if (!t.empty()) { const int n = std::atoi(t.c_str()); if (n > 0) o.lodMinTriangles = n; }
+    const std::string cv = ReadImportSetting(modelPath, "model", "conventions");
+    if (!cv.empty()) o.conventions = ImportFlagOn(cv);
     return o;
 }
 

@@ -44,6 +44,25 @@ Mesh ImportModel(const std::string& path, bool* ok = nullptr, std::string* outTe
 /// import so a rigged glTF brings its parts + animation in, not just one static mesh.
 GameObject* ImportModelScene(Scene& scene, const std::string& path, bool* ok = nullptr);
 
+/// Naming conventions read at import, for every model format (engine/src/Render/ModelImportConventions.cpp):
+/// "<name>_COL", "<name>_COL_<n>" and "UCX_<name>" parts are collision shapes (not drawn; a Mesh Collider on the part);
+/// "<base>_LOD0", "<base>_LOD1", ... siblings are one authored LOD set (only the most detailed level present is on, the
+/// others stay in the scene switched off); objects with no mesh stay invisible markers. Run by ImportModelScene unless the
+/// model's import settings turn `conventions` off.
+struct ModelConventionReport {
+    int colliders = 0;       ///< collision parts turned into colliders
+    int lodSets = 0;         ///< authored LOD sets with more than one level
+    int lodHidden = 0;       ///< LOD level objects switched off
+    int markers = 0;         ///< leaf objects with nothing but a transform
+    std::vector<std::string> colliderNames;
+};
+/// True for a collision part's name ("Bike_COL", "Bike_COL_2", "ucx_Wall"; Blender's ".001" ignored).
+bool IsCollisionPartName(const std::string& name);
+/// The level of an authored LOD name ("House_LOD2" -> 2, `base` "House"), or -1 when the name is not one.
+int AuthoredLodLevel(const std::string& name, std::string* base = nullptr);
+/// Apply the conventions above to the objects below `root` (not `root` itself).
+ModelConventionReport ApplyModelConventions(Scene& scene, GameObject* root);
+
 /// What an imported model came in with, for the editor's import message:
 /// meshes, skinned meshes, bones (and whether they form one connected
 /// skeleton), weights, and clips. `warnings` lists anything that will look

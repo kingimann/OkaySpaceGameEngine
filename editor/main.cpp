@@ -10908,13 +10908,8 @@ static std::vector<ScriptField> ScriptFieldsFor(ScriptComponent* sc, const std::
         for (const auto& s : okay::JavaScriptVM::Settings(src)) v.push_back({s.name, s.type, s.defaultText});
         return v;
     };
-    for (const auto& st : settings()) {
-        ScriptField f;
-        f.name = st.name;
-        f.type = st.type;
-        f.def = st.defaultText;
-        out.push_back(f);
-    }
+    for (const auto& st : settings())   // the same `// setting ...` line as OkayScript, read above the variable's declaration
+        out.push_back(ScriptFieldFrom(st.name, st.type, st.defaultText, okay::SettingLineFor(src, st.name)));
     s_cache[h] = out;
     return out;
 }
@@ -15817,22 +15812,25 @@ void DrawInspector(EditorState& ed) {
             std::vector<ScriptField> fields =
                 ScriptFieldsFor(sc, liveBuf ? std::string(liveBuf) : sc->Source());
             if (fields.empty()) {
-                ImGui::TextDisabled("No public variables. Declare top-level vars,");
-                ImGui::TextDisabled("e.g.  public float speed = 5;");
+                ImGui::TextDisabled("No settings. Every top-level variable is one,");
+                ImGui::TextDisabled("e.g.  var speed = 5");
             } else {
                 SectionHeader("Variables");
                 float nameCol = ImGui::GetContentRegionAvail().x * 0.42f;   // label column width
                 if (nameCol < 80) nameCol = 80;
+                std::string lastGroup;   // a group's heading shows once, above its first setting
                 for (const auto& f : fields) {
                     bool overridden = sc->fields.count(f.name) != 0;
                     std::string cur = overridden ? sc->fields[f.name] : f.def;
                     ImGui::PushID(f.name.c_str());
                     bool changed = false;
-                    if (!f.header.empty()) { ImGui::Spacing(); SectionHeader(f.header.c_str()); }
-                    // Variable NAME on the left, value widget on the right.
+                    if (!f.header.empty() && f.header != lastGroup) { ImGui::Spacing(); SectionHeader(f.header.c_str()); }
+                    lastGroup = f.header;
+                    // The setting's label (label=, else the variable's name) on the left, value widget on the right.
+                    const std::string& shown = f.label.empty() ? f.name : f.label;
                     ImGui::AlignTextToFramePadding();
-                    if (overridden) ImGui::TextColored(ImVec4(0.95f, 0.85f, 0.55f, 1.0f), "%s", f.name.c_str());
-                    else            ImGui::TextUnformatted(f.name.c_str());
+                    if (overridden) ImGui::TextColored(ImVec4(0.95f, 0.85f, 0.55f, 1.0f), "%s", shown.c_str());
+                    else            ImGui::TextUnformatted(shown.c_str());
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("%s", f.tooltip.empty() ? (f.type.empty() ? f.name.c_str() : f.type.c_str())
                                                                    : f.tooltip.c_str());
@@ -15890,8 +15888,10 @@ void DrawInspector(EditorState& ed) {
                         ImGui::SetNextItemWidth(UiEdgeLess(28));
                         if (isNum) {
                             float v = (float)dv;
-                            bool e = f.hasRange ? ImGui::SliderFloat("##v", &v, f.rmin, f.rmax)
-                                                : ImGui::DragFloat("##v", &v, 0.05f);
+                            std::string fmt = "%.3g";   // unit= after the value ("%" doubled so it is printed, not read as a format)
+                            if (!f.unit.empty()) { fmt += ' '; for (char c : f.unit) { fmt += c; if (c == '%') fmt += '%'; } }
+                            bool e = f.hasRange ? ImGui::SliderFloat("##v", &v, f.rmin, f.rmax, fmt.c_str())
+                                                : ImGui::DragFloat("##v", &v, 0.05f, 0.0f, 0.0f, fmt.c_str());
                             if (e) { char nb[32]; std::snprintf(nb, sizeof(nb), "%g", v); cur = nb; changed = true; }
                         } else {
                             std::string sv = cur;
@@ -26900,10 +26900,11 @@ int main(int argc, char** argv) {
         // (Dear ImGui 1.92 loads glyphs on demand from the TTF, so punctuation like
         // "—", "•", "…" renders without an explicit range. Geometric shapes ●▶★ are
         // simply absent from Roboto, so those are drawn or swapped in the code.)
-        if (!okf::AddToAtlas(io.Fonts, okf::RobotoMediumTtf(), 18.0f, fc))
+        // 14 px (owner, 2026-12-14: "less compact like unity"; 18 px before made every row and panel twice as tall as it needs).
+        if (!okf::AddToAtlas(io.Fonts, okf::RobotoMediumTtf(), 14.0f, fc))
             io.Fonts->AddFontDefault();
         // A slightly larger heading face for section titles (visual hierarchy).
-        g_headingFont = okf::AddToAtlas(io.Fonts, okf::RobotoMediumTtf(), 22.0f, fc);
+        g_headingFont = okf::AddToAtlas(io.Fonts, okf::RobotoMediumTtf(), 17.0f, fc);
         // A monospace face for the Script Editor. Code needs fixed-width glyphs so the
         // syntax overlay, caret and columns line up. JetBrains Mono (the JetBrains IDE
         // font) is a scalable TTF, so it can't fall out of alignment like a proportional

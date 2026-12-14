@@ -7,6 +7,7 @@
 #include "okay/Components/ActionList.hpp"
 #include "okay/UI/UIShape.hpp"
 #include "okay/Math/Vec3.hpp"
+#include "okay/Scripting/OkayApi.hpp"
 #include <initializer_list>
 #include <string>
 #include <vector>
@@ -65,13 +66,16 @@ bool PlayerPartHeader(okay::GameObject* go, const char* label, okay::Component* 
                              bool* owned);
 void WalkSpeedHintLine(float walkSpeed);
 bool NaturalSpeedsButton(const char* id);
-// Script fields: the public fields and functions a script declares.
+// Script settings: the variables a script shows in Object Settings, with their setting line (group, label, tip, unit, range).
 struct ScriptField {
     std::string name, type, def;
-    std::string header, tooltip;          // [Header("..")] / [Tooltip("..")]
-    bool  hasRange = false; float rmin = 0, rmax = 1;   // [Range(min,max)]
+    std::string header, tooltip;          // the setting line's group= and tip=
+    std::string label, unit;              // label= (shown instead of the name) and unit= (shown after the value)
+    bool  hasRange = false; float rmin = 0, rmax = 1;   // range=a..b
 };
 std::vector<ScriptField> ParseScriptFields(const std::string& src);
+ScriptField ScriptFieldFrom(const std::string& name, const std::string& type, const std::string& def,
+                            const okay::ScriptSettingInfo& info);
 bool KeyBindCombo(const char* label, char& key);
 bool StanceControlFields(okay::StanceControl& sc, const char* id);
 bool ShapeCombo(const char* label, okay::UIShape& shape, okay::editor::EditorState& ed,

@@ -251,62 +251,66 @@ int main() {
         CHECK(CrowdFade(60, 480000) >= CrowdFade(100, 480000));
     }
 
-    {   // The Inspector's spacing (one look, UI round 5): 34 px rows and 10 px gaps at 100%, scaled with the UI scale.
-        const auto k = ComputeInspectorMetrics(1.0f, 21.0f, 560.0f);
-        CHECK_NEAR(k.rowHeight, 34.0f, 1.01);   // 34, or 35 when the text's height is odd (whole-pixel padding)
-        CHECK_NEAR(ComputeInspectorMetrics(1.0f, 20.0f, 560.0f).rowHeight, 34.0f, 1e-4);
-        CHECK_NEAR(k.rowHeight, 21.0f + k.framePadding.y * 2, 1e-4);
-        CHECK_NEAR(k.itemSpacing.y, 10.0f, 1e-4);
-        CHECK(k.innerSpacing.x >= 8.0f);            // a clear gap between the X / Y / Z boxes
-        CHECK(k.sectionGap >= 12.0f);
-        // Roomier than the old Compact numbers it replaces (rows text + 8, 5 px gaps, 3 px between components).
-        CHECK(k.rowHeight >= 21.0f + 8.0f + 4.0f && k.itemSpacing.y > 5.0f && k.sectionGap > 3.0f);
+    {   // The Inspector's spacing (owner, 2026-12-14: "less compact like unity"): 22 px rows and 3 px gaps at 100%, scaled with the UI scale.
+        const auto k = ComputeInspectorMetrics(1.0f, 16.0f, 560.0f);
+        CHECK_NEAR(k.rowHeight, 22.0f, 1e-4);
+        CHECK_NEAR(ComputeInspectorMetrics(1.0f, 17.0f, 560.0f).rowHeight, 22.0f, 1.01);   // 23 when the text's height is odd (whole-pixel padding)
+        CHECK_NEAR(k.rowHeight, 16.0f + k.framePadding.y * 2, 1e-4);
+        CHECK_NEAR(k.itemSpacing.y, 3.0f, 1e-4);
+        CHECK(k.innerSpacing.x >= 4.0f);            // a clear gap between the X / Y / Z boxes
+        CHECK(k.sectionGap >= 6.0f);
+        // Tighter than round 5 (34 px rows, 10 px gaps), but the text always keeps 2 px above and below.
+        CHECK(k.rowHeight < 34.0f && k.itemSpacing.y < 10.0f);
+        CHECK(ComputeInspectorMetrics(1.0f, 40.0f, 560.0f).framePadding.y >= 2.0f);
         // Scaling follows the UI scale, in whole pixels.
-        const auto k2 = ComputeInspectorMetrics(2.0f, 42.0f, 1120.0f);
+        const auto k2 = ComputeInspectorMetrics(2.0f, 32.0f, 1120.0f);
         CHECK_NEAR(k2.itemSpacing.y, k.itemSpacing.y * 2, 1e-3);
-        CHECK_NEAR(k2.rowHeight, 68.0f, 1.01);   // 34 px at 100%, doubled (whole-pixel padding round any text height)
-        const auto k15 = ComputeInspectorMetrics(1.5f, 31.5f, 840.0f);
+        CHECK_NEAR(k2.rowHeight, 44.0f, 1.01);   // 22 px at 100%, doubled
+        const auto k15 = ComputeInspectorMetrics(1.5f, 24.0f, 840.0f);
         CHECK(k15.framePadding.y == std::round(k15.framePadding.y) && k15.itemSpacing.y == std::round(k15.itemSpacing.y));
         // Label column: 36% of the width between 100 and 170 px; the value takes the rest.
         CHECK(!k.stacked && k.labelWidth >= 100.0f && k.labelWidth <= 170.0f);
         CHECK_NEAR(k.valueWidth + k.labelWidth + k.innerSpacing.x, 560.0f, 1e-2);
-        const auto wide = ComputeInspectorMetrics(1.0f, 21.0f, 900.0f);
+        const auto wide = ComputeInspectorMetrics(1.0f, 16.0f, 900.0f);
         CHECK_NEAR(wide.labelWidth, 170.0f, 1e-4);   // capped: a wide panel gives its room to the values
         CHECK(wide.valueWidth > 700.0f);
         // 440 px panel (content ~ 400): still two readable columns.
-        const auto n = ComputeInspectorMetrics(1.0f, 21.0f, 400.0f);
+        const auto n = ComputeInspectorMetrics(1.0f, 16.0f, 400.0f);
         CHECK(!n.stacked && n.labelWidth >= 100.0f && n.valueWidth >= 120.0f);
         // Narrower than both minimums: the value gets everything.
-        const auto t = ComputeInspectorMetrics(1.0f, 21.0f, 200.0f);
+        const auto t = ComputeInspectorMetrics(1.0f, 16.0f, 200.0f);
         CHECK(t.stacked && t.valueWidth == 200.0f);
         // Every width keeps value <= width, labels never negative, the two columns and the gap fill the width.
         for (float w = 50; w < 1500; w += 37) {
-            auto m = ComputeInspectorMetrics(1.0f, 21.0f, w);
+            auto m = ComputeInspectorMetrics(1.0f, 16.0f, w);
             CHECK(m.valueWidth <= w + 1e-3f && m.labelWidth >= 0.0f);
             if (!m.stacked) CHECK_NEAR(m.valueWidth + m.labelWidth + m.innerSpacing.x, w, 1e-2);
         }
         // a bad scale counts as 1
-        CHECK_NEAR(ComputeInspectorMetrics(std::nanf(""), 20.0f, 560.0f).rowHeight, 34.0f, 1e-4);
+        CHECK_NEAR(ComputeInspectorMetrics(std::nanf(""), 16.0f, 560.0f).rowHeight, 22.0f, 1e-4);
     }
-    {   // The editor's spacing scale: 4 px steps times the UI scale, whole pixels; rows, tabs and lists sized round the text.
+    {   // The editor's spacing (owner, 2026-12-14: "less compact like unity"): 22 px field rows, a 26 px tab strip, 20 px list rows,
+        // 6 px panel padding at 100%, whole pixels times the UI scale.
         CHECK(SpaceStep(1, 1.0f) == 4.0f && SpaceStep(4, 1.0f) == 16.0f && SpaceStep(3, 1.5f) == 18.0f && SpaceStep(0, 1.0f) == 0.0f);
         CHECK(SpaceStep(2, -1.0f) == 8.0f && SpaceStep(1, 0.1f) == 1.0f);
-        const auto e = ComputeEditorSpacing(1.0f, 21.0f);
-        CHECK_NEAR(e.rowHeight, 32.0f, 1.01);
-        CHECK_NEAR(e.tabPadding.y * 2.0f + 21.0f, e.tabStripHeight, 1.01);   // the strip is 40 px
-        CHECK(e.tabStripHeight == 40.0f && e.windowPadding == 16.0f && e.tabGap > 0.0f && e.tabInset > 0.0f);
-        CHECK(e.themeSpacing > 1.0f);
-        CHECK(e.listRowPadY * 2.0f + 21.0f >= 30.0f);
-        // a tab: room round the icon and the name, a close box narrower than the old 0.7 x strip (28 px) so four tabs fit a 590 px strip
-        CHECK(e.tabIconInset >= 8.0f && e.tabIconGap >= 8.0f && e.tabRightPad >= 8.0f);
-        CHECK(e.tabCloseWidth == 24.0f && e.tabCloseWidth < e.tabStripHeight * 0.7f);
-        const auto e15 = ComputeEditorSpacing(1.5f, 31.5f);
-        CHECK(e15.tabStripHeight == 60.0f && e15.windowPadding == 18.0f);   // padding grows slower than the text: narrow panels keep room for names
+        const auto e = ComputeEditorSpacing(1.0f, 16.0f);
+        CHECK_NEAR(e.rowHeight, 22.0f, 1e-4);
+        CHECK_NEAR(e.tabPadding.y * 2.0f + 16.0f, e.tabStripHeight, 1.01);   // the strip is 26 px
+        CHECK(e.tabStripHeight == 26.0f && e.windowPadding == 6.0f && e.tabGap > 0.0f && e.tabInset > 0.0f);
+        CHECK(e.themeSpacing > 0.0f);
+        CHECK_NEAR(e.listRowPadY * 2.0f + 16.0f, 20.0f, 1e-4);
+        // about half the room of round 5 (32 px rows, a 40 px strip, 16 px padding round 21 px text)
+        CHECK(e.rowHeight < 32.0f && e.tabStripHeight < 40.0f && e.windowPadding < 16.0f);
+        // a tab: room round the icon and the name; the close box fits inside the strip
+        CHECK(e.tabIconInset >= 6.0f && e.tabIconGap >= 4.0f && e.tabRightPad >= 2.0f);
+        CHECK(e.tabCloseWidth == 18.0f && e.tabCloseWidth <= e.tabStripHeight * 0.7f);
+        const auto e15 = ComputeEditorSpacing(1.5f, 24.0f);
+        CHECK(e15.tabStripHeight == 39.0f && e15.windowPadding == 9.0f);
         CHECK_NEAR(e15.themeSpacing, e.themeSpacing * 1.5f, 1e-4);
         CHECK(e15.framePadding.y >= e.framePadding.y);
-        // big text never gets less than one step of padding
+        // big text never gets less than 2 px of padding (1 px in lists)
         const auto big = ComputeEditorSpacing(1.0f, 60.0f);
-        CHECK(big.framePadding.y >= 4.0f && big.listRowPadY >= 4.0f && big.tabPadding.y >= 4.0f);
+        CHECK(big.framePadding.y >= 2.0f && big.listRowPadY >= 1.0f && big.tabPadding.y >= 2.0f);
     }
 
     {   // Toolbar: three groups of icons. Wide: every label. Tighter: labels on the leading tools only. Tighter: none.
@@ -765,12 +769,12 @@ int main() {
                 const auto b = FitTallPopup(y, h, 6.0f, 800.0f, 8.0f);
                 if (b.scrolls) CHECK(b.y + b.contentH + 12.0f <= 800.0f + 1e-3f && b.contentH > 0.0f && b.contentH < h);
             }
-        // the editor asks for a text line with one spacing step above and below: roomier than before, at every scale
+        // a right-click menu row is one text line with 2 px above and below, at every scale
         for (float sc : {1.0f, 1.25f, 1.5f, 2.0f}) {
             const float text = 18.0f * sc;
             const auto e = ComputeEditorSpacing(sc, text);
-            CHECK_NEAR(e.popupRowHeight, std::round(text + 2.0f * SpaceStep(1, sc)), 1e-4);
-            CHECK(e.popupRowHeight > text + 4.0f * sc);
+            CHECK_NEAR(e.popupRowHeight, std::round(text + 4.0f * sc), 1e-4);
+            CHECK(e.popupRowHeight >= text + 3.0f * sc);
             CHECK(e.popupRowHeight < e.rowHeight + 1.0f);   // no taller than the menu bar's rows (a frame)
         }
     }

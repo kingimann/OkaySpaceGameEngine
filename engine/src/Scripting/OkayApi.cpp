@@ -11,6 +11,10 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <sstream>
+#include <unordered_set>
+#include "okay/Core/StringUtil.hpp"
 
 namespace okay {
 
@@ -594,6 +598,183 @@ ScriptSettingInfo ParseSettingLine(const std::string& rawLine) {
         }
     }
     return s;
+}
+
+// ---- a script's settings (Object Settings) ----
+namespace {
+
+bool IsIdent(const std::string& t) {
+    if (t.empty() || !(std::isalpha((unsigned char)t[0]) || t[0] == '_')) return false;
+    for (char c : t) if (!IdChar(c)) return false;
+    return true;
+}
+
+// One source line with its comments and quoted text blanked out (quotes kept, contents removed), so neither a `{` in a
+// string nor a `// x = 1` comment is read as code. `inBlock` carries a `/* */` comment over lines.
+std::string CodeOnly(const std::string& line, bool& inBlock) {
+    std::string out;
+    char quote = 0;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (inBlock) {
+            if (c == '*' && i + 1 < line.size() && line[i + 1] == '/') { inBlock = false; ++i; }
+            continue;
+        }
+        if (quote) {
+            if (c == '\\') { ++i; continue; }
+            if (c == quote) { quote = 0; out += c; }
+            continue;
+        }
+        if (c == '"' || c == '\'') { quote = c; out += c; continue; }
+        if (c == '/' && i + 1 < line.size() && line[i + 1] == '/') break;
+        if (c == '#') break;
+        if (c == '/' && i + 1 < line.size() && line[i + 1] == '*') { inBlock = true; ++i; continue; }
+        out += c;
+    }
+    return out;
+}
+
+std::vector<std::string> SplitLines(const std::string& s) {
+    std::vector<std::string> lines;
+    std::string cur;
+    for (char c : s) {
+        if (c == '\n') { if (!cur.empty() && cur.back() == '\r') cur.pop_back(); lines.push_back(cur); cur.clear(); }
+        else cur += c;
+    }
+    if (!cur.empty()) lines.push_back(cur);
+    return lines;
+}
+
+// The setting line directly above line index `i` (blank lines between are allowed; any other line ends the search).
+ScriptSettingInfo SettingAbove(const std::vector<std::string>& lines, std::size_t i) {
+    while (i > 0) {
+        --i;
+        const std::string& l = lines[i];
+        if (l.find_first_not_of(" \t") == std::string::npos) continue;
+        return ParseSettingLine(l);
+    }
+    return {};
+}
+
+}  // namespace
+
+std::vector<ScriptSettingDecl> OkayScriptSettings(const std::string& source) {
+    static const std::unordered_set<std::string> kStatements = {
+        "return", "if", "else", "while", "for", "switch", "case", "do", "break", "continue", "function", "class",
+        "import", "module", "yield", "await", "new", "struct", "enum"};
+    static const std::unordered_set<std::string> kModifiers = {"var", "let", "public", "export", "readonly", "unsafe"};
+    static const std::unordered_set<std::string> kHidden = {"private", "static", "const", "internal"};
+    std::vector<ScriptSettingDecl> out;
+    std::unordered_set<std::string> seen;
+    const std::vector<std::string> lines = SplitLines(source);
+    bool inBlock = false;
+    int depth = 0;
+    std::vector<bool> classAt;   // per open brace: true when it opened a class body
+    bool pendingClass = false;   // "class Foo" seen, its "{" not yet
+    for (std::size_t li = 0; li < lines.size(); ++li) {
+        const std::string code = CodeOnly(lines[li], inBlock);
+        const int startDepth = depth;
+        const bool inClass = startDepth == 1 && !classAt.empty() && classAt.back();
+        // The declaration part: up to the first `{`, `(` or `;` that is not after `=`.
+        if (startDepth == 0 || inClass) {
+            std::string stmt = code;
+            if (auto sc = stmt.find(';'); sc != std::string::npos) stmt = stmt.substr(0, sc);
+            std::size_t eq = std::string::npos;
+            for (std::size_t k = 0; k < stmt.size(); ++k) {
+                if (stmt[k] != '=') continue;
+                const char before = k > 0 ? stmt[k - 1] : ' ', after = k + 1 < stmt.size() ? stmt[k + 1] : ' ';
+                if (after == '=' || std::strchr("=!<>+-*/%&|^", before)) { if (after == '=') ++k; continue; }
+                eq = k;
+                break;
+            }
+            const std::string lhs = eq == std::string::npos ? stmt : stmt.substr(0, eq);
+            if (lhs.find_first_of("({}[.") == std::string::npos) {
+                std::vector<std::string> toks;
+                {
+                    std::istringstream ls(lhs);
+                    std::string t;
+                    while (ls >> t) toks.push_back(t);
+                }
+                bool hidden = false, isPublic = false, statement = false, typed = true;
+                for (const std::string& t : toks) {
+                    if (kHidden.count(t)) hidden = true;
+                    if (t == "public") isPublic = true;
+                    if (kStatements.count(t)) statement = true;
+                    if (!IsIdent(t) && t.back() != '>' && t.back() != ']') typed = false;
+                }
+                // `name = v` needs no keyword; a bare `name` (no `=`) is a declaration only with a keyword or a type.
+                const bool declares = !toks.empty() && typed && !statement && !hidden && IsIdent(toks.back()) &&
+                                      (eq != std::string::npos || toks.size() >= 2) && (!inClass || isPublic);
+                if (declares && !seen.count(toks.back())) {
+                    ScriptSettingDecl d;
+                    d.name = toks.back();
+                    for (std::size_t k = 0; k + 1 < toks.size(); ++k)
+                        if (!kModifiers.count(toks[k])) d.type = toks[k];
+                    if (eq != std::string::npos) {
+                        std::string rhs = stmt.substr(eq + 1);
+                        // the value as written in the original line (CodeOnly emptied its quotes)
+                        const std::string& raw = lines[li];
+                        const std::size_t req = raw.find('=', raw.find(d.name) == std::string::npos ? 0 : raw.find(d.name));
+                        if (req != std::string::npos) {
+                            std::string tail = raw.substr(req + 1);
+                            // cut a trailing comment, keeping quoted text
+                            std::string kept;
+                            char q = 0;
+                            for (std::size_t k = 0; k < tail.size(); ++k) {
+                                const char c = tail[k];
+                                if (q) { kept += c; if (c == '\\' && k + 1 < tail.size()) kept += tail[++k]; else if (c == q) q = 0; continue; }
+                                if (c == '"' || c == '\'') { q = c; kept += c; continue; }
+                                if (c == ';' || (c == '/' && k + 1 < tail.size() && (tail[k + 1] == '/' || tail[k + 1] == '*')) || c == '#') break;
+                                kept += c;
+                            }
+                            rhs = kept;
+                        }
+                        d.defaultText = str::Trim(rhs);
+                    }
+                    d.line = (int)li + 1;
+                    d.info = SettingAbove(lines, li);
+                    seen.insert(d.name);
+                    out.push_back(std::move(d));
+                }
+            }
+        }
+        // Braces: a `class` line's brace opens a class body.
+        {
+            std::istringstream ws(code);
+            std::string w;
+            while (ws >> w) if (w == "class") pendingClass = true;
+        }
+        for (char c : code) {
+            if (c == '{') { classAt.push_back(pendingClass); pendingClass = false; ++depth; }
+            else if (c == '}') { if (!classAt.empty()) classAt.pop_back(); if (depth > 0) --depth; }
+        }
+    }
+    return out;
+}
+
+ScriptSettingInfo SettingLineFor(const std::string& source, const std::string& name) {
+    if (!IsIdent(name)) return {};
+    const std::vector<std::string> lines = SplitLines(source);
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const std::string& l = lines[i];
+        std::size_t p = 0;
+        while ((p = l.find(name, p)) != std::string::npos) {
+            const bool startOk = p == 0 || !IdChar(l[p - 1]);
+            const std::size_t e = p + name.size();
+            const bool endOk = e >= l.size() || !IdChar(l[e]);
+            if (startOk && endOk) {
+                // a declaration: the name is followed (after spaces) by `=` (not `==`) or ends the code
+                std::size_t k = l.find_first_not_of(" \t", e);
+                const bool assign = k != std::string::npos && l[k] == '=' && (k + 1 >= l.size() || l[k + 1] != '=');
+                const bool bare = k == std::string::npos || l[k] == ';';
+                const std::string lead = str::Trim(l.substr(0, p));
+                const bool notComment = lead.rfind("//", 0) != 0 && lead.rfind("--", 0) != 0 && lead.rfind("#", 0) != 0;
+                if ((assign || bare) && notComment) return SettingAbove(lines, i);
+            }
+            p = e;
+        }
+    }
+    return {};
 }
 
 namespace okayapi {

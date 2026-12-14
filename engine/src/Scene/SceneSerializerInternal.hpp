@@ -34,6 +34,15 @@ struct KvOut;
 struct KvIn;
 
 void UseRoundTripFloats(std::ostream& o);
+/// True when `o` writes numbers as UseRoundTripFloats set it up (default precision, no fixed / scientific, no width):
+/// then a big record may be built as text with the appenders below and comes out byte for byte as `o << value` would.
+bool WritesRoundTripFloats(const std::ostream& o);
+/// The text `o << v` writes on such a stream, put at `p` (room for kMaxNumberChars), returning the end. No stream per number:
+/// the skinned mesh and model animation records of an imported character are hundreds of thousands of numbers, written at
+/// every undo step and unsaved check.
+constexpr int kMaxNumberChars = 32;
+char* PutFloat(char* p, float v);
+char* PutInt(char* p, long long v);
 std::string Quote(const std::string& s);
 std::string ReadQuoted(std::istream& in);
 std::string KeyToken(char key);

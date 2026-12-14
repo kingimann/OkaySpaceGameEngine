@@ -28162,6 +28162,10 @@ int main(int argc, char** argv) {
                 okay::platform::Event de; de.type = okay::platform::EventType::DropFile; de.text = dp;
                 plat->PushEvent(de);
             }
+            {   // OKAY_UI_PING=<asset path>: "Show in Project" on it at frame 157 (the shot at frame 160 catches the highlight, even at 5 frames a second)
+                static int s_pingFrames = 0;
+                if (const char* pg = std::getenv("OKAY_UI_PING"); pg && ++s_pingFrames == 157) { g_pingAsset = pg; g_showProject = true; ImGui::SetWindowFocus("Project"); }
+            }
             if (const char* sn = std::getenv("OKAY_UI_SELECT"); sn && (s_focusFrames == 31 || s_focusFrames == 40))
                 for (const auto& up : ed.scene().Objects()) if (up->name == sn) { ed.Select(up.get()); break; }
             if (std::getenv("OKAY_UI_ANIMGRAPH")) g_showAnimatorGraph = true;

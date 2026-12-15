@@ -106,7 +106,7 @@ void TestRefusals() {
     EditorState ed; MakeScene(ed, f);
     std::string why;
     CHECK(!ed.CanOpenPrefab(d.Sub("nope.okayprefab"), &why) && Has(why, "doesn't exist"));
-    CHECK(!ed.CanOpenPrefab(f.scene, &why) && Has(why, "not a prefab"));
+    CHECK(!ed.CanOpenPrefab(f.scene, &why) && Has(why, "not an Object Template"));
     // A variant keeps its link to the base: it is not opened as a plain prefab.
     Scene sc("t"); std::string err;
     GameObject* inst = PrefabTools::Instantiate(sc, f.enemy, {}, &err);

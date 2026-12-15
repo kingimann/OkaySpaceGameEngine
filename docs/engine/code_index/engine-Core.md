@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 88 headers, 600 names.
+Back to the [code index](../code_index.md). 88 headers, 604 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -252,9 +252,10 @@ Back to the [code index](../code_index.md). 88 headers, 600 names.
 
 - `Subscription` class, line 20: RAII handle for a subscription made with EventBus::Listen (or Subscribe with
 - `EventBus` class, line 82: A lightweight, type-safe publish/subscribe event bus. Any struct/class can
-- `GamePaused` struct, line 288: The game paused or resumed. Published by Game on the calling thread when the paused flag changes.
-- `GameQuit` struct, line 291: A quit was asked for. 'accepted' is false when the quit guard vetoed it. ForceQuit from another
-- `EngineBus` function, line 298: The bus Game publishes on. One per process. Not thread safe.
+- `GamePaused` struct, line 295: The game paused or resumed. Published by Game on the calling thread when the paused flag changes.
+- `GameQuit` struct, line 298: A quit was asked for. 'accepted' is false when the quit guard vetoed it. ForceQuit from another
+- `PlaySession` struct, line 308: The editor's Play mode starts or ends (EditorState::Play and Stop publish it on the main thread). In order:
+- `EngineBus` function, line 314: The bus Game publishes on. One per process. Not thread safe.
 
 ## `engine/include/okay/Core/FileCopy.hpp`
 
@@ -340,19 +341,22 @@ Back to the [code index](../code_index.md). 88 headers, 600 names.
 
 ## `engine/include/okay/Core/ImportSettings.hpp`
 
-- `AssetType` enum, line 13
-- `AssetTypeName` function, line 35: Lower-case name of a kind ("texture", "model", ...), as written in the meta file.
-- `AssetTypeFromName` function, line 37: The inverse of AssetTypeName (case-insensitive); Unknown when 'name' is not a kind.
-- `AssetTypeFromExtension` function, line 39: The kind for a file extension, with or without the dot, in any case. Other when unlisted.
-- `AssetTypeFromPath` function, line 41: The kind for a path (looks at the part after the last '.' of the file name).
-- `ExtensionsOfType` function, line 43: Lower-case extensions (no dot) a kind covers, in a stable order. Empty for Unknown/Other.
-- `AssetExtension` function, line 45: Lower-case extension of a path without the dot ("" when the file name has none).
-- `AssetFileName` function, line 47: "Assets/Art/hero.png" -> "hero.png" (the part after the last '/' or '\\').
-- `TextureImportSettings` struct, line 50: Texture import settings. 'maxSize' is the longest side in pixels (0 = no limit).
-- `ModelImportSettings` struct, line 62: Model import settings.
-- `AudioImportSettings` struct, line 71: Audio import settings.
-- `ImportSettings` class, line 80: All import settings of one asset. Only the block that matches 'kind' is stored; types
-- `ParseMetaBlock` function, line 130: The 'importer <kind> [version]' block of a '.okaymeta' text for the kind named 'kindName' (lower case): its version
+- `AssetType` enum, line 14
+- `AssetTypeName` function, line 36: Lower-case name of a kind ("texture", "model", ...), as written in the meta file.
+- `AssetTypeFromName` function, line 38: The inverse of AssetTypeName (case-insensitive); Unknown when 'name' is not a kind.
+- `AssetTypeFromExtension` function, line 40: The kind for a file extension, with or without the dot, in any case. Other when unlisted.
+- `AssetTypeFromPath` function, line 42: The kind for a path (looks at the part after the last '.' of the file name).
+- `ExtensionsOfType` function, line 44: Lower-case extensions (no dot) a kind covers, in a stable order. Empty for Unknown/Other.
+- `AssetExtension` function, line 46: Lower-case extension of a path without the dot ("" when the file name has none).
+- `AssetFileName` function, line 48: "Assets/Art/hero.png" -> "hero.png" (the part after the last '/' or '\\').
+- `TextureImportSettings` struct, line 51: Texture import settings. 'maxSize' is the longest side in pixels (0 = no limit).
+- `ModelImportSettings` struct, line 63: Model import settings.
+- `AudioImportSettings` struct, line 72: Audio import settings.
+- `ImportSettings` class, line 81: All import settings of one asset. Only the block that matches 'kind' is stored; types
+- `ImporterVersion` function, line 129: The version of what the importer of 'kind' makes from a source file (0 for kinds that are not imported). Raised in the same
+- `ImportKey` function, line 133: The import key (asset pipeline step 2): one number for the source's content hash, the import settings (their kind and
+- `ImportKeyText` function, line 135: The key as 16 lower-case hex digits (cache file names).
+- `ParseMetaBlock` function, line 141: The 'importer <kind> [version]' block of a '.okaymeta' text for the kind named 'kindName' (lower case): its version
 
 ## `engine/include/okay/Core/ImportSidecar.hpp`
 

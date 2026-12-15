@@ -2,7 +2,7 @@
 
 # Code index: engine-Scene
 
-Back to the [code index](../code_index.md). 33 headers, 220 names.
+Back to the [code index](../code_index.md). 34 headers, 226 names.
 
 ## `engine/include/okay/Scene/ClearSpawn.hpp`
 
@@ -252,6 +252,15 @@ Back to the [code index](../code_index.md). 33 headers, 220 names.
 
 - `Space` enum, line 18: The frame a move or a turn is expressed in.
 - `Transform` class, line 22: Spatial state of a GameObject and its place in the hierarchy. Every
+
+## `engine/include/okay/Scene/UnityFiles.hpp`
+
+- `Node` struct, line 26: One YAML value: a scalar, a mapping (keys kept in file order) or a sequence.
+- `ParseYaml` function, line 42: Parse a YAML block or flow value (the body of one document). Tolerant: a line it cannot read is skipped.
+- `Document` struct, line 46: One document of a Unity text file: '--- !u!<classId> &<fileId> [stripped]' and its body
+- `ReadDocuments` function, line 55: Split a Unity text file into its documents. False (and 'error') if it is not one (no '%YAML'/'--- !u!' header).
+- `ProjectIndex` class, line 58: The guid -> file map of a Unity project, read from its '.meta' files.
+- `Report` struct, line 79: What an import made and what it could not convert, in plain words (one line per kind of thing).
 
 ## `engine/include/okay/Scene/VehicleBuilder.hpp`
 

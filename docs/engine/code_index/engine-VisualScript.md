@@ -2,7 +2,7 @@
 
 # Code index: engine-VisualScript
 
-Back to the [code index](../code_index.md). 37 headers, 785 names.
+Back to the [code index](../code_index.md). 37 headers, 786 names.
 
 ## `engine/include/okay/VisualScript/ActionGraph.hpp`
 
@@ -700,11 +700,12 @@ Back to the [code index](../code_index.md). 37 headers, 785 names.
 ## `engine/include/okay/VisualScript/VsBuiltins.hpp`
 
 - `BuiltinNodeInfo` struct, line 14
-- `BuiltinNodes` function, line 21: Every text-script builtin, as a node. Built once.
-- `IsBuiltinNode` function, line 23: True for "Fn.<builtin>".
-- `MakeCoverageNode` function, line 26: The node, or nullptr when 'type' is neither a builtin node nor an escape hatch.
-- `BuiltinSignature` function, line 28: Shared pin signature of every Fn.* node: four optional arguments, one result.
-- `CoverageTableMarkdown` function, line 31: System-level coverage (FEATURE_MAP area, how a graph reaches it, the node).
+- `IsGraphBuiltin` function, line 22: True when the text-script builtin 'name' is a node: one graph token, and not one of the compiler's own "__" helpers
+- `BuiltinNodes` function, line 24: Every text-script builtin that IsGraphBuiltin accepts, as a node. Built once.
+- `IsBuiltinNode` function, line 26: True for "Fn.<builtin>".
+- `MakeCoverageNode` function, line 29: The node, or nullptr when 'type' is neither a builtin node nor an escape hatch.
+- `BuiltinSignature` function, line 31: Shared pin signature of every Fn.* node: four optional arguments, one result.
+- `CoverageTableMarkdown` function, line 34: System-level coverage (FEATURE_MAP area, how a graph reaches it, the node).
 
 ## `engine/include/okay/VisualScript/VsCustomNodes.hpp`
 

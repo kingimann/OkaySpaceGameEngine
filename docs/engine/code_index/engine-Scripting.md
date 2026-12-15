@@ -2,7 +2,7 @@
 
 # Code index: engine-Scripting
 
-Back to the [code index](../code_index.md). 11 headers, 162 names.
+Back to the [code index](../code_index.md). 11 headers, 165 names.
 
 ## `engine/include/okay/Scripting/CSharpScriptVM.hpp`
 
@@ -39,20 +39,23 @@ Back to the [code index](../code_index.md). 11 headers, 162 names.
 - `RemovedApiNamesOk` function, line 119: True when 'source' uses no removed name; otherwise false with "line L, column C: <message> (and N more)" in 'error'.
 - `ScriptSettingInfo` struct, line 123: A setting line ("// setting group=\"Movement\" range=0..20 unit=\"m/s\" tip=\"..\" label=\"..\""), in the
 - `ParseSettingLine` function, line 129
-- `ObjectHasFunction` function, line 140: True when a script on 'target' defines 'function'.
-- `After` function, line 143: Run 'fn' once after 'seconds' (the scene's Scheduler, scaled time); dropped when 'owner' is removed. Returns the
-- `Every` function, line 145: Run 'fn' every 'seconds'. Returns the timer number.
-- `CancelTimer` function, line 146
-- `TimerRemaining` function, line 148: Seconds until the timer runs next; -1 when it is gone.
-- `Announce` function, line 150: Announce 'event' to its listeners (Okay.Events.listen). Returns how many heard it.
-- `StoreSet` function, line 152: The scene store and the program store (Okay.Store).
-- `StoreGet` function, line 153
-- `StoreHas` function, line 154
-- `StoreErase` function, line 155
-- `SetContact` function, line 157: The touch a hit or overlap hook is about to run for (ScriptComponent sets it): Okay.Physics.contact_point & co.
-- `SetScriptDelta` function, line 160: The step the script about to run is in (ScriptComponent sets it before on_update and each on_step): what
-- `ScriptDelta` function, line 161
-- `ResetServices` function, line 163: For tests: forget every listener, stored value and the last ray.
+- `ScriptSettingDecl` struct, line 132: One setting of a script, as Object Settings shows it and a scene overrides it.
+- `OkayScriptSettings` function, line 144: The settings of an OkayScript source, the documented rule (docs/scripting/okayscript.md, "A first script"): every
+- `SettingLineFor` function, line 149: The setting line ('// setting ...', '-- setting ...' or '# setting ...') right above the first line of 'source' that
+- `ObjectHasFunction` function, line 160: True when a script on 'target' defines 'function'.
+- `After` function, line 163: Run 'fn' once after 'seconds' (the scene's Scheduler, scaled time); dropped when 'owner' is removed. Returns the
+- `Every` function, line 165: Run 'fn' every 'seconds'. Returns the timer number.
+- `CancelTimer` function, line 166
+- `TimerRemaining` function, line 168: Seconds until the timer runs next; -1 when it is gone.
+- `Announce` function, line 170: Announce 'event' to its listeners (Okay.Events.listen). Returns how many heard it.
+- `StoreSet` function, line 172: The scene store and the program store (Okay.Store).
+- `StoreGet` function, line 173
+- `StoreHas` function, line 174
+- `StoreErase` function, line 175
+- `SetContact` function, line 177: The touch a hit or overlap hook is about to run for (ScriptComponent sets it): Okay.Physics.contact_point & co.
+- `SetScriptDelta` function, line 180: The step the script about to run is in (ScriptComponent sets it before on_update and each on_step): what
+- `ScriptDelta` function, line 181
+- `ResetServices` function, line 183: For tests: forget every listener, stored value and the last ray.
 
 ## `engine/include/okay/Scripting/OkayScriptVM.hpp`
 

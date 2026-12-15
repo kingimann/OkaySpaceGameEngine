@@ -1011,8 +1011,13 @@ void GenerateBuilding(const Recipe& r, std::vector<GeneratedPart>& out) {
                 const float cx = inner * (float)(k + 1) / (float)(sd.count + 1);
                 Opening h{cx - ww / 2, sill, cx + ww / 2, sill + wh};
                 if (h.x0 < margin || h.x1 > inner - margin) continue;
+                // Clear of the door by 30 cm and of the windows already placed by 10 cm: with many wide windows on a short
+                // wall the openings would overlap, and two windows would share frame corners (guided_detail's fuzz found it).
                 bool clash = false;
-                for (const auto& o2 : fills) if (o2.second == 1 && h.x1 > o2.first.x0 - 0.3f && h.x0 < o2.first.x1 + 0.3f) clash = true;
+                for (const auto& o2 : fills) {
+                    const float gap = o2.second == 1 ? 0.3f : 0.1f;
+                    if (h.x1 > o2.first.x0 - gap && h.x0 < o2.first.x1 + gap) clash = true;
+                }
                 if (clash) continue;
                 holes.push_back(h); fills.push_back({h, 0});
             }

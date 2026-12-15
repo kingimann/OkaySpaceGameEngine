@@ -185,16 +185,19 @@ bool IsHiddenName(const std::string& n) {
     return e == ".okaymeta" || e == ".tmp" || e == ".part" || e == ".bak" || e == ".swp" || e == ".corrupt" || e == ".autosave";
 }
 
+// One file-type table (okay::AssetTypeFromExtension, ImportSettings.cpp) decides every filter.
 bool FilterMatches(Filter f, const std::string& e) {
+    using T = okay::AssetType;
+    const T t = okay::AssetTypeFromExtension(e);
     switch (f) {
-        case Filter::Scripts: return e == ".okay" || e == ".lua" || e == ".cs" || e == ".okayvs";
-        case Filter::Images: return e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".bmp" || e == ".tga" || e == ".gif" || e == ".hdr" || e == ".psd";
-        case Filter::Scenes: return e == ".okayscene";
-        case Filter::Materials: return e == ".okaymat";
-        case Filter::Prefabs: return e == ".okayprefab";
-        case Filter::Data: return e == ".okaydata" || e == ".okayitems" || e == ".okayloot" || e == ".okayrecipes" || e == ".okayweapon" || e == ".json";
-        case Filter::Audio: return e == ".wav" || e == ".ogg" || e == ".mp3" || e == ".flac";
-        case Filter::Models: return okay::AssetTypeFromExtension(e) == okay::AssetType::Model;
+        case Filter::Scripts: return t == T::Script || t == T::VisualScript;
+        case Filter::Images: return t == T::Texture;
+        case Filter::Scenes: return t == T::Scene;
+        case Filter::Materials: return t == T::Material;
+        case Filter::Prefabs: return t == T::Prefab;
+        case Filter::Data: return t == T::Data;
+        case Filter::Audio: return t == T::Audio;
+        case Filter::Models: return t == T::Model;
         case Filter::All: case Filter::Folders: return true;
     }
     return true;

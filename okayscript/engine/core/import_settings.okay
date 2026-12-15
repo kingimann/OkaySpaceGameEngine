@@ -43,25 +43,24 @@ string_view[18] KIND_NAMES = ["unknown", "texture", "model", "audio", "mesh", "m
     "dialogue", "quest", "behaviortree", "visualscript", "sequence", "script", "data", "font", "other"]
 
 // The extension table, in the C++ order (ExtensionsOfType lists them in it).
-const unsigned long EXT_COUNT = 45
-string_view[45] EXT_NAMES = ["png", "jpg", "jpeg", "bmp", "tga", "gif", "psd", "hdr",
-    "glb", "gltf", "fbx", "obj", "dae",
-    "wav", "ogg", "mp3", "flac",
-    "okaymesh", "okaymat", "okayscene", "okayprefab",
-    "okayanim", "okayclip", "bvh",
-    "okaydialog", "okayquest", "okaybt", "okayvs", "okayseq",
-    "cs", "lua", "js", "mjs",
-    "okaydata", "okayitems", "okayloot", "okayweapon", "okayrecipes", "okayloc", "okaynav", "json", "txt", "bin",
-    "ttf", "otf"]
-int[45] EXT_KINDS = [1, 1, 1, 1, 1, 1, 1, 1,
-    2, 2, 2, 2, 2,
-    3, 3, 3, 3,
-    4, 5, 6, 7,
-    8, 8, 8,
-    9, 10, 11, 12, 13,
-    14, 14, 14, 14,
-    15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-    16, 16]
+const unsigned long EXT_COUNT = 101
+string_view[101] EXT_NAMES = ["png", "jpg", "jpeg", "bmp", "tga", "gif", "psd", "hdr", "webp", "svg",
+    "pnm", "pbm", "pgm", "ppm", "pam", "glb", "gltf", "vrm", "fbx", "obj",
+    "dae", "zae", "stl", "ply", "3ds", "blend", "3mf", "amf", "x3d", "x3db",
+    "dxf", "lwo", "lws", "lxo", "off", "smd", "vta", "md5mesh", "md5camera", "ms3d",
+    "ase", "ask", "md2", "md3", "mdc", "irrmesh", "b3d", "ac", "acc", "ac3d",
+    "xgl", "zgl", "nff", "enff", "hmp", "csm", "q3o", "q3s", "iqm", "cob",
+    "pmx", "ogex", "sib", "wav", "ogg", "mp3", "flac", "okaymesh", "okaymat", "okayscene",
+    "okayprefab", "okayanim", "okayclip", "bvh", "md5anim", "okaydialog", "okayquest", "okaybt", "okayvs", "okayseq",
+    "okay", "cs", "lua", "js", "mjs", "okaydata", "okayitems", "okayloot", "okayweapon", "okayrecipes",
+    "okayloc", "okaynav", "json", "txt", "bin", "csv", "xml", "ttf", "otf", "ttc",
+    "fnt"]
+int[101] EXT_KINDS = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 3, 3, 3, 3, 4, 5, 6, 7, 8, 8, 8, 8, 9, 10, 11, 12, 13,
+    14, 14, 14, 14, 14, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 16, 16, 16,
+    16]
 
 string_view[3] FILTER_NAMES = ["point", "bilinear", "trilinear"]
 string_view[3] WRAP_NAMES = ["repeat", "clamp", "mirror"]

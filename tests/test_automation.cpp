@@ -3132,6 +3132,87 @@ void TestTransactions(Driver& d) {
     CHECK(d.Run("undo.rollback", R"({"name":"try"})").error.code == "refused");   // a new scene: the history no longer reaches it
 }
 
+// ---- Safety: who asked (history, the project's log file) and the emergency stop ----------------------------------------
+
+void TestHistoryAndStop(Driver& d, const TempDir& tmp) {
+    RUN_SUITE("Safety: every run in the history with its caller, changes in the project's log, an emergency stop only a person lifts");
+    auto& reg = automation::Commands();
+    auto as = [&](const char* caller, automation::Host& h, const std::string& name, const std::string& params = "{}") {
+        automation::RunOptions ro;
+        ro.caller = caller;
+        return reg.Run(h, name, J(params), ro);
+    };
+    // A host with a project folder, so changes are written to <project>/.okaylogs/automation.jsonl
+    struct ProjectHost : TestHost {
+        std::string dir;
+        std::string projectDir() const override { return dir; }
+    } ph;
+    ph.dir = tmp.Sub("audit_project");
+    fs::create_directories(ph.dir);
+    ph.scene_.CreateGameObject("Crate");
+    CHECK(as("mcp", ph, "transform.set", R"({"object":"Crate","position":[1,2,3]})").ok);
+    CHECK(as("chat", ph, "scene.info").ok);
+    CHECK(!as("mcp", ph, "transform.set", R"({"object":"Nobody","position":[0,0,0]})").ok);
+    Result h = as("", ph, "automation.history", R"({"limit":3})");
+    CHECK(h.ok && h.data.Get("runs")->array.size() == 3);
+    if (h.ok && h.data.Get("runs")->array.size() == 3) {
+        const Value& runs = *h.data.Get("runs");
+        CHECK(runs.array[0].Get("caller")->string == "mcp" && runs.array[0].Get("command")->string == "transform.set" && runs.array[0].Get("ok")->boolean);
+        CHECK(runs.array[0].Get("params")->string.find("Crate") != std::string::npos);
+        CHECK(runs.array[1].Get("caller")->string == "chat" && runs.array[1].Get("command")->string == "scene.info");
+        CHECK(!runs.array[2].Get("ok")->boolean && runs.array[2].Get("error")->Get("code")->string == "not_found");
+    }
+    h = as("", ph, "automation.history", R"({"caller":"chat","limit":1000})");
+    CHECK(h.ok && h.data.Get("count")->number >= 1);
+    if (h.ok) for (const Value& e : h.data.Get("runs")->array) CHECK(e.Get("caller")->string == "chat");
+    h = as("", ph, "automation.history", R"({"failed_only":true,"limit":1})");
+    CHECK(h.ok && h.data.Get("runs")->array.size() == 1 && !h.data.Get("runs")->array[0].Get("ok")->boolean);
+    // The log file: the two changing runs (one worked, one failed), not the look
+    {
+        std::ifstream in(fs::path(ph.dir) / ".okaylogs" / "automation.jsonl");
+        std::string line;
+        std::vector<Value> lines;
+        while (std::getline(in, line)) lines.push_back(J(line));
+        CHECK(lines.size() == 2);
+        if (lines.size() == 2) {
+            CHECK(lines[0].Get("command")->string == "transform.set" && lines[0].Get("caller")->string == "mcp" && lines[0].Get("ok")->boolean);
+            CHECK(!lines[1].Get("ok")->boolean && lines[1].Get("error")->Get("code")->string == "not_found");
+        }
+    }
+    // A command a command runs is not recorded twice (automation.batch runs its steps through the table)
+    const std::size_t before = reg.History(1000).size();
+    CHECK(as("mcp", d.host, "automation.batch", R"({"atomic":false,"steps":[{"command":"scene.info"},{"command":"scene.info"}]})").ok);
+    CHECK(reg.History(1000).size() == before + 1 || reg.History(1000).size() == 1000);
+
+    // The emergency stop: changes refused from every caller, looking still works, undo still works, a running job cancelled
+    CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
+    CHECK(d.Run("object.create", R"({"kind":"cube","name":"BeforeStop"})").ok);
+    Result st = as("chat", ph, "automation.stop", R"({"reason":"it is breaking the level"})");
+    CHECK(st.ok && reg.Stopped());
+    Result refused = as("mcp", ph, "transform.set", R"({"object":"Crate","position":[9,9,9]})");
+    CHECK(!refused.ok && refused.error.code == "refused" && refused.error.message.find("stopped by chat") != std::string::npos &&
+          refused.error.message.find("it is breaking the level") != std::string::npos);
+    CHECK(std::fabs(ph.scene_.Find("Crate")->transform->localPosition.x - 1.0f) < 1e-5f);   // not moved
+    CHECK(!d.Run("object.create", R"({"kind":"cube","name":"WhileStopped"})").ok && !d.ed.scene().Find("WhileStopped"));   // every caller, the engine's own too
+    CHECK(as("mcp", ph, "scene.info").ok);                       // looking still works
+    CHECK(d.Run("undo.undo").ok && !d.ed.scene().Find("BeforeStop"));   // taking back what was done still works
+    // An AI may not lift it; a person (cli, editor) may
+    Result aiResume = as("mcp", ph, "automation.resume");
+    CHECK(!aiResume.ok && aiResume.error.code == "refused" && reg.Stopped());
+    CHECK(!as("chat", ph, "automation.resume").ok && reg.Stopped());
+    CHECK(as("cli", ph, "automation.resume").ok && !reg.Stopped());
+    CHECK(as("mcp", ph, "transform.set", R"({"object":"Crate","position":[4,0,0]})").ok);
+    CHECK(std::fabs(ph.scene_.Find("Crate")->transform->localPosition.x - 4.0f) < 1e-5f);
+    // Stop cancels a running job
+    struct Endless : automation::Job { bool Step(automation::Host&, automation::JobInfo& i) override { if (i.cancelRequested) { i.result = Result::Fail("cancelled", "stopped"); return true; } return false; } };
+    const std::string id = ph.jobs().Start("test.endless", std::make_unique<Endless>());
+    st = as("editor", ph, "automation.stop");
+    CHECK(st.ok && st.data.Get("cancelled_jobs")->array.size() == 1 && st.data.Get("cancelled_jobs")->array[0].string == id);
+    ph.jobs().Pump(ph, 5.0);
+    CHECK(ph.jobs().Find(id) && ph.jobs().Find(id)->state != automation::JobInfo::State::Running);
+    CHECK(as("editor", ph, "automation.resume").ok && !reg.Stopped());
+}
+
 int main() {
     RUN_SUITE("automation");
     Log::console = false;
@@ -3166,6 +3247,7 @@ int main() {
         TestModelingProps(d, tmp);
         TestHostCapture(d, tmp);
         TestTransactions(d);
+        TestHistoryAndStop(d, tmp);
 #if !defined(_WIN32) && defined(OKAY_TEST_PYTHON)
         TestClaudeCodeBackend(d, tmp);
 #endif

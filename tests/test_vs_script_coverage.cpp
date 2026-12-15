@@ -50,10 +50,7 @@ int main() {
     for (const auto& n : nodes) have.insert(n.builtin);
     int missing = 0;
     for (const std::string& name : names) {
-        bool token = !name.empty();
-        for (char c : name)
-            if (!(std::isalnum((unsigned char)c) || c == '_' || c == '.')) token = false;
-        if (!token) continue;   // not a single graph token; documented in the coverage page
+        if (!vs::IsGraphBuiltin(name)) continue;   // not a single graph token, or a compiler helper; documented in the coverage page
         if (!have.count(name) || !vs::IsBuiltinNode("Fn." + name)) {
             std::printf("  no visual-script node for builtin %s\n", name.c_str());
             ++missing;

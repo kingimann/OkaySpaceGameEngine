@@ -268,15 +268,26 @@ const NodeSignature& BuiltinSignature() {
     return sig;
 }
 
+bool IsGraphBuiltin(const std::string& name) {
+    if (name.empty()) return false;
+    for (char c : name)
+        if (!(std::isalnum((unsigned char)c) || c == '_' || c == '.')) return false;   // not one graph token
+    if (name.rfind("__", 0) != 0) return true;
+    // "__" names are the OkayScript compiler's own helpers: the parser lowers a language form (a tuple, an enum, a
+    // match with no arm, wrapping arithmetic, a typed catch ...) into a call to one. A script never writes them, so they
+    // are not nodes. These few were nodes before that rule and saved graphs use them, so they stay.
+    static const char* const kKept[] = {"__call_component", "__get_component", "__set_component", "__new_array", "__new_list",
+                                        "__new_map", "__object_CompareTag", "__object_GetComponent", "__object_SetActive"};
+    for (const char* k : kKept) if (name == k) return true;
+    return false;
+}
+
 const std::vector<BuiltinNodeInfo>& BuiltinNodes() {
     static const std::vector<BuiltinNodeInfo> nodes = [] {
         std::vector<BuiltinNodeInfo> out;
         OkayScriptVM vm;
         for (const std::string& name : vm.BuiltinNames()) {
-            bool ok = !name.empty();
-            for (char c : name)
-                if (!(std::isalnum((unsigned char)c) || c == '_' || c == '.' )) ok = false;
-            if (!ok) continue;   // a name that isn't one graph token can't be its own node
+            if (!IsGraphBuiltin(name)) continue;
             BuiltinNodeInfo info;
             info.builtin = name;
             info.title = name;
@@ -361,6 +372,8 @@ std::string CoverageTableMarkdown() {
     md += "\n## Builtin parity\n\n";
     md += "Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. ";
     md += "It runs that builtin on this object. Wire only the arguments it takes. ";
+    md += "The compiler's own `__` helpers (what a tuple, an enum or a `match` turns into) are not nodes, apart from the few "
+          "older ones listed below that saved graphs use. ";
     md += std::to_string(BuiltinNodes().size()) + " builtins are nodes.\n\n";
     md += "| Builtin | Node |\n| --- | --- |\n";
     for (const auto& n : BuiltinNodes())

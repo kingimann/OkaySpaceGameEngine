@@ -367,6 +367,20 @@ then this file gets updated. Keep this file short and true.
       port once it's done"). Work goes to the compiler, the standard library and the `okayscript` tools; no new engine
       system is ported until the owner says the language is done. Port PRs already open finish and merge.
 
+19j. **Unity is the functional baseline, not the ceiling.** (Owner rule, 2026-12-14: "use Unity as the primary functional
+    reference ... achieve Unity-level functionality, usability, flexibility and depth while maintaining our own identity,
+    architecture, programming language and original implementation", "Unity is our baseline, not our ceiling". This widens
+    2026-12-05's "okayscript and renderer first": the whole engine is in scope, OkayScript and OkayRenderer stay central.)
+    - Study Unity only through its public manual, scripting reference, tutorials and how its editor behaves; for each
+      system: features, how the developer works with them, every setting and its runtime effect, how systems talk, shortcuts
+      and menus, what happens on create, change, duplicate, delete, save and load, and Unity's limits we can beat.
+    - The gap list and plan live in ONE permanent roadmap, `docs/status/unity_parity.md` (rows numbered by area, e.g. ED-12,
+      with a status that is true). Work through it in order; each PR names the rows it moves and updates their status.
+    - Depth, not checkboxes: if a system has 50 useful options, build the 50. A row is Done only when it works, is in the
+      editor where it applies, runs in the player, saves and loads, is reachable from OkayScript and visual scripts where it
+      applies, keeps old projects loading, and has a test. Anything not run is marked unverified (rule 4).
+    - Rules 19a, 19d, 19e, 19f and 19g still hold: our own code, names, words, look and script API; extend what exists,
+      never a second copy; no third-party code or assets.
 20. **Disk is tight.** Run `df -h /` before big builds, stop at under 5 GB free, build with `ninja -j2` and only
     the targets you need, and delete build trees you made when you are done. Only delete things you created and
     can regenerate, and look before you delete.

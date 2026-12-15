@@ -101,7 +101,7 @@ struct Animator : ClipSource {
         std::memcpy(x.t, p.rt, sizeof(x.t)); std::memcpy(x.r, p.rr, sizeof(x.r)); std::memcpy(x.s, p.rs, sizeof(x.s));
         const Mat R = Euler(x.r, x.order);
         const bool simple = nb.fixed.simple && Small3(x.t) && Small3(x.r) && Small3(x.s);
-        const Mat local = conv.Local(simple ? LocalSimple(x, nb.fixed, R) : LocalMatrix(x, nb.fixed, R), nb.isRoot);
+        const Mat local = conv.Local(Builder::InheritFix(simple ? LocalSimple(x, nb.fixed, R) : LocalMatrix(x, nb.fixed, R), x, nb.fixed, R), nb.isRoot);
         Decompose(local, p.t, p.q, p.s);
     }
     // The keys of the node being baked go here first (kept from node to node, so they do not grow again for each one),
@@ -400,7 +400,7 @@ struct Animator : ClipSource {
                     if (!(havePrev && sameR && std::memcmp(prevT, x.t, sizeof(prevT)) == 0 && std::memcmp(prevS, x.s, sizeof(prevS)) == 0)) {
                         if (!sameR) { R = Euler(x.r, x.order); std::memcpy(prevR, x.r, sizeof(prevR)); haveR = true; }
                         const bool simple = fixed.simple && Small3(x.t) && Small3(x.r) && Small3(x.s);
-                        const Mat local = conv.Local(simple ? LocalSimple(x, fixed, R) : LocalMatrix(x, fixed, R), isRootNode);
+                        const Mat local = conv.Local(Builder::InheritFix(simple ? LocalSimple(x, fixed, R) : LocalMatrix(x, fixed, R), x, fixed, R), isRootNode);
                         Decompose(local, tr, q, s);
                         std::memcpy(prevT, x.t, sizeof(prevT)); std::memcpy(prevS, x.s, sizeof(prevS)); havePrev = true;
                     }

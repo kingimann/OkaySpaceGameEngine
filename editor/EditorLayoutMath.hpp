@@ -286,11 +286,13 @@ inline float CrowdFade(int count, float areaPx) {
     return 0.35f + 0.65f * (perLabel - tight) / (roomy - tight);
 }
 
-// ---- The editor's spacing (one roomy look; UI round 5) ------------------------------------------------------------------------
-// Owner, 2026-12-06: "it's not cramped, it's spaced out and easy to use ... everything should blend in and be seamless", then "remove
-// compact and comfortable": one look, no Density choice. Every gap is a step of one spacing scale, 4 px at 100% (4, 8, 12, 16 ...), times
-// the UI scale, in whole pixels. Written by us from the general 4-pixel-grid rule (docs/ui/okayui_design.md); no numbers were taken from
-// another editor. (Old settings files may still hold a "density" line: ViewPrefs reads it and ignores it.)
+// ---- The editor's spacing (one look) ----------------------------------------------------------------------------------------------
+// Owner, 2026-12-06: "remove compact and comfortable": one look, no Density choice. Owner, 2026-12-14 (with a picture of a Unity
+// editor): "i want the UI to be less compact like unity": the rows, tabs and gaps of round 5 (32 px rows, a 40 px tab strip, 16 px panel
+// padding round 18 px text) made every panel hold half as much. The sizes below are proportions measured on that picture (a list row
+// about 1.2 text lines, a field row about 1.4, a tab strip about 1.6, panels padded by about half a line), our own numbers, our own
+// look; nothing else of that editor is used. Gaps are in whole pixels times the UI scale; the 4 px scale stays for the larger steps.
+// (Old settings files may still hold a "density" line: ViewPrefs reads it and ignores it.)
 
 /// `steps` steps of the spacing scale (4 px each at 100%) at UI scale `scale`, in whole pixels; a bad scale counts as 1.
 inline float SpaceStep(int steps, float scale) {
@@ -332,29 +334,33 @@ inline EditorSpacing ComputeEditorSpacing(float scale, float textHeight) {
     if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
     if (!(textHeight > 0.0f) || !std::isfinite(textHeight)) textHeight = 18.0f * scale;
     EditorSpacing e;
-    e.framePadding = Pt{SpaceStep(3, scale), RowPadY(8, scale, textHeight)};
+    // Whole-pixel padding round the text so a row is `px` tall at 100% (times the UI scale), never under `minPx`.
+    auto pad = [&](float px, float minPx) {
+        return std::max(std::round(minPx * scale), std::ceil((std::round(px * scale) - textHeight) * 0.5f));
+    };
+    e.framePadding = Pt{std::round(6.0f * scale), pad(22.0f, 2.0f)};   // fields, buttons, the menu bar: 22 px rows at 100%
     e.rowHeight = textHeight + 2.0f * e.framePadding.y;
-    e.themeSpacing = 1.25f * scale;
-    e.windowPadding = std::max(SpaceStep(3, scale), std::round(12.0f + 4.0f * scale));   // 16 px at 100%, 18 at 150%: narrow panels keep their room
-    e.tabStripHeight = SpaceStep(10, scale);
-    e.tabPadding = Pt{SpaceStep(4, scale), RowPadY(10, scale, textHeight)};
-    e.tabGap = SpaceStep(1, scale);
-    e.tabInset = SpaceStep(2, scale);
-    e.tabTopGap = SpaceStep(2, scale);
-    e.tabIconInset = SpaceStep(3, scale);
-    e.tabIconGap = SpaceStep(2, scale);
-    e.tabRightPad = SpaceStep(2, scale);
-    e.tabCloseWidth = SpaceStep(6, scale);
-    e.listRowPadY = RowPadY(8, scale, textHeight, 1);
-    e.listGap = std::round(2.0f * scale);
-    e.indent = SpaceStep(4, scale);
-    e.toolGap = SpaceStep(3, scale);
-    e.toolInner = SpaceStep(1, scale);
-    e.sectionGap = SpaceStep(4, scale);
-    // Right-click menus (and every plain popup's MenuItem rows): roomier than one text line and the item spacing (18 px at 100%, 27 at
-    // 150%), shorter than the menu bar's lists (a frame, 32 px) because these menus are long: the Hierarchy's has 25 rows, and at this
-    // height it still fits a 800 px window at 100% and a 1080 px one at 150% (taller ones scroll, okay/UI/OkayUIPopupFit.hpp).
-    e.popupRowHeight = std::round(textHeight + 2.0f * SpaceStep(1, scale));
+    e.themeSpacing = 0.5f * scale;                                       // item gaps about 4 px: rows sit close, as in a list
+    e.windowPadding = std::max(1.0f, std::round(6.0f * scale));          // 6 px inside a panel: the room goes to the content
+    e.tabStripHeight = std::round(26.0f * scale);
+    e.tabPadding = Pt{std::round(10.0f * scale), pad(26.0f, 2.0f)};
+    e.tabGap = std::max(1.0f, std::round(1.0f * scale));
+    e.tabInset = std::round(4.0f * scale);
+    e.tabTopGap = std::round(2.0f * scale);
+    e.tabIconInset = std::round(8.0f * scale);
+    e.tabIconGap = std::round(5.0f * scale);
+    e.tabRightPad = std::round(4.0f * scale);
+    e.tabCloseWidth = std::round(18.0f * scale);
+    e.listRowPadY = pad(20.0f, 1.0f);                                    // Objects list rows: 20 px at 100%
+    e.listGap = 0.0f;                                                    // rows touch; the hover and selection bars show the edges
+    e.indent = std::round(14.0f * scale);
+    e.toolGap = SpaceStep(2, scale);
+    e.toolInner = std::max(1.0f, std::round(2.0f * scale));
+    e.sectionGap = SpaceStep(2, scale);
+    // Right-click menus (and every plain popup's MenuItem rows): one text line and 2 px above and below (22 px round 18 px text at 100%),
+    // never taller than the menu bar's rows (a frame), so the Hierarchy's 25-row menu fits a short window (taller ones scroll,
+    // okay/UI/OkayUIPopupFit.hpp).
+    e.popupRowHeight = std::round(textHeight + 4.0f * scale);
     // Their padding (OkayUI's 6 px at every scale before): 6 px times the scale, so the text keeps the same room from the box's edges
     // as the menu bar's lists (about 9 px at 150%). Exactly 6 at 100%.
     e.popupPadding = std::max(1.0f, std::round(6.0f * scale));
@@ -373,19 +379,20 @@ struct InspectorMetrics {
 };
 
 /// Spacing and the label / value split for the Inspector. `textHeight` is one line of text (font size x scale), `uiScale` the editor's
-/// UI scale (the metrics are for 100% and scale with it), `contentWidth` the room inside the panel. Rows are 34 px at 100% with 10 px
-/// between them; the label column is 36% of the width, never under 100 px or over 170 px (times the scale), and the value takes the rest,
-/// so a wide Inspector gives its room to the fields. At narrow widths the label keeps its minimum and the value column gives way.
+/// UI scale (the metrics are for 100% and scale with it), `contentWidth` the room inside the panel. Rows are 22 px at 100% with 3 px
+/// between them (owner, 2026-12-14: "less compact like unity"); the label column is 36% of the width, never under 100 px or over 170 px
+/// (times the scale), and the value takes the rest, so a wide Inspector gives its room to the fields. At narrow widths the label keeps
+/// its minimum and the value column gives way.
 inline InspectorMetrics ComputeInspectorMetrics(float uiScale, float textHeight, float contentWidth) {
     InspectorMetrics m;
     const float s = uiScale > 0.25f && std::isfinite(uiScale) ? uiScale : 1.0f;
-    m.itemSpacing  = Pt{SpaceStep(2, s), std::round(10.0f * s)};
-    {   // 34 px rows at 100% (the text plus at least one step above and below)
+    m.itemSpacing  = Pt{std::round(6.0f * s), std::round(3.0f * s)};
+    {   // 22 px rows at 100% (the text plus at least 2 px above and below)
         const float th = textHeight > 0.0f && std::isfinite(textHeight) ? textHeight : 0.0f;
-        m.framePadding = Pt{SpaceStep(3, s), std::max(SpaceStep(1, s), std::ceil((std::round(34.0f * s) - th) * 0.5f))};
+        m.framePadding = Pt{std::round(6.0f * s), std::max(std::round(2.0f * s), std::ceil((std::round(22.0f * s) - th) * 0.5f))};
     }
-    m.innerSpacing = Pt{SpaceStep(2, s), SpaceStep(1, s)};
-    m.sectionGap   = SpaceStep(3, s);
+    m.innerSpacing = Pt{std::round(4.0f * s), std::round(2.0f * s)};
+    m.sectionGap   = std::round(6.0f * s);
     m.rowHeight    = textHeight + m.framePadding.y * 2;
     const float minLabel = std::round(100.0f * s), maxLabel = std::round(170.0f * s), minValue = std::round(120.0f * s);
     const float w = std::max(contentWidth, 1.0f);

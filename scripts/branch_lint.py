@@ -181,7 +181,7 @@ def check_okayinput(root):
 BGFX_ALLOWED_DIRS = ("engine/src/Render/OkayRenderer/bgfx/", "third_party/bgfx/")
 BGFX_INCLUDE_RE = re.compile(r'^\s*#\s*(?:include|import)\s*[<"]\s*(bgfx|bx|bimg)/')
 BGFX_SCAN_EXT = SRC_EXT + (".mm", ".m", ".hh", ".hxx", ".cxx", ".ipp", ".inl")
-BGFX_SKIP_DIRS = {".git", "node_modules", "build", "out", ".cache"}
+BGFX_SKIP_DIRS = {".git", "node_modules", "build", "out", ".cache", ".claude"}   # .claude: agents' local worktrees (git-ignored, not the branch)
 
 
 def check_bgfx(root):

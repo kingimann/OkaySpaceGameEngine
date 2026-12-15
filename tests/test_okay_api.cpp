@@ -291,6 +291,51 @@ static void NamesAndHooks() {
     CHECK(!ParseSettingLine("speed = 5").ok);
 }
 
+// ---- Script settings: which variables Object Settings shows (roadmap SP-61/62), one reader for every caller ----
+static void ScriptSettings() {
+    RUN_SUITE("Script settings: every top-level variable unless private/static/const/internal, with its setting line");
+    const std::string src =
+        "// setting group=\"Movement\" range=0..20 unit=\"m/s\" tip=\"How fast\"\n"
+        "var speed = 5\n"
+        "\n"
+        "// setting group=\"Movement\" label=\"Jump height\"\n"
+        "float jump = 2.5   // metres\n"
+        "GameObject target\n"
+        "var greeting = \"hi; // not a comment\"\n"
+        "private var secret = 1\n"
+        "static int shared = 3\n"
+        "const MAX = 9\n"
+        "internal var hidden = 0\n"
+        "/* var commented = 1 */\n"
+        "function on_update(dt) {\n"
+        "    var local = 1\n"
+        "    speed = speed + 1\n"
+        "}\n"
+        "class Enemy {\n"
+        "    public var health = 10\n"
+        "    var notShown = 1\n"
+        "}\n"
+        "print(\"x = 1\")\n";
+    const std::vector<ScriptSettingDecl> d = OkayScriptSettings(src);
+    std::vector<std::string> names;
+    for (const auto& x : d) names.push_back(x.name);
+    CHECK((names == std::vector<std::string>{"speed", "jump", "target", "greeting", "health"}));
+    if (d.size() == 5) {
+        CHECK(d[0].defaultText == "5" && d[0].type.empty() && d[0].line == 2);
+        CHECK(d[0].info.ok && d[0].info.group == "Movement" && d[0].info.hasRange && Near(d[0].info.high, 20) && d[0].info.unit == "m/s");
+        CHECK(d[1].type == "float" && d[1].defaultText == "2.5" && d[1].info.label == "Jump height");   // the blank line is skipped, the comment cut
+        CHECK(d[2].type == "GameObject" && d[2].defaultText.empty() && !d[2].info.ok);
+        CHECK(d[3].defaultText == "\"hi; // not a comment\"");   // quoted text kept whole
+        CHECK(d[4].defaultText == "10");
+    }
+    // The same setting line for Lua and JavaScript, found above the variable's declaration
+    const std::string lua = "-- setting range=1..3 unit=\"%\"\nlocal power = 2\nreturn { power = power }\n";
+    const ScriptSettingInfo li = SettingLineFor(lua, "power");
+    CHECK(li.ok && li.hasRange && Near(li.low, 1) && Near(li.high, 3) && li.unit == "%");
+    CHECK(!SettingLineFor(lua, "missing").ok);
+    CHECK(OkayScriptSettings("").empty());
+}
+
 // ---- The other engine's names: an error with line and column, one table for every language ----
 static void RemovedNames() {
     auto first = [](const std::string& src, const char* lang) {
@@ -359,6 +404,7 @@ int main() {
     RUN_SUITE("okay_api");
     NamesAndHooks();
     RemovedNames();
+    ScriptSettings();
     EveryEntryBound();
     SceneEveryArea();
     WorldArea();

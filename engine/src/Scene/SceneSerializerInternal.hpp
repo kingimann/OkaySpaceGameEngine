@@ -34,6 +34,12 @@ struct KvOut;
 struct KvIn;
 
 void UseRoundTripFloats(std::ostream& o);
+/// The text `o << v` writes on a UseRoundTripFloats stream (every scene writer's), put at `p` (room for kMaxNumberChars), returning the end. No stream per number:
+/// the skinned mesh and model animation records of an imported character are hundreds of thousands of numbers, written at
+/// every undo step and unsaved check.
+constexpr int kMaxNumberChars = 32;
+char* AppendFloatText(char* p, float v);
+char* AppendIntText(char* p, long long v);
 std::string Quote(const std::string& s);
 std::string ReadQuoted(std::istream& in);
 std::string KeyToken(char key);

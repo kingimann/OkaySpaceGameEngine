@@ -1290,6 +1290,12 @@ add_executable(test_editor_hooks test_editor_hooks.cpp)   # EditorState cancels 
 target_include_directories(test_editor_hooks PRIVATE ${PROJECT_SOURCE_DIR}/editor)
 target_link_libraries(test_editor_hooks PRIVATE okay_editor_core okay::engine)
 add_test(NAME editor_hooks COMMAND test_editor_hooks)
+# Lifecycle soak (docs/status/lifecycle.md): 100 cycles of scene switch, additive load / unload, Play / Stop, a script change
+# during Play, an asset change and a project switch; exact counts and the heap trend checked after every cycle.
+add_executable(test_lifecycle_soak test_lifecycle_soak.cpp)
+target_include_directories(test_lifecycle_soak PRIVATE ${PROJECT_SOURCE_DIR}/editor)
+target_link_libraries(test_lifecycle_soak PRIVATE okay_editor_core okay::engine)
+add_test(NAME lifecycle_soak COMMAND test_lifecycle_soak)
 # Issue #888 findings 140 (particle fade), 141 (Scene Manager rename keeps unsaved edits in memory),
 # 142 (quit request while another modal is open) and 131 (UIInputField repeat, Delete, caret).
 add_executable(test_fix_140_141_142_131 test_fix_140_141_142_131.cpp)
@@ -3959,6 +3965,7 @@ add_test(NAME scene_ids_prefabs COMMAND test_scene_ids_prefabs)
 # Scene serializer audit: key bindings in the one-token records, several components of one type, asset paths, number and text round trips
 add_executable(test_scene_serializer_audit test_scene_serializer_audit.cpp)
 target_link_libraries(test_scene_serializer_audit PRIVATE okay::engine)
+target_include_directories(test_scene_serializer_audit PRIVATE ${CMAKE_SOURCE_DIR}/engine/src)   # SceneSerializerInternal.hpp (the stream the big records match)
 add_test(NAME scene_serializer_audit COMMAND test_scene_serializer_audit)
 
 add_executable(test_layers_tags_cameras test_layers_tags_cameras.cpp)
@@ -4218,6 +4225,10 @@ add_test(NAME scene_diff COMMAND test_scene_diff)
 add_executable(test_scene_merge test_scene_merge.cpp)
 target_link_libraries(test_scene_merge PRIVATE okay::engine)
 add_test(NAME scene_merge COMMAND test_scene_merge)
+# Unity project import (okay/Scene/UnityFiles.hpp): the YAML reader, every converted component, templates, the Z mirror.
+add_executable(test_unity_files test_unity_files.cpp)
+target_link_libraries(test_unity_files PRIVATE okay::engine)
+add_test(NAME unity_files COMMAND test_unity_files)
 # Project cloud sync's scene merge hook (okay::projectsync::SceneMergeHook) on the engine's real SceneMerge: a clean merge is
 # taken, a clash is refused (then the sync keeps both copies).
 add_executable(test_mobile_backend_scene test_mobile_backend_scene.cpp)
@@ -4860,6 +4871,14 @@ add_test(NAME fbx_file_keys COMMAND test_fbx_file_keys)
 add_executable(test_fbx_exact test_fbx_exact.cpp test_fbx_exact_numbers.cpp ${PROJECT_SOURCE_DIR}/engine/src/Render/FbxSceneClips.cpp)
 target_include_directories(test_fbx_exact PRIVATE ${PROJECT_SOURCE_DIR}/engine/include ${PROJECT_SOURCE_DIR}/engine/src/Render)
 add_test(NAME fbx_exact COMMAND test_fbx_exact)
+# The FBX node transform rules real files rely on (Model property templates, RotationActive /
+# RotationSpaceForLimitOnly, InheritType RrSs and Rrs) and a bone idle clip with a PreRotation and a take offset, on small
+# ASCII files the test writes in memory, against hand-worked values. White-box like test_fbx_exact. docs/content/model_readers.md (FBX part).
+add_executable(test_fbx_transform_rules test_fbx_transform_rules.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Render/FbxReader.cpp
+    ${PROJECT_SOURCE_DIR}/engine/src/Render/FbxSceneClips.cpp)
+target_include_directories(test_fbx_transform_rules PRIVATE ${PROJECT_SOURCE_DIR}/engine/include ${PROJECT_SOURCE_DIR}/engine/src/Render)
+add_test(NAME fbx_transform_rules COMMAND test_fbx_transform_rules)
 # The exact decimal-to-double conversion used for ASCII numbers (engine/src/Render/DecimalToDouble.hpp) against strtod,
 # bit for bit, and its 5^q table re-derived with big integers. Standalone (header only). OKAY_DECIMAL_ITERS=100000000 for
 # the full run (docs/content/model_readers.md (FBX part), "Exact ASCII numbers").

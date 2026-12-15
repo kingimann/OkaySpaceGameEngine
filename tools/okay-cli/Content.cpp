@@ -28,6 +28,7 @@
 #include "okay/Core/ImportSettings.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Core/StringUtil.hpp"
+#include "okay/Scene/UnityFiles.hpp"
 #include "okay/Scene/ComponentSerializer.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
@@ -354,7 +355,7 @@ int SceneMain(const std::vector<std::string>& args, const std::string& project, 
     if (args.empty() || args[0] == "--help" || args[0] == "-h") { io.Say(HelpText("scene")); return 0; }
     const std::string sub = args[0];
     okay::CommandLine cl;
-    cl.Flag("json");
+    cl.Flag("json").Value("to", "FOLDER");
     if (!ParseArgs(cl, std::vector<std::string>(args.begin() + 1, args.end()), "scene " + sub, io)) return 2;
     if (cl.Has("help")) { io.Say(HelpText("scene " + sub)); return 0; }
     const bool json = cl.Has("json");
@@ -367,6 +368,18 @@ int SceneMain(const std::vector<std::string>& args, const std::string& project, 
         const okay::SceneDiff::Result d = okay::SceneDiff::Compute(a, b);
         if (!d.ok) { io.Warn("Couldn't compare them as scenes: " + d.error); return 1; }
         io.Say(d.Empty() ? std::string("The two scenes are the same (only how the files are laid out may differ).") : d.ToText());
+        return 0;
+    }
+    if (sub == "import-unity") {   // a Unity project's scenes and templates (okay/Scene/UnityFiles.hpp)
+        if (cl.Positionals().size() != 1) { io.Warn("Give the Unity project's folder: okay scene import-unity <folder> [--to FOLDER]"); return 2; }
+        std::string out = cl.Get("to", "");
+        if (out.empty()) out = FindProjectRoot(project.empty() ? "." : project);
+        if (out.empty()) { io.Warn("Run this inside an OkaySpace project, or say where the scenes go with --to FOLDER."); return 2; }
+        okay::unityfiles::Report rep;
+        std::string err;
+        const int n = okay::unityfiles::ImportProject(cl.Positional(0), out, &rep, &err);
+        if (n == 0) { io.Warn("Couldn't import: " + err + "\n" + rep.Summary()); return 1; }
+        io.Say("Converted " + Plural(static_cast<std::size_t>(n), "scene", "scenes") + " into " + out + " (" + rep.Summary() + ")");
         return 0;
     }
     const std::string root = RootOrSay(project, io);

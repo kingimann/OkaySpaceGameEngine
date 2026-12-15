@@ -1565,141 +1565,25 @@ bool NaturalSpeedsButton(const char* id) {
     return hit;
 }
 
-// A public field discovered in a script: its name, declared type, default value,
-// and any attributes (Header/Tooltip/Range). Used to show
-// serialized fields in the Script inspector.
-
-// Pull the text inside an attribute, e.g. attrArg("[Header(\"Stats\")]", "Header").
-static bool ScriptAttrArg(const std::string& line, const char* attr, std::string& out) {
-    std::string key = std::string("[") + attr;
-    auto p = line.find(key);
-    if (p == std::string::npos) return false;
-    auto lp = line.find('(', p); auto rp = line.find(')', lp);
-    if (lp == std::string::npos || rp == std::string::npos) { out.clear(); return true; }
-    out = line.substr(lp + 1, rp - lp - 1);
-    // strip surrounding quotes/space
-    auto a = out.find_first_not_of(" \t\"'"); auto b = out.find_last_not_of(" \t\"'");
-    out = (a == std::string::npos) ? "" : out.substr(a, b - a + 1);
-    return true;
-}
-
-// Scan script source for public/top-level field declarations: lines with `=` at
-// brace depth 0 (classic top-level) or 1,
-// where the left side is an identifier (optionally typed / public / attributed)
-// and not a function call. Locals inside function bodies (deeper) are ignored.
+// The settings a script shows in Object Settings: one reader in the engine (okay::OkayScriptSettings, OkayApi.cpp) decides which
+// variables are settings, by the documented rule (every top-level variable unless private, static, const or internal; a class's
+// public fields), and reads the `// setting group= label= tip= unit= range=a..b` line above each one. The running game applies a
+// saved value to the same variable (ScriptComponent::ApplyFieldOverrides), so what is shown here is what takes effect.
 std::vector<ScriptField> ParseScriptFields(const std::string& src) {
     std::vector<ScriptField> out;
-    std::unordered_set<std::string> seen;
-    static const std::unordered_set<std::string> kw = {
-        "return","if","else","while","for","switch","case","do","break","continue"};
-    int depth = 0;
-    // Attributes attach to the NEXT field.
-    std::string pendH, pendT; bool pendR = false; float pendRmin = 0, pendRmax = 1;
-    std::istringstream in(src);
-    std::string line;
-    while (std::getline(in, line)) {
-        int startDepth = depth;
-        std::string code = line;
-        if (auto cm = code.find("//"); cm != std::string::npos) code = code.substr(0, cm);
-        if (startDepth <= 1) {
-            // Capture [Header("..")] / [Tooltip("..")] / [Range(a,b)] (standalone or inline).
-            std::string av;
-            if (ScriptAttrArg(code, "Header", av))  pendH = av;
-            if (ScriptAttrArg(code, "Tooltip", av)) pendT = av;
-            if (ScriptAttrArg(code, "Range", av)) {
-                for (char& c : av) if (c == ',') c = ' ';
-                std::istringstream is(av); pendR = true; is >> pendRmin >> pendRmax;
-            }
-            std::size_t eq = code.find('=');
-            if (eq != std::string::npos) {
-                char before = eq > 0 ? code[eq - 1] : ' ';
-                char after  = eq + 1 < code.size() ? code[eq + 1] : ' ';
-                bool assign = after != '=' && before != '=' && before != '!' &&
-                              before != '<' && before != '>' && before != '+' &&
-                              before != '-' && before != '*' && before != '/';
-                std::string lhs = code.substr(0, eq);
-                if (assign && lhs.find('(') == std::string::npos) {
-                    std::string rhs = code.substr(eq + 1);
-                    if (auto sc2 = rhs.find(';'); sc2 != std::string::npos) rhs = rhs.substr(0, sc2);
-                    // Only PUBLIC vars (or [SerializeField]) show in the inspector;
-                    // an undecorated or `private` var is private, so it's hidden.
-                    bool hasSerialize = lhs.find("[SerializeField]") != std::string::npos ||
-                                        lhs.find("[Serialize") != std::string::npos;
-                    // Strip [Attribute] markers from the left side.
-                    std::string l2; bool inb = false;
-                    for (char c : lhs) { if (c == '[') inb = true; else if (c == ']') inb = false; else if (!inb) l2 += c; }
-                    std::vector<std::string> toks; { std::istringstream ls(l2); std::string t; while (ls >> t) toks.push_back(t); }
-                    bool hasPublic = false, hasPrivate = false;
-                    for (auto& t : toks) { if (t == "public") hasPublic = true; if (t == "private" || t == "static") hasPrivate = true; }   // a static is shared, not this object's setting
-                    if (!toks.empty() && (hasPublic || hasSerialize) && !hasPrivate) {
-                        std::string name = toks.back();
-                        bool valid = !name.empty() && (std::isalpha((unsigned char)name[0]) || name[0] == '_');
-                        for (char c : name) if (!(std::isalnum((unsigned char)c) || c == '_')) valid = false;
-                        if (valid && !kw.count(name) && !seen.count(name)) {
-                            std::string type;
-                            for (auto& t : toks) {
-                                if (t == name) break;
-                                if (t == "public" || t == "private" || t == "static" ||
-                                    t == "const" || t == "readonly" || t == "var") continue;
-                                type = t;
-                            }
-                            auto a = rhs.find_first_not_of(" \t");
-                            auto b = rhs.find_last_not_of(" \t");
-                            ScriptField f;
-                            f.name = name; f.type = type;
-                            f.def = a == std::string::npos ? "" : rhs.substr(a, b - a + 1);
-                            f.header = pendH; f.tooltip = pendT;
-                            f.hasRange = pendR; f.rmin = pendRmin; f.rmax = pendRmax;
-                            out.push_back(f);
-                            seen.insert(name);
-                            pendH.clear(); pendT.clear(); pendR = false;   // consumed
-                        }
-                    }
-                }
-            } else {
-                // Declaration-only public field with no initializer, e.g.
-                // `public GameObject target;`. Show it with an empty default so it
-                // appears in the inspector (this is why object refs didn't show).
-                std::string c2 = code;
-                if (auto sp = c2.find(';'); sp != std::string::npos) c2 = c2.substr(0, sp);
-                bool blockish = c2.find('(') != std::string::npos || c2.find('{') != std::string::npos ||
-                                c2.find('}') != std::string::npos || c2.find(':') != std::string::npos ||
-                                c2.find("class") != std::string::npos || c2.find("struct") != std::string::npos ||
-                                c2.find("enum") != std::string::npos;
-                if (!blockish) {
-                    bool hasSerialize = c2.find("[Serialize") != std::string::npos;
-                    std::string l2; bool inb = false;
-                    for (char c : c2) { if (c == '[') inb = true; else if (c == ']') inb = false; else if (!inb) l2 += c; }
-                    std::vector<std::string> toks; { std::istringstream ls(l2); std::string t; while (ls >> t) toks.push_back(t); }
-                    bool hasPublic = false, hasPrivate = false;
-                    for (auto& t : toks) { if (t == "public") hasPublic = true; if (t == "private" || t == "static") hasPrivate = true; }   // a static is shared, not this object's setting
-                    if (toks.size() >= 2 && (hasPublic || hasSerialize) && !hasPrivate) {
-                        std::string name = toks.back();
-                        bool valid = !name.empty() && (std::isalpha((unsigned char)name[0]) || name[0] == '_');
-                        for (char c : name) if (!(std::isalnum((unsigned char)c) || c == '_')) valid = false;
-                        std::string type;
-                        for (auto& t : toks) {
-                            if (t == name) break;
-                            if (t == "public" || t == "private" || t == "static" ||
-                                t == "const" || t == "readonly" || t == "var") continue;
-                            type = t;
-                        }
-                        if (valid && !type.empty() && !kw.count(name) && !kw.count(type) && !seen.count(name)) {
-                            ScriptField f;
-                            f.name = name; f.type = type; f.def = "";
-                            f.header = pendH; f.tooltip = pendT;
-                            f.hasRange = pendR; f.rmin = pendRmin; f.rmax = pendRmax;
-                            out.push_back(f); seen.insert(name);
-                            pendH.clear(); pendT.clear(); pendR = false;
-                        }
-                    }
-                }
-            }
-        }
-        for (char c : code) { if (c == '{') ++depth; else if (c == '}') --depth; }
-        if (depth < 0) depth = 0;
-    }
+    for (const auto& d : okay::OkayScriptSettings(src)) out.push_back(ScriptFieldFrom(d.name, d.type, d.defaultText, d.info));
     return out;
+}
+
+ScriptField ScriptFieldFrom(const std::string& name, const std::string& type, const std::string& def,
+                            const okay::ScriptSettingInfo& info) {
+    ScriptField f;
+    f.name = name; f.type = type; f.def = def;
+    if (info.ok) {
+        f.header = info.group; f.tooltip = info.tip; f.label = info.label; f.unit = info.unit;
+        f.hasRange = info.hasRange; f.rmin = info.low; f.rmax = info.high;
+    }
+    return f;
 }
 
 // Small picker for a run/crouch/prone key binding: the common choices plus

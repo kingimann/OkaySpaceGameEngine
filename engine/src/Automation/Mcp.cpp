@@ -138,6 +138,7 @@ public:
         if (d < 0) { info.result = Result::Fail(code::Refused, "The person did not allow this step."); return true; }
         RunOptions ro;
         ro.background = true;
+        ro.caller = "mcp";
         Result r = m_r.Run(host, m_command, m_params, ro);
         if (r.job.empty()) { info.result = std::move(r); return true; }
         m_inner = r.job;
@@ -175,6 +176,7 @@ json::Value McpServer::ToolsCall(const json::Value& params, std::string& rpcErro
     }
     RunOptions ro;
     ro.background = background;
+    ro.caller = "mcp";
     const Result r = m_registry.Run(m_host, c->name, args, ro);
     if (!r.job.empty() && deferred) { *deferred = r; return {}; }   // answered by Pump when the job ends
     return ToolResultJson(r);
@@ -275,7 +277,9 @@ json::Value McpServer::ResourcesRead(const json::Value& params, std::string& rpc
     } else {
         json::Value args = json::Value::Obj();
         if (std::string(d->command) == "scene.hierarchy") args.Set("deep", json::Value::Boolean(true));
-        const Result r = m_registry.Run(m_host, d->command, args);
+        RunOptions ro;
+        ro.caller = "mcp";
+        const Result r = m_registry.Run(m_host, d->command, args, ro);
         text = json::Write(r.ToJson());
     }
     json::Value item = json::Value::Obj().Set("uri", json::Value::Str(d->uri)).Set("mimeType", json::Value::Str(d->mime)).Set("text", json::Value::Str(text));

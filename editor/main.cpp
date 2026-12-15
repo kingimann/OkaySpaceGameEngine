@@ -9,6 +9,7 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "EditorState.hpp"
 #include "EditorPerf.hpp"            // frame-time maths, idle throttle, viewport scale, performance mode (tests/test_editor_perf.cpp)
+#include "okay/Core/Jobs.hpp"   // the engine job system this program owns (main: EngineJobsOwner)
 #include "okay/Core/Memory.hpp"       // the memory report (OKAY_MEMORY_REPORT=1 prints it at exit)
 #include "okay/Animation/AnimationLogic.hpp"   // the "[anim] animation math" start-up line: OkayScript or C++
 #include "SaveBeforePrompt.hpp"         // the Save-before-Play/Stop/Open prompt's order: stop first, then save (#888)
@@ -10909,13 +10910,8 @@ static std::vector<ScriptField> ScriptFieldsFor(ScriptComponent* sc, const std::
         for (const auto& s : okay::JavaScriptVM::Settings(src)) v.push_back({s.name, s.type, s.defaultText});
         return v;
     };
-    for (const auto& st : settings()) {
-        ScriptField f;
-        f.name = st.name;
-        f.type = st.type;
-        f.def = st.defaultText;
-        out.push_back(f);
-    }
+    for (const auto& st : settings())   // the same `// setting ...` line as OkayScript, read above the variable's declaration
+        out.push_back(ScriptFieldFrom(st.name, st.type, st.defaultText, okay::SettingLineFor(src, st.name)));
     s_cache[h] = out;
     return out;
 }
@@ -15818,22 +15814,25 @@ void DrawInspector(EditorState& ed) {
             std::vector<ScriptField> fields =
                 ScriptFieldsFor(sc, liveBuf ? std::string(liveBuf) : sc->Source());
             if (fields.empty()) {
-                ImGui::TextDisabled("No public variables. Declare top-level vars,");
-                ImGui::TextDisabled("e.g.  public float speed = 5;");
+                ImGui::TextDisabled("No settings. Every top-level variable is one,");
+                ImGui::TextDisabled("e.g.  var speed = 5");
             } else {
                 SectionHeader("Variables");
                 float nameCol = ImGui::GetContentRegionAvail().x * 0.42f;   // label column width
                 if (nameCol < 80) nameCol = 80;
+                std::string lastGroup;   // a group's heading shows once, above its first setting
                 for (const auto& f : fields) {
                     bool overridden = sc->fields.count(f.name) != 0;
                     std::string cur = overridden ? sc->fields[f.name] : f.def;
                     ImGui::PushID(f.name.c_str());
                     bool changed = false;
-                    if (!f.header.empty()) { ImGui::Spacing(); SectionHeader(f.header.c_str()); }
-                    // Variable NAME on the left, value widget on the right.
+                    if (!f.header.empty() && f.header != lastGroup) { ImGui::Spacing(); SectionHeader(f.header.c_str()); }
+                    lastGroup = f.header;
+                    // The setting's label (label=, else the variable's name) on the left, value widget on the right.
+                    const std::string& shown = f.label.empty() ? f.name : f.label;
                     ImGui::AlignTextToFramePadding();
-                    if (overridden) ImGui::TextColored(ImVec4(0.95f, 0.85f, 0.55f, 1.0f), "%s", f.name.c_str());
-                    else            ImGui::TextUnformatted(f.name.c_str());
+                    if (overridden) ImGui::TextColored(ImVec4(0.95f, 0.85f, 0.55f, 1.0f), "%s", shown.c_str());
+                    else            ImGui::TextUnformatted(shown.c_str());
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("%s", f.tooltip.empty() ? (f.type.empty() ? f.name.c_str() : f.type.c_str())
                                                                    : f.tooltip.c_str());
@@ -15891,8 +15890,10 @@ void DrawInspector(EditorState& ed) {
                         ImGui::SetNextItemWidth(UiEdgeLess(28));
                         if (isNum) {
                             float v = (float)dv;
-                            bool e = f.hasRange ? ImGui::SliderFloat("##v", &v, f.rmin, f.rmax)
-                                                : ImGui::DragFloat("##v", &v, 0.05f);
+                            std::string fmt = "%.3g";   // unit= after the value ("%" doubled so it is printed, not read as a format)
+                            if (!f.unit.empty()) { fmt += ' '; for (char c : f.unit) { fmt += c; if (c == '%') fmt += '%'; } }
+                            bool e = f.hasRange ? ImGui::SliderFloat("##v", &v, f.rmin, f.rmax, fmt.c_str())
+                                                : ImGui::DragFloat("##v", &v, 0.05f, 0.0f, 0.0f, fmt.c_str());
                             if (e) { char nb[32]; std::snprintf(nb, sizeof(nb), "%g", v); cur = nb; changed = true; }
                         } else {
                             std::string sv = cur;
@@ -26666,6 +26667,14 @@ int main(int argc, char** argv) {
     oked::automation::ViewCaptureHook() = &CaptureViewForAutomation;   // viewport.screenshot draws with OkayRenderer here   // model.* leaves a shape that is being edited alone
 #endif
     okay::StartupMark("[startup] editor", "main() entered");   // OKAY_STARTUP_REPORT: the start-up milestones (okay/Core/Memory.hpp)
+    // The engine's job system, made here on the main thread and installed for the whole run: work posted with
+    // RunOnMainThread runs in this program's frames (pumped at the top of each frame, and by the Play loop), and the pool
+    // stops in shutDown before the renderers go. Nothing installed or pumped one before (docs/status/lifecycle.md LC-78).
+    struct EngineJobsOwner {
+        okay::JobSystem jobs{okay::JobSystem::kAuto};
+        EngineJobsOwner() { okay::SetEngineJobs(&jobs); }
+        ~EngineJobsOwner() { jobs.Shutdown(true); okay::SetEngineJobs(nullptr); }
+    } engineJobs;
     okay::editor::ExamplesExeDir() = OkayExeDir();   // File > Examples finds the shipped "examples" folder beside the program
     okay::ownswitches::Startup();   // View > Rendering & Performance > Experimental (same file as the launcher's Settings page): set the variables before anything reads them
     okay::ownstack::Startup();   // OKAY_OWN_STACK=1 sets the own-backend switches; logs which parts are ours (docs/status/own_stack_rollout.md)
@@ -26901,10 +26910,11 @@ int main(int argc, char** argv) {
         // (Dear ImGui 1.92 loads glyphs on demand from the TTF, so punctuation like
         // "—", "•", "…" renders without an explicit range. Geometric shapes ●▶★ are
         // simply absent from Roboto, so those are drawn or swapped in the code.)
-        if (!okf::AddToAtlas(io.Fonts, okf::RobotoMediumTtf(), 18.0f, fc))
+        // 14 px (owner, 2026-12-14: "less compact like unity"; 18 px before made every row and panel twice as tall as it needs).
+        if (!okf::AddToAtlas(io.Fonts, okf::RobotoMediumTtf(), 14.0f, fc))
             io.Fonts->AddFontDefault();
         // A slightly larger heading face for section titles (visual hierarchy).
-        g_headingFont = okf::AddToAtlas(io.Fonts, okf::RobotoMediumTtf(), 22.0f, fc);
+        g_headingFont = okf::AddToAtlas(io.Fonts, okf::RobotoMediumTtf(), 17.0f, fc);
         // A monospace face for the Script Editor. Code needs fixed-width glyphs so the
         // syntax overlay, caret and columns line up. JetBrains Mono (the JetBrains IDE
         // font) is a scalable TTF, so it can't fall out of alignment like a proportional
@@ -27257,6 +27267,9 @@ int main(int argc, char** argv) {
         shutDownDone = true;
         OKAY_BREADCRUMB("Shutdown");   // the hang watchdog keeps watching: a close that hangs is reported too (stopped at the end)
         okaycrash::ctx::NextFrame();
+        // Background work first: what has not started is cancelled, a running job is waited for, so no job touches a
+        // renderer, window or device below once it is gone (LC-91). Work submitted later runs inline.
+        engineJobs.jobs.Shutdown(true);
         okay::imguirender::Shutdown(*okay::pb::For(renderer), ImGui::GetIO());
         g_imguiFeed.Shutdown(ImGui::GetIO());
         ImGui::DestroyContext();
@@ -27322,6 +27335,7 @@ int main(int argc, char** argv) {
     while (running) {
         std::uint64_t g_frameT0 = okay::platform::PerfCounter();
         okaycrash::ctx::NextFrame();
+        engineJobs.jobs.PumpMainThread();   // work handed to the main thread (RunOnMainThread); in Play the Play loop pumps too
 #ifdef OKAY_ENABLE_TEST_HOOKS
         testHooks.Frame();   // due scripted events are pushed into the queue polled below
         if (testHooks.QuitNow()) { testExitCode = testHooks.ExitCode(); running = false; }
@@ -29049,17 +29063,19 @@ int main(int argc, char** argv) {
             okay::Prof().EndFrame(frameMs);
             if (frameMs >= s_slowLog.thresholdMs && s_slowLog.thresholdMs > 0.0) WriteSlowFrame(s_slowLog, frameMs, ed.isPlaying());
             NoteFpsSummary(frameMs);
-            if (kPerfDump) {   // every ~2 s: average ms per section (inclusive), biggest first
+            if (kPerfDump) {   // every ~2 s: average ms per section (inclusive; OKAY_PERF_DUMP=self: self time, every section), biggest first
+                static const bool kSelf = std::string(std::getenv("OKAY_PERF_DUMP")) == "self";
                 static std::map<std::string, double> acc; static double accFrame = 0; static int n = 0;
                 const auto& fr = okay::Prof().Displayed();
-                for (const auto& b : fr.buckets) acc[b.name] += b.inclusive;
+                for (const auto& b : fr.buckets) acc[b.name] += kSelf ? b.self : b.inclusive;
                 accFrame += frameMs; ++n;
                 if (n >= 120) {
                     std::vector<std::pair<double, std::string>> v;
                     for (auto& kv : acc) v.push_back({kv.second / n, kv.first});
                     std::sort(v.rbegin(), v.rend());
-                    std::printf("[perf] frame %.2f ms (%.0f fps):", accFrame / n, 1000.0 / (accFrame / n));
-                    for (size_t i = 0; i < v.size() && i < 14; ++i) std::printf("  %s %.2f", v[i].second.c_str(), v[i].first);
+                    std::printf("[perf] %s%s frame %.2f ms (%.0f fps):", kSelf ? "self " : "", ed.isPlaying() ? "play" : "edit", accFrame / n, 1000.0 / (accFrame / n));
+                    for (size_t i = 0; i < v.size() && i < (kSelf ? 40u : 14u); ++i)
+                        if (!kSelf || v[i].first >= 0.01) std::printf("  %s %.2f", v[i].second.c_str(), v[i].first);
                     std::printf("\n"); std::fflush(stdout);
                     acc.clear(); accFrame = 0; n = 0;
                 }

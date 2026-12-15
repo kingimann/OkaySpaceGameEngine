@@ -17,7 +17,10 @@ struct BuiltinNodeInfo {
     std::string builtin;   ///< "print"
 };
 
-/// Every text-script builtin, as a node. Built once.
+/// True when the text-script builtin `name` is a node: one graph token, and not one of the compiler's own "__" helpers
+/// (a few older "__" nodes that saved graphs use are kept). The one rule for the palette and the coverage list.
+bool IsGraphBuiltin(const std::string& name);
+/// Every text-script builtin that IsGraphBuiltin accepts, as a node. Built once.
 const std::vector<BuiltinNodeInfo>& BuiltinNodes();
 /// True for "Fn.<builtin>".
 bool IsBuiltinNode(const std::string& type);

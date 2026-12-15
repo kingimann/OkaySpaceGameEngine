@@ -1046,7 +1046,7 @@ void TestHelpAndCompletion() {
     CHECK(Cli({"scene", "nosuch"}, s) == 2 || Has(s.err, "There is no OkaySpace project"));
 
     CHECK(Cli({"completion", "bash"}, s) == 0 && Has(s.out, "complete -o default -F _okay_complete okay okay.exe") &&
-          Has(s.out, "scene) COMPREPLY=( $(compgen -W \"list new check diff info\"") && Has(s.out, "vc) COMPREPLY") &&
+          Has(s.out, "scene) COMPREPLY=( $(compgen -W \"list new check diff info import-unity\"") && Has(s.out, "vc) COMPREPLY") &&
           Has(s.out, "project"));
     CHECK(Cli({"completion", "powershell"}, s) == 0 && Has(s.out, "Register-ArgumentCompleter -Native -CommandName okay, okay.exe") &&
           Has(s.out, "'asset' = @('list', 'find', 'used-by', 'uses', 'import')"));

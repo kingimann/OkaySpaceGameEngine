@@ -2,6 +2,8 @@
 // object, asset paths of every instance, number and text round trips, and text that spans lines.
 #include "test_framework.hpp"
 #include <Okay.hpp>
+#include "Scene/SceneSerializerInternal.hpp"   // UseRoundTripFloats: the stream the records were written with before
+#include <chrono>
 #include <cstdint>
 #include <algorithm>
 #include <cstring>
@@ -591,6 +593,103 @@ static void TestMergeCollisions() {
     CHECK(d.Objects().size() == 2 && d.Objects()[0]->Guid() != d.Objects()[1]->Guid() && Has(warn, "duplicate guid"));
 }
 
+// The skinned mesh and model animation records (an imported character: hundreds of thousands of numbers) are built as text
+// without a stream call per number (owner, 2026-12-14: the editor lags; every undo step and the unsaved check write the whole
+// scene, about 27 ms for a 10,000-vertex character before, 12 after). The text must be the stream's, byte for byte, and the
+// record must stay much cheaper than writing it through the stream.
+static std::string StreamSkinRecord(const SkinnedMesh& sm) {   // the record as the stream wrote it (the code before)
+    std::ostringstream out;
+    sceneser::UseRoundTripFloats(out);
+    const Mesh& bm = sm.bind;
+    out << "  skinmesh " << bm.vertices.size();
+    for (const Vec3& v : bm.vertices) out << " " << v.x << " " << v.y << " " << v.z;
+    out << " " << bm.normals.size();
+    for (const Vec3& n : bm.normals) out << " " << n.x << " " << n.y << " " << n.z;
+    out << " " << bm.uvs.size();
+    for (const Vec2& u : bm.uvs) out << " " << u.x << " " << u.y;
+    out << " " << bm.triangles.size();
+    for (int t : bm.triangles) out << " " << t;
+    out << " " << sm.jointIdx.size();
+    for (std::size_t i = 0; i < sm.jointIdx.size(); ++i) {
+        const auto& ji = sm.jointIdx[i]; const auto& jw = sm.jointWt[i];
+        out << " " << ji[0] << " " << ji[1] << " " << ji[2] << " " << ji[3] << " " << jw[0] << " " << jw[1] << " " << jw[2] << " " << jw[3];
+    }
+    out << " " << sm.jointNames.size();
+    for (const std::string& nm : sm.jointNames) out << " " << sceneser::Quote(nm);
+    out << " " << sm.inverseBind.size();
+    for (const Mat4& M : sm.inverseBind) for (int e = 0; e < 16; ++e) out << " " << M.m[e];
+    out << "\n";
+    return out.str();
+}
+
+static std::string LineStarting(const std::string& text, const std::string& start) {
+    const std::size_t at = text.find("\n" + start);
+    if (at == std::string::npos) return std::string();
+    const std::size_t end = text.find('\n', at + 1);
+    return text.substr(at + 1, end == std::string::npos ? std::string::npos : end - at);
+}
+
+static void TestBigRecordsWriteFast() {
+    RUN_SUITE("skinned mesh and model animation records: the stream's text, written without a stream per number");
+    const float odd[] = {0.0f, -0.0f, 1.0f, -1.0f, 0.1f, 1e-45f, -1e-45f, 1.17549435e-38f, 3.40282347e38f, -3.40282347e38f,
+                         16777217.0f, 1.0f / 3.0f, 123456.789f, 1e-10f, 9.999999e37f, -2.5e-7f};
+    const int nOdd = (int)(sizeof(odd) / sizeof(odd[0]));
+    Scene a("a");
+    GameObject* g = a.CreateGameObject("Skin");
+    g->AddComponent<MeshRenderer>();
+    auto* sm = g->AddComponent<SkinnedMesh>();
+    const int verts = 10000;
+    for (int i = 0; i < verts; ++i) {
+        const float f = (float)i * 0.001234f - 3.0f;
+        sm->bind.vertices.push_back({i < nOdd ? odd[i] : f, f * 0.5f, -f});
+        sm->bind.normals.push_back({0.0f, i < nOdd ? odd[nOdd - 1 - i] : 1.0f, f * 1e-3f});
+        sm->bind.uvs.push_back({f, 1.0f - f});
+        sm->jointIdx.push_back({i % 60, (i + 1) % 60, 0, 59});
+        sm->jointWt.push_back({0.7f, 0.3f, 0.0f, i < nOdd ? odd[i] : 0.0f});
+    }
+    for (int i = 0; i + 2 < verts; ++i) { sm->bind.triangles.push_back(i); sm->bind.triangles.push_back(i + 1); sm->bind.triangles.push_back(i + 2); }
+    for (int j = 0; j < 60; ++j) {
+        sm->jointNames.push_back(j == 7 ? "mixamorig:Left\"Hand\\" : "Bone" + std::to_string(j));
+        Mat4 m = Mat4::Identity();
+        m.m[12] = j < nOdd ? odd[j] : (float)j * 0.37f;
+        sm->inverseBind.push_back(m);
+    }
+    auto* ma = g->AddComponent<ModelAnimator>();
+    ModelAnimator::Clip clip; clip.name = "Idle";
+    ModelAnimator::NodeClip nc; nc.node = "Bone3";
+    for (int k = 0; k < 200; ++k) nc.clip.AddKey("rotation.x", (float)k / 30.0f, k < nOdd ? odd[k] : std::sin((float)k * 0.1f));
+    clip.nodes.push_back(nc);
+    ma->clips.push_back(clip);
+
+    const std::string text = SceneSerializer::Serialize(a);
+    const std::string want = StreamSkinRecord(*sm);
+    CHECK(LineStarting(text, "  skinmesh ") == want);
+    {   // the key list of the clip, as the stream wrote it
+        std::ostringstream keys; sceneser::UseRoundTripFloats(keys);
+        keys << " " << sceneser::Quote("rotation.x") << " " << nc.clip.Tracks().at("rotation.x").Keys().size();
+        for (const auto& key : nc.clip.Tracks().at("rotation.x").Keys()) keys << " " << key.time << " " << key.value;
+        CHECK(LineStarting(text, "  modelanim ").find(keys.str() + "\n") != std::string::npos);
+    }
+    // It reads back to the same record.
+    Scene b("b");
+    std::string err;
+    CHECK(SceneSerializer::Deserialize(b, text, &err));
+    CHECK(LineStarting(SceneSerializer::Serialize(b), "  skinmesh ") == want);
+
+    // Cost: the whole scene written must stay well under the record alone written through the stream (about 2.3x faster here;
+    // the best of three runs each, so a busy machine does not decide it).
+    using Clk = std::chrono::steady_clock;
+    double fast = 1e9, stream = 1e9;
+    for (int r = 0; r < 3; ++r) {
+        auto t0 = Clk::now(); volatile std::size_t n1 = SceneSerializer::Serialize(a).size(); (void)n1;
+        fast = std::min(fast, std::chrono::duration<double, std::milli>(Clk::now() - t0).count());
+        t0 = Clk::now(); volatile std::size_t n2 = StreamSkinRecord(*sm).size(); (void)n2;
+        stream = std::min(stream, std::chrono::duration<double, std::milli>(Clk::now() - t0).count());
+    }
+    std::cout << "  whole scene " << fast << " ms, the skin record alone through the stream " << stream << " ms\n";
+    CHECK(fast < stream * 0.8);
+}
+
 int main() {
     TestKeysEveryCode();
     TestKeysTextForm();
@@ -603,5 +702,6 @@ int main() {
     TestLineBreaksInKeyValueRecords();
     TestUnknownRecordsKept();
     TestMergeCollisions();
+    TestBigRecordsWriteFast();
     TEST_MAIN_RESULT();
 }

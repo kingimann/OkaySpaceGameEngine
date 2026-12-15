@@ -128,6 +128,26 @@ struct ScriptSettingInfo {
 };
 ScriptSettingInfo ParseSettingLine(const std::string& line);
 
+/// One setting of a script, as Object Settings shows it and a scene overrides it.
+struct ScriptSettingDecl {
+    std::string name;          ///< the variable
+    std::string type;          ///< the written type, if any ("float", "GameObject"); empty for `var x = 1`
+    std::string defaultText;   ///< the value after `=`, as written ("" when there is none)
+    int line = 0;              ///< 1-based line of the declaration
+    ScriptSettingInfo info;    ///< the `// setting ...` line right above it (info.ok false when there is none)
+};
+
+/// The settings of an OkayScript source, the documented rule (docs/scripting/okayscript.md, "A first script"): every
+/// top-level variable (`var speed = 2`, `speed = 2`, `float speed = 2`, `public var target`) is a setting unless it is
+/// `private`, `static` or `const`; inside a `class` body only `public` fields are. Locals inside functions never are.
+/// Comments (`//`, `#`, `/* */`) and text in quotes are skipped. Each setting takes the `// setting ...` line right above it.
+std::vector<ScriptSettingDecl> OkayScriptSettings(const std::string& source);
+
+/// The setting line (`// setting ...`, `-- setting ...` or `# setting ...`) right above the first line of `source` that
+/// declares `name` (the name as a whole word before an `=` or as the last word of a declaration), for languages whose own
+/// readers find the names (Lua, JavaScript). info.ok is false when there is none.
+ScriptSettingInfo SettingLineFor(const std::string& source, const std::string& name);
+
 namespace okayapi {
 
 // ---- Services every language reaches (also through the entries of the Events, Store, Scripts and Timer areas).

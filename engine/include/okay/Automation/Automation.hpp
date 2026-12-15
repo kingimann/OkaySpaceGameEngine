@@ -173,7 +173,26 @@ struct RunOptions {
     /// A long command may go on as a job: Run then answers at once with {job, state:"running"} (Result::job set) and
     /// the caller pumps host.jobs(). False: Run waits for the job and returns its result (as before jobs existed).
     bool background = false;
+    /// Who asks, for the history and the stop switch: "mcp" (an outside AI client), "chat" (the editor's AI chat), "script"
+    /// (script.run's automation_call), "cli" (okay automation), "editor" (a person in the editor), "" (the engine itself or
+    /// a test). Commands a command runs inside itself are not recorded again.
+    std::string caller;
 };
+
+/// One command run, as automation.history gives it.
+struct HistoryEntry {
+    double time = 0;          ///< seconds since 1970 (UTC)
+    std::string caller;       ///< RunOptions::caller
+    std::string command;
+    std::string params;       ///< the parameters as JSON, cut to 400 characters
+    bool ok = false;
+    bool changes = false;     ///< a Mutates command
+    std::string errorCode, error;
+    double ms = 0;            ///< how long the handler took
+};
+
+/// Is `caller` an AI (an outside MCP client or the editor's chat)? Those may not lift the stop switch.
+bool IsAiCaller(const std::string& caller);
 
 /// Where commands act. EditorHost (editor/AutomationEditor.hpp) is the real one; tests make small ones.
 class Host {
@@ -254,13 +273,18 @@ public:
     /// The command being run ("" outside Registry::Run) and whether it may go on in the background.
     const std::string& command() const { return m_command; }
     bool background() const { return m_background; }
-    void SetRun(const std::string& command, bool background) { m_command = command; m_background = background; }
+    void SetRun(const std::string& command, bool background, const std::string& caller = {}) {
+        m_command = command; m_background = background; m_caller = caller;
+    }
+    /// Who asked (RunOptions::caller): "mcp", "chat", "script", "cli", "editor" or "".
+    const std::string& caller() const { return m_caller; }
 
 private:
     Host& m_host;
     const json::Value& m_params;
     std::string m_command;
     bool m_background = false;
+    std::string m_caller;
 };
 
 using Handler = std::function<Result(Call&)>;
@@ -281,6 +305,7 @@ class Registry {
 public:
     /// Add a command. False (nothing added) for a name already taken (also as an MCP tool name, '.' read as '_'), a
     /// malformed name, a missing handler, or two parameters with one name.
+    Registry();
     bool Add(Command c);
     /// `alias` runs `target` (same parameters, flags and handler); its summary says so. For two names of one action
     /// (an op of a menu item that a richer hand-written command already does): one handler, never two copies. False when
@@ -313,9 +338,22 @@ public:
     void SetWorldNotes(WorldNotesFn fn) { m_worldNotes = fn; }
     std::string WorldNotes() const { return m_worldNotes ? m_worldNotes(*this) : std::string(); }
 
+    /// The newest `max` runs, oldest first (the newest 1,000 are kept in memory). Changing runs of a host with a project
+    /// are also written, one JSON line each, to <project>/.okaylogs/automation.jsonl (kept under 2 MB: the older half moves
+    /// to automation.1.jsonl).
+    std::vector<HistoryEntry> History(std::size_t max = 100) const;
+    /// The stop switch (automation.stop / automation.resume, the AI panel's Stop all). While stopped, every command that
+    /// changes something is refused with code "refused"; looking still works. `by` and `why` are said in the refusal.
+    void SetStopped(bool stopped, const std::string& by = {}, const std::string& why = {});
+    bool Stopped() const;
+
 private:
+    struct Audit;
     std::vector<Command> m_commands;
     WorldNotesFn m_worldNotes = nullptr;
+    std::shared_ptr<Audit> m_audit;   ///< shared by copies of the table, so a copy cannot hide a run or lift a stop
+    void Record(Host& host, const RunOptions& options, const Command& c, const json::Value& params, const Result& r,
+                double ms) const;
 };
 
 /// A system hands over the function that adds its commands. Called once, the first time Commands() is used after it;

@@ -5,6 +5,7 @@
 #include "okay/Render/ModelImport.hpp"
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -213,6 +214,56 @@ int main() {
             CHECK(sm2->jointIdx[1][0] == 1 && sm2->jointWt[1][0] > 0.99f);   // a valid joint is kept
             CHECK(sm2->jointWt[2][0] == 0.0f);                                // the joint-7 influence is gone
             CHECK(sm2->SanitizeJoints(sm2->joints.size()) == 0);
+        }
+    }
+
+    // A character file with several takes and no "active stack" named (as a Meshy "unity humanoid" export: Running,
+    // Walking, Idle_4): the clip that plays on its own is the idle, not the first take. The file is named like its top
+    // node ("Rig.fbx" with a "Rig" node): that node gets a suffix, and the clips drive it, not the import root.
+    {
+        auto stack = [](int id, const char* name, double y) {
+            const std::string i = std::to_string(id);
+            char v[64]; std::snprintf(v, sizeof v, "%g", y);
+            return "\tAnimationStack: " + i + "1, \"AnimStack::" + name + "\", \"\" {\n\t}\n"
+                   "\tAnimationLayer: " + i + "2, \"AnimLayer::Base\", \"\" {\n\t}\n"
+                   "\tAnimationCurveNode: " + i + "3, \"AnimCurveNode::T\", \"\" {\n\t\tProperties70:  {\n"
+                   "\t\t\tP: \"d|X\", \"Number\", \"\", \"A\",0\n\t\t\tP: \"d|Y\", \"Number\", \"\", \"A\",0\n"
+                   "\t\t\tP: \"d|Z\", \"Number\", \"\", \"A\",0\n\t\t}\n\t}\n"
+                   "\tAnimationCurve: " + i + "4, \"AnimCurve::\", \"\" {\n\t\tDefault: 0\n\t\tKeyVer: 4009\n"
+                   "\t\tKeyTime: *2 {\n\t\t\ta: 0,46186158000\n\t\t}\n\t\tKeyValueFloat: *2 {\n\t\t\ta: 0," + std::string(v) + "\n\t\t}\n"
+                   "\t\tKeyAttrFlags: *1 {\n\t\t\ta: 260\n\t\t}\n\t\tKeyAttrDataFloat: *4 {\n\t\t\ta: 0,0,0,0\n\t\t}\n"
+                   "\t\tKeyAttrRefCount: *1 {\n\t\t\ta: 2\n\t\t}\n\t}\n";
+        };
+        auto links = [](int id) {
+            const std::string i = std::to_string(id);
+            return "\tC: \"OO\"," + i + "2," + i + "1\n\tC: \"OO\"," + i + "3," + i + "2\n"
+                   "\tC: \"OP\"," + i + "3,100,\"Lcl Translation\"\n\tC: \"OP\"," + i + "4," + i + "3,\"d|Y\"\n";
+        };
+        std::string f =
+            "; FBX 7.4.0 project file\nFBXHeaderExtension:  {\n\tFBXHeaderVersion: 1003\n\tFBXVersion: 7400\n}\n"
+            "GlobalSettings:  {\n\tVersion: 1000\n\tProperties70:  {\n\t\tP: \"UpAxis\", \"int\", \"Integer\", \"\",1\n"
+            "\t\tP: \"UnitScaleFactor\", \"double\", \"Number\", \"\",100\n\t}\n}\n"
+            "Objects:  {\n\tModel: 100, \"Model::Rig\", \"LimbNode\" {\n\t\tProperties70:  {\n\t\t}\n\t}\n";
+        f += stack(1, "Running", 1.0) + stack(2, "Walking", 0.5) + stack(3, "Idle_4", 0.01);
+        f += "}\nConnections:  {\n\tC: \"OO\",100,0\n" + links(1) + links(2) + links(3) + "}\n";
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "okay_test_rig_takes";
+        std::filesystem::create_directories(dir);
+        const std::string fp = (dir / "Rig.fbx").string();
+        { std::ofstream o(fp, std::ios::binary); o << f; }
+        Scene s3("takes");
+        bool ok3 = false;
+        GameObject* root3 = ImportModelScene(s3, fp.c_str(), &ok3);
+        std::filesystem::remove_all(dir);
+        CHECK(ok3 && root3);
+        ModelAnimator* ma3 = root3 ? root3->GetComponent<ModelAnimator>() : nullptr;
+        CHECK(ma3 && ma3->clips.size() == 3);
+        if (ma3 && ma3->clips.size() == 3) {
+            CHECK(ma3->clips[(std::size_t)ma3->active].name == "Idle_4");
+            CHECK(root3->name == "Rig");
+            const std::string track = ma3->clips[0].nodes.empty() ? std::string() : ma3->clips[0].nodes[0].node;
+            CHECK(track == "Rig_1");   // the inner node, renamed; the root keeps the file's name
+            Transform* inner = ma3->NodeT(track);
+            CHECK(inner && inner != root3->transform);
         }
     }
 

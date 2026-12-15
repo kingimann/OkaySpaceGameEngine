@@ -11,6 +11,9 @@
 - [Unfinished features](UNFINISHED.md): everything that is not finished (hand-written).
 - [Roadmap: replacing the third-party libraries with our own code](own_code_roadmap.md): **Goal: removal.** Every third-party library in the build is to be replaced by our own code and then deleted from the repository, slowly.
 - [Camera upgrade](camera_upgrade.md): what the camera system had, what was added on branch `claude/camera-2` and what was checked (headless on Linux only).
+- [Unity parity roadmap](unity_parity.md): **the permanent roadmap of owner rule 19j.** 1,231 features, options and workflows compared with Unity's public docs, each with our status, the gap and the work order (2026-12-14).
+- [Asset pipeline tracker](asset_pipeline.md): the asset database, importers, cache, every file format, build and export, compared with Unity's asset workflows; statuses and the foundation plan (2026-12-14).
+- [Engine lifecycle tracker](lifecycle.md): start-up, project loading, scenes, play mode, reloading, resources, loading, shut-down and their profiler, compared with Unity; statuses and the plan (2026-12-14).
 - [Foundations: what we have, what runs, what is missing](foundations_gap.md): audit of the 20 engine foundations against Unity, Unreal and Godot, with the build order (2026-11-21).
 - [Own replacements: what can become the default, in what order, and what blocks deleting each library](own_flip_proposal.md): the flip plan of 2026-11-15. History: every flip in it is done except crypto.
 - [Own stack rollout: connecting our own code to the real programs, step by step](own_stack_rollout.md): the stages from "our code exists" to "the library is deleted", the `OKAY_OWN_STACK` dogfood switch and the startup line. Mostly history: every component but crypto is at the last stage.

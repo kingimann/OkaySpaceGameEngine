@@ -186,6 +186,54 @@ World MakeSkinned(float scale) {   // 100 imported skinned characters playing a 
     return w;
 }
 
+// Every skinned mesh under `root` split until it has at least `minVerts` vertices (each triangle into three around its
+// middle; the new vertex takes the first corner's joints), so a small test rig stands in for a real character's density.
+void DensifySkins(GameObject* root, std::size_t minVerts) {
+    std::vector<GameObject*> todo{root};
+    while (!todo.empty()) {
+        GameObject* g = todo.back(); todo.pop_back();
+        for (Transform* c : g->transform->Children()) if (c && c->gameObject) todo.push_back(c->gameObject);
+        auto* sm = g->GetComponent<SkinnedMesh>();
+        if (!sm) continue;
+        Mesh& b = sm->bind;
+        while (b.vertices.size() < minVerts && !b.triangles.empty()) {
+            std::vector<int> tris;
+            const std::size_t nt = b.triangles.size() / 3;
+            for (std::size_t t = 0; t < nt; ++t) {
+                const int i0 = b.triangles[t * 3], i1 = b.triangles[t * 3 + 1], i2 = b.triangles[t * 3 + 2];
+                const int m = (int)b.vertices.size();
+                b.vertices.push_back((b.vertices[i0] + b.vertices[i1] + b.vertices[i2]) * (1.0f / 3.0f));
+                if (b.normals.size() + 1 == b.vertices.size()) b.normals.push_back(b.normals[i0]);
+                if (b.uvs.size() + 1 == b.vertices.size()) b.uvs.push_back(b.uvs[i0]);
+                sm->jointIdx.push_back(sm->jointIdx[i0]);
+                sm->jointWt.push_back(sm->jointWt[i0]);
+                const int add[9] = {i0, i1, m, i1, i2, m, i2, i0, m};
+                tris.insert(tris.end(), add, add + 9);
+            }
+            b.triangles = std::move(tris);
+        }
+        if (auto* mr = g->GetComponent<MeshRenderer>()) mr->mesh = b;
+    }
+}
+
+// The owner's slow scene (2026-12-14): one animated character of about 9,000 vertices, a sky, a ground, a spline,
+// a camera and a sun. 44 FPS in the editor's Play mode on a real GPU; this measures the engine's part of that frame.
+World MakeCharacter1(float) {
+    World w; w.scene = std::make_unique<Scene>("character1"); w.eye = {0, 2.0f, 5.0f}; w.target = {0, 1, 0};
+    Scene& s = *w.scene;
+    s.renderSettings.skybox = true;
+    AddGround(s, 20.0f, true);
+    if (AddCharacters(s, 1, 0.0f, "mixamo_t_walk_only.glb") == 1)
+        for (const auto& up : s.Objects())
+            if (up && !up->transform->Parent() && up->GetComponentInChildren<SkinnedMesh>()) DensifySkins(up.get(), 8833);
+    GameObject* sp = s.CreateGameObject("Spline");
+    auto* spline = sp->AddComponent<Spline>();
+    for (int i = 0; i < 6; ++i) { SplinePoint p; p.position = {(float)i * 2.0f - 5.0f, 0.1f, (i & 1) ? 2.0f : -2.0f}; spline->points.push_back(p); }
+    AddSun(s, true);
+    AddCamera(w);
+    return w;
+}
+
 World MakeLights(float scale) {   // 64 point lights over 400 meshes (no local shadows: shading cost only)
     World w; w.scene = std::make_unique<Scene>("lights"); w.eye = {0, 30, 44}; w.target = {0, 0, 0};
     Scene& s = *w.scene;
@@ -275,6 +323,7 @@ const SceneDef kScenes[] = {
     {"lights64",    "64 point lights over 400 props",                               MakeLights},
     {"ui500",       "500 UI widgets in a 10,000 object scene (UI pass only)",       MakeUI},
     {"mixed",       "300 props, 100 bodies, 20 characters, 8 lamps and a sun",      MakeMixed},
+    {"character1",  "one ~9k-vertex skinned character, sky, ground, spline, sun",   MakeCharacter1},
 };
 
 // ---- measuring --------------------------------------------------------------------------------------------------------
@@ -508,7 +557,7 @@ int main(int argc, char** argv) {
     Log::minLevel = Log::Level::Warning;
     if (!o.saveScenes.empty()) {   // examples/perf: the same scenes, as files the editor opens
         struct Out { const char* scene; const char* file; };
-        const Out outs[] = {{"cubes2000", "many_colliders"}, {"bodies500", "falling_bodies"}, {"lights64", "many_lights"}};
+        const Out outs[] = {{"cubes2000", "many_colliders"}, {"bodies500", "falling_bodies"}, {"lights64", "many_lights"}, {"character1", "one_character"}};
         for (const Out& out : outs)
             for (const auto& d : kScenes)
                 if (std::string(d.name) == out.scene) {

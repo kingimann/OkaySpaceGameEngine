@@ -1,4 +1,5 @@
 #include "okay/Core/BuildPipeline.hpp"
+#include "okay/Core/ImportSettings.hpp"   // AssetTypeFromExtension: the one file-type table
 #include "okay/Core/AssetDatabase.hpp"
 #include "okay/Core/ImageWrite.hpp"
 #include "okay/Core/Json.hpp"
@@ -212,23 +213,22 @@ FileKind KindOf(const std::string& relPath) {
     for (char& c : p) if (c == '\\') c = '/';
     if (p.find("StreamingAssets/") == 0 || p.find("/StreamingAssets/") != std::string::npos) return FileKind::Streaming;
     const std::string e = ExtOf(p);
-    static const std::set<std::string> tex = {"png", "jpg", "jpeg", "bmp", "tga", "gif", "hdr", "webp"};
-    static const std::set<std::string> aud = {"wav", "ogg", "mp3", "flac", "mod", "xm", "it", "s3m"};
-    static const std::set<std::string> mdl = {"obj", "fbx", "gltf", "glb", "dae", "okaymesh", "mtl", "okaymat"};
-    static const std::set<std::string> fnt = {"ttf", "otf", "fnt", "ttc"};
-    static const std::set<std::string> scr = {"okayvs", "okayscript", "lua", "cs", "okaybt"};
-    static const std::set<std::string> dat = {"okaydata", "okayitems", "okayweapon", "okayloc", "okayprefab", "okayanim", "okayclip", "okaydialog",
-                                              "okayquest", "okayseq", "okaysequence", "json", "txt", "csv", "xml", "okaynav", "okayanimator"};
     if (e == "exe") return FileKind::Executable;
     if (e == "dll" || e == "so" || e == "dylib" || p.find(".so.") != std::string::npos) return FileKind::Library;   // (libfoo.so.1: a versioned shared library)
     if (e == "okayscene") return FileKind::Scene;
     if (e == "okayconfig" || e == "okayprefs") return FileKind::Config;
-    if (tex.count(e)) return FileKind::Texture;
-    if (aud.count(e)) return FileKind::Audio;
-    if (mdl.count(e)) return FileKind::Model;
-    if (fnt.count(e)) return FileKind::Font;
-    if (scr.count(e)) return FileKind::Script;
-    if (dat.count(e) || e == "okaymeta") return FileKind::Data;
+    if (e == "mtl") return FileKind::Model;                                     // an OBJ's material file travels with it
+    if (e == "okaymeta" || e == "okayanimator" || e == "okaysequence") return FileKind::Data;
+    using T = AssetType;   // the one file-type table (ImportSettings.cpp)
+    switch (AssetTypeFromExtension(e)) {
+        case T::Texture: return FileKind::Texture;
+        case T::Audio: return FileKind::Audio;
+        case T::Model: case T::Mesh: case T::Material: return FileKind::Model;
+        case T::Font: return FileKind::Font;
+        case T::Script: case T::VisualScript: case T::BehaviorTree: return FileKind::Script;
+        case T::Data: case T::Prefab: case T::Animation: case T::Dialogue: case T::Quest: case T::Sequence: return FileKind::Data;
+        default: break;
+    }
     if (e.empty() && p.find('/') == std::string::npos) return FileKind::Executable;   // a Linux player: no extension, at the root
     return FileKind::Other;
 }

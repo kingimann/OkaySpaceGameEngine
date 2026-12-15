@@ -33,7 +33,7 @@ const std::vector<CommandHelp>& Commands() {
         {"info", "okay info [--json]", "Show the engine version, the project and its version control.", ""},
         {"doctor", "okay doctor", "Check that everything a project needs is in place, and say how to fix what is not.", ""},
         {"project", "okay project <info|upgrade|settings> ...", "The project's settings and engine version.", ""},
-        {"scene", "okay scene <list|new|check|diff|info> ...", "List, make, check and compare scenes.", ""},
+        {"scene", "okay scene <list|new|check|diff|info|import-unity> ...", "List, make, check and compare scenes.", ""},
         {"script", "okay script <run|check|new> ...", "Run, check and make OkayScript scripts.", ""},
         {"vs", "okay vs <list|check> ...", "List and check Visual Script graphs.", ""},
         {"asset", "okay asset <list|find|used-by|uses|import> ...", "Find assets, see what uses what, and bring files in.", ""},
@@ -91,6 +91,10 @@ const std::vector<CommandHelp>& SceneCommands() {
          "Without a scene every scene of the project is checked. Exit code 1 when a scene has an error."},
         {"diff", "okay scene diff <a> <b>", "What changed between two scenes, object by object.", ""},
         {"info", "okay scene info [scene] [--json]", "Objects, components and the files a scene uses.", ""},
+        {"import-unity", "okay scene import-unity <folder> [--to FOLDER]", "Convert a Unity project's scenes into this project.",
+         "Reads the text scenes, templates and materials under the folder's Assets, writes each scene as an .okayscene at the "
+         "same path (into this project, or --to FOLDER) and copies the textures, sounds and .obj models they use. Lists what "
+         "it could not convert (C# scripts, other model files, UI layout ...)."},
     };
     return c;
 }

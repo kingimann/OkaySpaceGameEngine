@@ -407,7 +407,9 @@ int CmdAutomation(const std::vector<std::string>& args, const std::string& proje
         return 0;
     }
     auto runOne = [&](const std::string& name, const Value& params) {
-        const okay::automation::Result r = reg.Run(*h.host, name, params);
+        okay::automation::RunOptions ro;
+        ro.caller = "cli";
+        const okay::automation::Result r = reg.Run(*h.host, name, params, ro);
         io.Say(okay::json::Write(r.ToJson()));
         return r.ok;
     };

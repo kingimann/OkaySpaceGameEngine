@@ -4,6 +4,7 @@
 #include "okay/Scene/ComponentSerializer.hpp"
 #include <charconv>
 #include <locale>
+#include <sstream>
 #include <algorithm>
 #include <iterator>
 
@@ -36,6 +37,13 @@ protected:
         return out;
     }
 };
+char* AppendFloatText(char* p, float v) {   // RoundTripNumPut::do_put for a float handed to the stream (as a double)
+    const double d = static_cast<double>(v);
+    std::to_chars_result r = (static_cast<double>(static_cast<float>(d)) == d) ? std::to_chars(p, p + kMaxNumberChars, v)
+                                                                               : std::to_chars(p, p + kMaxNumberChars, d);
+    return r.ec == std::errc() ? r.ptr : p;   // (cannot fail: the longest float or double is 24 characters)
+}
+char* AppendIntText(char* p, long long v) { return std::to_chars(p, p + kMaxNumberChars, v).ptr; }
 // TolerantLocale() (reads "nan" / "inf" as numbers) lives in okay/Core/TolerantNumbers.hpp, shared with the .okaymat reader.
 void UseRoundTripFloats(std::ostream& o) {
     // The locale is allocated once and never destroyed (a static std::locale object would be torn down at exit,

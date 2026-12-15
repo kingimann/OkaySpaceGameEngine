@@ -4,6 +4,7 @@
 
 #include "okay/Platform/Account/AccountDetail.hpp"   // detail::NapMs: a short rest without <thread> (rule 21a)
 #include "okay/Core/SafeCast.hpp"
+#include "okay/Debug/DebugUtil.hpp"   // SpinLock: no <mutex> (rule 21a)
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/PropertyRegistry.hpp"
 #include "okay/Scene/Scene.hpp"
@@ -11,6 +12,7 @@
 #include "okay/Scripting/ScriptBindings.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <exception>
@@ -201,6 +203,86 @@ void Call::Vec(const char* name, float out[3], float dx, float dy, float dz) con
 
 // ---- Registry ------------------------------------------------------------------------------------------------------
 
+// ---- History and the stop switch ---------------------------------------------------------------------------------------
+
+struct Registry::Audit {
+    mutable debugutil::SpinLock lock;
+    std::vector<HistoryEntry> ring;   // the newest kKeep runs, oldest first
+    std::atomic<bool> stopped{false};
+    std::string stoppedBy, stopReason;
+};
+
+namespace {
+constexpr std::size_t kHistoryKeep = 1000;
+constexpr std::uintmax_t kLogMaxBytes = 2u * 1024u * 1024u;
+thread_local int t_runDepth = 0;   // >0 inside a handler: a command run by a command is not recorded again
+
+std::string EntryJsonLine(const HistoryEntry& e) {
+    json::Value v = json::Value::Obj();
+    v.Set("time", json::Value::Num(e.time));
+    v.Set("caller", json::Value::Str(e.caller));
+    v.Set("command", json::Value::Str(e.command));
+    v.Set("params", json::Value::Str(e.params));
+    v.Set("ok", json::Value::Boolean(e.ok));
+    if (!e.ok) v.Set("error", json::Value::Obj().Set("code", json::Value::Str(e.errorCode)).Set("message", json::Value::Str(e.error)));
+    v.Set("ms", json::Value::Num(std::round(e.ms * 100.0) / 100.0));
+    return json::Write(v);
+}
+
+// One line to <project>/.okaylogs/automation.jsonl; past 2 MB the file becomes automation.1.jsonl (one old file kept).
+void AppendLog(const std::string& projectDir, const HistoryEntry& e) {
+    std::error_code ec;
+    const std::filesystem::path dir = std::filesystem::u8path(projectDir) / ".okaylogs";
+    std::filesystem::create_directories(dir, ec);
+    const std::filesystem::path file = dir / "automation.jsonl";
+    if (std::filesystem::exists(file, ec) && std::filesystem::file_size(file, ec) > kLogMaxBytes) {
+        std::filesystem::rename(file, dir / "automation.1.jsonl", ec);
+    }
+    std::ofstream out(file, std::ios::app | std::ios::binary);
+    if (out) out << EntryJsonLine(e) << '\n';
+}
+} // namespace
+
+bool IsAiCaller(const std::string& caller) { return caller == "mcp" || caller == "chat"; }
+
+Registry::Registry() : m_audit(std::make_shared<Audit>()) {}
+
+void Registry::Record(Host& host, const RunOptions& options, const Command& c, const json::Value& params, const Result& r,
+                      double ms) const {
+    HistoryEntry e;
+    e.time = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+    e.caller = options.caller;
+    e.command = c.name;
+    e.params = params.IsNull() ? std::string("{}") : json::Write(params);
+    if (e.params.size() > 400) e.params = e.params.substr(0, 397) + "...";
+    e.ok = r.ok;
+    e.changes = (c.flags & flag::Mutates) != 0;
+    if (!r.ok) { e.errorCode = r.error.code; e.error = r.error.message; }
+    e.ms = ms;
+    {
+        debugutil::SpinGuard g(m_audit->lock);
+        if (m_audit->ring.size() >= kHistoryKeep) m_audit->ring.erase(m_audit->ring.begin(), m_audit->ring.begin() + kHistoryKeep / 4);
+        m_audit->ring.push_back(e);
+    }
+    // Changes (and refused attempts to change) are kept on disk with the project, so they outlive the session.
+    if (e.changes && !host.projectDir().empty()) AppendLog(host.projectDir(), e);
+}
+
+std::vector<HistoryEntry> Registry::History(std::size_t max) const {
+    debugutil::SpinGuard g(m_audit->lock);
+    const std::size_t n = std::min(max, m_audit->ring.size());
+    return std::vector<HistoryEntry>(m_audit->ring.end() - (std::ptrdiff_t)n, m_audit->ring.end());
+}
+
+void Registry::SetStopped(bool stopped, const std::string& by, const std::string& why) {
+    debugutil::SpinGuard g(m_audit->lock);
+    m_audit->stopped = stopped;
+    m_audit->stoppedBy = stopped ? by : std::string();
+    m_audit->stopReason = stopped ? why : std::string();
+}
+
+bool Registry::Stopped() const { return m_audit->stopped.load(); }
+
 bool Registry::Add(Command c) {
     if (!ValidName(c.name) || !c.handler || Find(c.name)) return false;
     auto flat = [](std::string n) { for (char& ch : n) if (ch == '.') ch = '_'; return n; };   // the MCP tool name (Mcp.hpp)
@@ -334,12 +416,29 @@ Result Registry::Run(Host& host, const std::string& name, const json::Value& par
     if ((c->flags & flag::Mutates) && !(c->flags & flag::AllowInPlay) && playing)
         return Result::Fail(code::Refused, "The game is playing; stop it first (play.stop). Edits made while playing would be thrown away.");
 
+    // Undo stays open while stopped: taking back what an AI did is what a person stops it for.
+    if ((c->flags & flag::Mutates) && Stopped() && c->name.rfind("undo.", 0) != 0) {
+        std::string by, why;
+        {
+            debugutil::SpinGuard g(m_audit->lock);
+            by = m_audit->stoppedBy;
+            why = m_audit->stopReason;
+        }
+        Result refused = Result::Fail(code::Refused, "Automation is stopped" + (by.empty() ? std::string() : " by " + by) +
+                                                         (why.empty() ? std::string() : " (" + why + ")") +
+                                                         ": nothing may be changed until a person resumes it (automation.resume).");
+        if (t_runDepth == 0) Record(host, options, *c, params, refused, 0);
+        return refused;
+    }
+
     static const json::Value kNone = json::Value::Obj();
     Call call(host, params.IsNull() ? kNone : params);
-    call.SetRun(c->aliasOf.empty() ? c->name : c->aliasOf, options.background);
+    call.SetRun(c->aliasOf.empty() ? c->name : c->aliasOf, options.background, options.caller);
     const bool undoable = (c->flags & flag::Undoable) && !playing;
     if (undoable) host.BeginEdit(c->undoName);
     Result r;
+    const auto t0 = std::chrono::steady_clock::now();
+    const int depth = t_runDepth++;
     try {
         r = c->handler(call);
     } catch (const std::exception& ex) {
@@ -347,8 +446,11 @@ Result Registry::Run(Host& host, const std::string& name, const json::Value& par
     } catch (...) {
         r = Result::Fail(code::Internal, c->name + " stopped with an unknown C++ exception.");
     }
+    t_runDepth = depth;
     if (undoable) host.EndEdit(r.ok);
     if (r.ok && r.data.IsNull()) r.data = json::Value::Obj();
+    if (depth == 0)
+        Record(host, options, *c, params, r, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     return r;
 }
 

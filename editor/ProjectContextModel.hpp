@@ -71,6 +71,8 @@ struct State {
     int clipboardCount = 0;
     bool canUndo = false;
     std::string undoLabel;          ///< "Rename Hero.png"
+    bool canRedo = false;
+    std::string redoLabel;          ///< what Redo would do again ("Delete hero.png")
     bool hierarchySelection = false;///< an object is selected in the Hierarchy (Prefab from Selection, Place as Child)
     bool isStartScene = false;      ///< the clicked scene already starts the game (first in Scenes In Build)
     bool excludedFromBuild = false; ///< the clicked file is on Build Settings' "left out of the build" list
@@ -386,6 +388,9 @@ inline std::vector<Item> BackgroundMenu(const State& s) {
         const std::string label = s.canUndo && !s.undoLabel.empty() ? "Undo " + s.undoLabel : std::string("Undo");
         v.push_back(Cmd("undo", label, "Ctrl+Z", s.canUndo, "Nothing to undo in the Project panel.",
                         "Puts back the last create, rename, move, paste, duplicate or delete."));
+        const std::string rlabel = s.canRedo && !s.redoLabel.empty() ? "Redo " + s.redoLabel : std::string("Redo");
+        v.push_back(Cmd("redo", rlabel, "Ctrl+Y", s.canRedo, "Nothing to redo in the Project panel.",
+                        "Does again what Undo just took back."));
     }
     v.push_back(Sep());
     v.push_back(Cmd("import", "Import New Asset...", "", here, hereWhy, "Copy files from your computer into this folder. You can also drag them onto the editor window."));

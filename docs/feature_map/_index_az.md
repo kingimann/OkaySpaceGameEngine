@@ -3800,6 +3800,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - Names and child flags (40.9.4)
 - Names, hooks, removed-name checker, setting lines (13.11.3)
 - naming convention (19.4)
+- Naming conventions at import (3.6.46)
 - NAT (16.14)
 - NAT model for tests (16.14.8)
 - NAT punch (16.14)

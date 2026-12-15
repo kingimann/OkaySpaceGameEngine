@@ -145,6 +145,7 @@ add_library(okay_engine
     src/Core/DisplayModes.cpp
     src/Render/TextureCacheFiles.cpp
     src/Render/ModelImportProblem.cpp
+    src/Render/ModelImportConventions.cpp
     src/Render/ConsoleRenderer.cpp
     src/Render/SceneLightBake.cpp      # the lighting bake's scene pass (Scene settings > Bake Lighting, light.bake)
     src/Render/SoftwareRendererShadows.cpp

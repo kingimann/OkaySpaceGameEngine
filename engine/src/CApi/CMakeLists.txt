@@ -42,8 +42,8 @@ add_library(okay_c STATIC
     ${CMAKE_SOURCE_DIR}/editor/AutomationModelMaterial.cpp
     ${CMAKE_SOURCE_DIR}/editor/AutomationModelOrganic.cpp
     ${CMAKE_SOURCE_DIR}/editor/AutomationModelGameReady.cpp
-    ${CMAKE_SOURCE_DIR}/editor/AutomationModelRecipe.cpp
-    ${CMAKE_SOURCE_DIR}/editor/AutomationModelModifiers.cpp
+    ${CMAKE_SOURCE_DIR}/editor/AutomationModelRecipe.cpp      # (these four are in okay_editor_core's list too; AutomationModeling.cpp
+    ${CMAKE_SOURCE_DIR}/editor/AutomationModelModifiers.cpp   #  calls them, so test_capi did not link without them)
     ${CMAKE_SOURCE_DIR}/editor/AutomationModelCurves.cpp
     ${CMAKE_SOURCE_DIR}/editor/AutomationModelGeometry.cpp
     ${CMAKE_SOURCE_DIR}/editor/AutomationOps.cpp

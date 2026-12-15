@@ -303,6 +303,11 @@ public:
     bool CanUndo() const { return !m_undo.empty(); }
     std::string UndoLabel() const { return m_undo.empty() ? std::string() : m_undo.back().label; }
     Result Undo();
+    /// Redo: do again what the last Undo took back (create, copy, rename, move, delete, import). A new operation empties the
+    /// list, as in every editor; "Fix references" has no redo (its Undo empties the list too). Redo pushes a fresh Undo entry.
+    bool CanRedo() const { return !m_redo.empty(); }
+    std::string RedoLabel() const { return m_redo.empty() ? std::string() : m_redo.back().label; }
+    Result Redo();
 
     /// Assets (outside `paths`) that use any of `paths` or anything inside a folder in `paths`.
     std::vector<Referrer> ReferencesTo(const std::vector<std::string>& paths);
@@ -314,7 +319,7 @@ public:
     bool EmptyTrash();
 
 private:
-    struct UndoEntry { std::string label; std::function<Result()> run; };
+    struct UndoEntry { std::string label; std::function<Result()> run; std::function<Result()> redo; };   // redo: empty = cannot be done again
     std::string m_root;
     okay::AssetDatabase m_db;
     bool m_indexed = false;
@@ -356,14 +361,18 @@ private:
     okay::Guid ThumbGuidOf(const okay::AssetRecord& rec) const;
     std::function<bool(const char*, const std::string&)> m_fail;
     std::vector<UndoEntry> m_undo;
+    std::vector<UndoEntry> m_redo;                                  // what Undo took back, newest last (`run` does it again)
+    bool m_redoing = false;                                         // a Redo is running: its PushUndo keeps m_redo
     std::vector<std::string> m_changedFiles;                        // reimported by hand since the last TakeChangedFiles
 
     friend struct Tx;
     Result MoveCore(const std::vector<std::pair<std::string, std::string>>& items, const std::string& label, bool pushUndo);
     Result CopyCore(const std::vector<std::string>& sources, const std::vector<std::string>& dests, const std::string& label);
-    Result TrashCore(const std::vector<std::string>& paths, bool pushUndo);
+    Result TrashCore(const std::vector<std::string>& paths, bool pushUndo, std::string* trashSlot = nullptr);
+    Result RestoreFromTrash(const std::string& idDir);              // put a trash entry back where its manifest says
+    void PushCreateUndo(const std::string& label, const std::vector<std::string>& made);   // Undo trashes `made`, Redo restores it
     std::string CheckInside(const std::string& path, bool allowRoot) const;
-    void PushUndo(const std::string& label, std::function<Result()> run);
+    void PushUndo(const std::string& label, std::function<Result()> run, std::function<Result()> redo = {});
 };
 
 // ---- favourites -------------------------------------------------------------------------------

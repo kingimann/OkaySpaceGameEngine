@@ -1174,13 +1174,25 @@ Result Browser::ImportFile(const std::string& source, const std::string& destDir
     Sync();
     r.ok = true;
     r.paths.push_back(dst);
-    PushUndo("Import " + cand, [this, dst]() { return TrashCore({dst}, false); });
+    PushCreateUndo("Import " + cand, {dst});
     return r;
 }
 
-void Browser::PushUndo(const std::string& label, std::function<Result()> run) {
-    m_undo.push_back({label, std::move(run)});
+void Browser::PushUndo(const std::string& label, std::function<Result()> run, std::function<Result()> redo) {
+    if (!m_redoing) m_redo.clear();   // a new operation: what was undone before cannot be redone on top of it
+    m_undo.push_back({label, std::move(run), std::move(redo)});
     if (m_undo.size() > 50) m_undo.erase(m_undo.begin());
+}
+
+// Something was made (created, copied, imported): Undo puts it in the trash, and Redo takes that trash entry back out.
+void Browser::PushCreateUndo(const std::string& label, const std::vector<std::string>& made) {
+    auto slot = std::make_shared<std::string>();   // the trash entry the Undo made (filled when the Undo runs)
+    PushUndo(label, [this, made, slot]() { return TrashCore(made, false, slot.get()); },
+             [this, label, made, slot]() {
+                 Result r = RestoreFromTrash(*slot);
+                 if (r.ok) PushCreateUndo(label, made);
+                 return r;
+             });
 }
 
 Result Browser::Undo() {
@@ -1192,7 +1204,23 @@ Result Browser::Undo() {
     if (!r.ok) {
         // Keep the entry so the user can try again after fixing the problem.
         m_undo.push_back(std::move(e));
+    } else if (e.redo) {
+        m_redo.push_back({e.label, std::move(e.redo), {}});
+    } else {
+        m_redo.clear();   // a step that cannot be redone: the older redo steps would no longer fit
     }
+    return r;
+}
+
+Result Browser::Redo() {
+    Result r;
+    if (m_redo.empty()) { r.error = "Nothing to redo."; return r; }
+    UndoEntry e = std::move(m_redo.back());
+    m_redo.pop_back();
+    m_redoing = true;
+    r = e.run();   // does the operation again and pushes its own Undo entry
+    m_redoing = false;
+    if (!r.ok) m_redo.push_back(std::move(e));   // kept, like a failed Undo
     return r;
 }
 
@@ -1222,7 +1250,7 @@ Result Browser::CreateFolder(const std::string& dir, const std::string& name) {
     if (!tx.Mkdir(path)) { r.error = tx.error; return r; }
     r.ok = true;
     r.paths.push_back(path);
-    PushUndo("Create folder", [this, path]() { return TrashCore({path}, false); });
+    PushCreateUndo("Create folder", {path});
     return r;
 }
 
@@ -1249,7 +1277,7 @@ Result Browser::CreateFolders(const std::string& dir, const std::vector<std::str
         if (!tx.Mkdir(path)) { tx.Rollback(); r.error = tx.error + " Nothing was created."; r.note.clear(); return r; }
     r.ok = true;
     r.paths = todo;
-    PushUndo("Create folders", [this, todo]() { return TrashCore(todo, false); });
+    PushCreateUndo("Create folders", todo);
     return r;
 }
 
@@ -1266,7 +1294,7 @@ Result Browser::MakeFile(const std::string& dir, const std::string& fileName, co
     if (!tx.Write(path, content)) { r.error = tx.error; return r; }
     r.ok = true;
     r.paths.push_back(path);
-    PushUndo("Create " + nm, [this, path]() { return TrashCore({path}, false); });
+    PushCreateUndo("Create " + nm, {path});
     return r;
 }
 
@@ -1342,7 +1370,8 @@ Result Browser::MoveCore(const std::vector<std::pair<std::string, std::string>>&
     if (pushUndo) {
         std::vector<std::pair<std::string, std::string>> back;
         for (const auto& kv : map) back.emplace_back(kv.second, kv.first);
-        PushUndo(label, [this, back, label]() { return MoveCore(back, label, false); });
+        PushUndo(label, [this, back, label]() { return MoveCore(back, label, false); },
+                 [this, map, label]() { return MoveCore(map, label, true); });   // Redo moves them again (and can be undone again)
     }
     return r;
 }
@@ -1410,8 +1439,7 @@ Result Browser::CopyCore(const std::vector<std::string>& sources, const std::vec
     }
     Sync();
     r.ok = true;
-    std::vector<std::string> made = r.paths;
-    PushUndo(label, [this, made]() { return TrashCore(made, false); });
+    PushCreateUndo(label, r.paths);
     return r;
 }
 
@@ -1480,7 +1508,7 @@ std::vector<int> TrashIds(const std::string& trash) {
 std::string IdName(int id) { char b[16]; std::snprintf(b, sizeof b, "%06d", id); return b; }
 } // namespace
 
-Result Browser::TrashCore(const std::vector<std::string>& pathsIn, bool pushUndo) {
+Result Browser::TrashCore(const std::vector<std::string>& pathsIn, bool pushUndo, std::string* trashSlot) {
     Result r;
     const std::vector<std::string> paths = Outermost(pathsIn);
     if (paths.empty()) { r.ok = true; return r; }
@@ -1529,35 +1557,39 @@ Result Browser::TrashCore(const std::vector<std::string>& pathsIn, bool pushUndo
     r.ok = true;
     r.paths = paths;
     const std::string label = paths.size() == 1 ? "Delete " + FileNameOf(paths[0]) : "Delete " + std::to_string(paths.size()) + " items";
-    if (pushUndo) PushUndo(label, [this, idDir, paths]() {
-        Result u;
-        std::string text;
-        if (!ReadText(idDir + "/manifest.txt", text)) { u.error = "The deleted items can't be found in the trash."; return u; }
-        std::vector<std::pair<std::string, std::string>> back;   // slot -> original
-        std::istringstream in(text);
-        std::string line;
-        while (std::getline(in, line)) {
-            const auto tab = line.find('\t');
-            if (tab == std::string::npos) continue;
-            back.emplace_back(idDir + "/" + line.substr(0, tab), line.substr(tab + 1));
-        }
-        for (const auto& b : back)
-            if (Exists(b.second) || Exists(b.second + ".okaymeta")) { u.error = "\"" + FileNameOf(b.second) + "\" exists again, so it can't be restored."; return u; }
-        Tx tx2(*this);
-        for (const auto& b : back) {
-            std::error_code e;
-            fs::create_directories(P(ParentOf(b.second)), e);
-            if (!tx2.Rename(b.first, b.second, "restore")) { tx2.Rollback(); u.error = tx2.error + " Nothing was restored."; return u; }
-            if (Exists(b.first + ".okaymeta") && !tx2.Rename(b.first + ".okaymeta", b.second + ".okaymeta", "restore")) { tx2.Rollback(); u.error = tx2.error + " Nothing was restored."; return u; }
-            u.paths.push_back(b.second);
-        }
-        std::error_code e;
-        fs::remove_all(P(idDir), e);
-        Sync();
-        u.ok = true;
-        return u;
-    });
+    if (trashSlot) *trashSlot = idDir;
+    if (pushUndo) PushUndo(label, [this, idDir]() { return RestoreFromTrash(idDir); },
+                           [this, paths]() { return TrashCore(paths, true); });   // Redo deletes them again
     return r;
+}
+
+Result Browser::RestoreFromTrash(const std::string& idDir) {
+    Result u;
+    std::string text;
+    if (!ReadText(idDir + "/manifest.txt", text)) { u.error = "The deleted items can't be found in the trash."; return u; }
+    std::vector<std::pair<std::string, std::string>> back;   // slot -> original
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        const auto tab = line.find('\t');
+        if (tab == std::string::npos) continue;
+        back.emplace_back(idDir + "/" + line.substr(0, tab), line.substr(tab + 1));
+    }
+    for (const auto& b : back)
+        if (Exists(b.second) || Exists(b.second + ".okaymeta")) { u.error = "\"" + FileNameOf(b.second) + "\" exists again, so it can't be restored."; return u; }
+    Tx tx2(*this);
+    for (const auto& b : back) {
+        std::error_code e;
+        fs::create_directories(P(ParentOf(b.second)), e);
+        if (!tx2.Rename(b.first, b.second, "restore")) { tx2.Rollback(); u.error = tx2.error + " Nothing was restored."; return u; }
+        if (Exists(b.first + ".okaymeta") && !tx2.Rename(b.first + ".okaymeta", b.second + ".okaymeta", "restore")) { tx2.Rollback(); u.error = tx2.error + " Nothing was restored."; return u; }
+        u.paths.push_back(b.second);
+    }
+    std::error_code e;
+    fs::remove_all(P(idDir), e);
+    Sync();
+    u.ok = true;
+    return u;
 }
 
 Result Browser::Trash(const std::vector<std::string>& paths) { return TrashCore(paths, true); }
@@ -1575,6 +1607,7 @@ bool Browser::EmptyTrash() {
     }
     // Entries in the undo list that pointed into the trash are gone now.
     m_undo.erase(std::remove_if(m_undo.begin(), m_undo.end(), [](const UndoEntry& e) { return e.label.rfind("Delete", 0) == 0; }), m_undo.end());
+    m_redo.clear();   // a redo of a create takes its items back out of the trash
     return ok;
 }
 

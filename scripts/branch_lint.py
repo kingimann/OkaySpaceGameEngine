@@ -258,7 +258,10 @@ def check_mingw(root, base, head, rev=None, workers=4):
 PROGRAM_EXT = (".exe", ".dll", ".so", ".dylib", ".a", ".lib", ".pdb", ".o", ".msi", ".dmg", ".appimage", ".apk", ".ipa", ".wasm", ".zip", ".7z", ".rar",
                ".tar", ".gz", ".tgz", ".xz", ".bz2", ".jar")
 ASSET_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tga", ".ttf", ".otf", ".woff", ".woff2", ".wav", ".ogg", ".mp3", ".flac", ".mp4", ".webm",
-             ".okaymesh", ".okayscene", ".okaypack", ".okayanim", ".pdf")
+             ".okaymesh", ".okayscene", ".okaypack", ".okayanim", ".pdf",
+             # .fbx: a model file is an asset, not a build output. The importer's tests need real ones, e.g. the copies of the
+             # owner's OpenWar models in tests/assets/fbx/openwar (2026-12-15), because CI does not pull Git LFS files.
+             ".fbx")
 BIG_BINARY_BYTES = 200 * 1024
 ALLOW_PATH_PREFIXES = ()
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")

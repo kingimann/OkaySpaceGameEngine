@@ -291,4 +291,48 @@ inline std::string ResolveModelTexturePath(std::string written, const std::strin
     return insideARoot(real) ? real.u8string() : std::string();
 }
 
+/// Find the picture a model names when the written path does not lead to it as written: the exporter's machine had
+/// another folder layout (an absolute "C:\\Users\\...\\Assets\\Game\\Art\\Textures\\x.png"), or the model was moved.
+/// Tried in order, each through ResolveModelTexturePath (so the same safety rules hold: nothing outside the model's
+/// folder unless it is inside an allowed root, normally the open project) and kept only when the file exists:
+///   1. the path as written;
+///   2. the written path's trailing parts, longest first, under the model's folder and each folder above it (at most
+///      `maxUp` levels): "Art/Textures/x.png", then "Textures/x.png", then "x.png";
+///   3. "Textures/x.png" and "textures/x.png" under the model's folder and each folder above it (a sibling Textures
+///      folder, as Unity projects keep them).
+/// `modelDir` ends with a slash, or is "" for the current folder. Returns "" when nothing was found.
+inline std::string FindModelTexture(std::string written, const std::string& modelDir, int maxUp = 6) {
+    namespace fs = std::filesystem;
+    for (char& c : written) if (c == '\\') c = '/';
+    auto found = [&](const std::string& candidate) -> std::string {
+        const std::string r = ResolveModelTexturePath(candidate, modelDir);
+        std::error_code ec;
+        return (!r.empty() && fs::is_regular_file(fs::u8path(r), ec)) ? r : std::string();
+    };
+    if (std::string r = found(written); !r.empty()) return r;
+    std::vector<std::string> parts;
+    for (std::size_t a = 0; a <= written.size();) {
+        std::size_t b = written.find('/', a);
+        if (b == std::string::npos) b = written.size();
+        const std::string part = written.substr(a, b - a);
+        if (!part.empty() && part != "." && part != ".." && part.find(':') == std::string::npos) parts.push_back(part);
+        a = b + 1;
+    }
+    if (parts.empty()) return {};
+    std::string up;
+    std::vector<std::string> ups;
+    for (int u = 0; u <= maxUp; ++u) { ups.push_back(up); up += "../"; }
+    const std::size_t n = parts.size();
+    for (std::size_t k = n; k >= 1; --k) {   // the longest trailing part first: the most specific match wins
+        std::string tail;
+        for (std::size_t i = n - k; i < n; ++i) { if (!tail.empty()) tail += '/'; tail += parts[i]; }
+        for (const std::string& u : ups) if (std::string r = found(u + tail); !r.empty()) return r;
+        if (k == 1) break;
+    }
+    for (const std::string& u : ups)
+        for (const char* dir : {"Textures/", "textures/"})
+            if (std::string r = found(u + dir + parts.back()); !r.empty()) return r;
+    return {};
+}
+
 } // namespace okay

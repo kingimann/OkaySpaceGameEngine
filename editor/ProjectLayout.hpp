@@ -4,7 +4,8 @@
 //   One column    a single list where folders open in place and show their contents beneath them; no right pane
 // This file answers: how wide each side is and how far the divider may move (ClampTreeWidth, SplitWidths,
 // DragTreeWidth), which rows an open-in-place list shows (FlattenOpen), where the arrow of a row is (RowIndent,
-// OnDisclosureArrow) and where a key moves the selection (MoveSelection). The panel in main.cpp only measures,
+// OnDisclosureArrow), where a key moves the selection (MoveSelection), whether typed letters start a search
+// (TypeStartsSearch) and how bright a "Show in Project" highlight still is (PingGlow). The panel in main.cpp only measures,
 // asks these functions and draws the answer. The choice itself (one or two columns) is saved with the editor layout
 // settings (okay::edlayout::ViewPrefs::projectColumns in EditorLayoutMath.hpp); an old file without it means two.
 // Written from the panel's own behaviour and the usual rules for tree lists; no outside code. No <mutex> / <thread>.
@@ -197,6 +198,39 @@ inline Move MoveSelection(const std::vector<Row>& rows, int cur, Key key) {
             break;
     }
     return m;
+}
+
+// ---- Type to search ------------------------------------------------------------------------------------
+
+/// Do the characters typed this frame (Unicode code points, as the window system sent them) start or continue a search when the
+/// Project panel has the keyboard and no text box does? Letters, digits and signs do; control characters (Backspace, Enter, Tab,
+/// Delete come as keys, but some systems also send them as characters) never do; a space does only when the search box already has
+/// text (a space alone would search for nothing). With Ctrl, Alt or the system key held the keys are shortcuts, never text.
+inline bool TypeStartsSearch(const std::vector<unsigned>& typed, bool ctrl, bool alt, bool super, bool searchHasText) {
+    if (ctrl || alt || super) return false;
+    for (unsigned c : typed) {
+        if (c < 0x20u || c == 0x7Fu || (c >= 0x80u && c < 0xA0u)) continue;   // C0 and C1 control characters, DEL
+        if (c >= 0xE000u && c <= 0xF8FFu) continue;                          // private use: some systems send arrow keys this way
+        if (c == 0x20u && !searchHasText) continue;
+        return true;
+    }
+    return false;
+}
+
+// ---- Show in Project highlight -------------------------------------------------------------------------
+
+inline constexpr double kPingSeconds = 1.6;   ///< how long the highlight of a shown asset lasts
+
+/// How bright the highlight around an asset that "Show in Project" just pointed at is, `t` seconds after: 1 at first, two soft
+/// pulses, then fading to 0 at kPingSeconds (0 before 0 and after the end, and for a broken clock).
+inline float PingGlow(double t) {
+    if (!(t >= 0.0) || t >= kPingSeconds) return 0.0f;
+    const double fade = 1.0 - t / kPingSeconds;               // 1 -> 0 over the whole time
+    const double phase = t / (kPingSeconds / 2.0);              // two pulses
+    const double frac = phase - (double)(long long)phase;
+    const double pulse = 0.65 + 0.35 * (frac < 0.5 ? 1.0 - frac * 2.0 : (frac - 0.5) * 2.0);   // 1 -> 0.65 -> 1 per pulse
+    const double v = fade * pulse;
+    return (float)std::clamp(v, 0.0, 1.0);
 }
 
 }  // namespace oked::projectlayout

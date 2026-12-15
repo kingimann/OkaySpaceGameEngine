@@ -5,7 +5,8 @@
 #      or shared/ (so a bare "AntiCheatPages.hpp" that only exists in launcher/ is refused too). <...> includes are
 #      system or library headers and only checked for a launcher/ or editor/ path.
 #   2b. The engine-independent core (docs/online/okay_anticheat.md section 12.7): the rules database, enforcement policy,
-#      client detectors and evidence log (RulePack.hpp, Enforcement.hpp, ClientDetectors.hpp, IncidentLog.hpp) include
+#      client detectors, evidence log and anti-bot (RulePack.hpp, Enforcement.hpp, ClientDetectors.hpp, IncidentLog.hpp,
+#      ActionGuard.hpp, BotSignals.hpp, AntiBot.hpp, okay_anticheat.h) include
 #      only system headers, other files of the home ("X.hpp" or "okay/AntiCheat/X.hpp"), okay/Crypto/ and
 #      okay/Core/NumberParse.hpp (the C-rule number reader, itself system headers only): no scene,
 #      network, renderer or platform code, so they can sit behind the C SDK unchanged.
@@ -61,7 +62,7 @@ function(_ac_scan root out)
         endforeach()
     endforeach()
     # 2b: the engine-independent core.
-    foreach(core RulePack.hpp Enforcement.hpp ClientDetectors.hpp IncidentLog.hpp)
+    foreach(core RulePack.hpp Enforcement.hpp ClientDetectors.hpp IncidentLog.hpp ActionGuard.hpp BotSignals.hpp AntiBot.hpp okay_anticheat.h)
         if(NOT EXISTS "${inc}/${core}")
             continue()
         endif()

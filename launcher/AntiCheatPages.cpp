@@ -5,7 +5,8 @@
 #include "NavIcons.hpp"   // SlateCombo, the launcher's dropdown
 #include "AntiCheatPages.hpp"
 #include "okay/AntiCheat/AntiCheatBackend.hpp"     // anti-cheat reports / bans / appeals
-#include "okay/AntiCheat/AntiCheatAdminTools.hpp"  // linked accounts, ban with devices, report evidence
+#include "okay/AntiCheat/AntiCheatAdminTools.hpp"  // linked accounts, ban with devices, report evidence, anti-bot cases
+#include "okay/AntiCheat/CheatSim.hpp"             // the demo's anti-bot cases come from a short bot simulator run
 #include "okay/AntiCheat/AntiCheatHardware.hpp"    // the salted hardware hash sent with appeals
 #include "okay/AntiCheat/TicketClient.hpp"         // session tickets: the ban / ticket check before a join
 #include "OfficialGame.hpp"
@@ -33,6 +34,10 @@ struct AcAdminData {
     std::vector<acb::LinkedAccount> linked;
     std::int64_t evidenceFor = 0;                       // the report "Evidence" was asked for (0 = none)
     std::string evidence;                       // its bundle JSON ("" = none attached)
+    std::vector<acb::BotCase> botCases;         // anti-bot review cases (docs/sql/anticheat_bots.sql)
+    std::int64_t botEvidenceFor = 0;            // the case whose evidence was fetched (0 = none)
+    std::string botEvidence;                    // its evidence record (AntiBot::EvidenceJson)
+    std::map<std::int64_t, std::string> demoBotEvidence;   // demo only: every case's evidence
     std::string loadError;                      // "" = loaded
 };
 struct AcAdminJob {
@@ -42,7 +47,9 @@ struct AcAdminJob {
     bool countBans = false;     // the action is ac_ban_with_devices: add "(N bans)" to the message
     std::string linkedFor;      // fetch ac_linked_accounts for this account (kept across refreshes)
     std::int64_t evidenceFor = 0;       // fetch this report's evidence bundle
+    std::int64_t botEvidenceFor = 0;    // fetch this anti-bot case's evidence
     std::string reportStatus;   // the Reports filter ("" = all)
+    std::string botStatus;      // the Bots filter ("" = all)
     std::string banUser;        // "Ban a player": look this username up, then ban it with:
     std::string banReason; std::int64_t banUntil = 0;
 };
@@ -89,6 +96,14 @@ static int AcAdminWorker(void* p) {
                 else { msg = acb::ErrorText(r.status, r.body); err = true; }
             }
         }
+        if (j->botEvidenceFor > 0) {
+            acb::Request q;
+            if (acb::BotCaseEvidence(j->botEvidenceFor, q)) {
+                const auto r = acb::Send(a, q);
+                if (r.ok) { d.botEvidence = acb::ParseBotCaseEvidence(r.body); d.botEvidenceFor = j->botEvidenceFor; }
+                else { msg = acb::ErrorText(r.status, r.body); err = true; }
+            }
+        }
         const std::int64_t now = (std::int64_t)std::time(nullptr);
         auto load = [&](const acb::Request& q, auto parse, auto& into) {
             const auto r = acb::Send(a, q);
@@ -97,6 +112,10 @@ static int AcAdminWorker(void* p) {
         load(acb::ListReports(j->reportStatus, 200), acb::ParseReports, d.reports);
         load(acb::ListBans(false, now), acb::ParseBans, d.bans);
         load(acb::ListAppeals(""), acb::ParseAppeals, d.appeals);
+        {   // anti-bot cases: an older backend without docs/sql/anticheat_bots.sql just shows none
+            const auto r = acb::Send(a, acb::ListBotCases(j->botStatus, 200));
+            if (r.ok) acb::ParseBotCases(r.body, d.botCases);
+        }
         std::vector<std::string> ids;
         for (const auto& x : d.reports) { ids.push_back(x.reporter); ids.push_back(x.reported); }
         for (const auto& x : d.bans) ids.push_back(x.userId);
@@ -148,6 +167,29 @@ static AcAdminData DemoAcAdminData() {
         a.decisionNote = note; if (std::string(st) != "open") a.decided = t0 - ago / 2; d.appeals.push_back(a); };
     ap(5, 11, uTim, "I was spectating my friend's screen on Discord, that's how I knew. Please check the replay.", "open", 5 * h);
     ap(4, 10, uKai, "The antivirus quarantined a file and I restored an old copy. Reinstalled now.", "accepted", 2 * day, "Reinstall checks out");
+    // Anti-bot cases: real evidence records from a short run of the bot simulator (okay/AntiCheat/CheatSim.hpp), one per
+    // kind that was flagged, shown as a game server would file them.
+    okay::BotSimOptions so;
+    so.perKind = 2;
+    so.hours = 3.0;
+    const okay::BotSimReport sim = okay::RunBotSim(so);
+    std::int64_t id = 100;
+    for (const auto& row : sim.rows) {
+        if (row.example.empty()) continue;
+        acb::BotEvidence e;
+        if (!acb::ParseBotEvidence(row.example, e)) continue;
+        acb::BotCase c;
+        c.id = ++id; c.caseId = id - 100; c.game = "Neon Drift"; c.serverId = "eu-1";
+        c.subject = okayac::Sha256Hex("demo\n" + row.kind).substr(0, 16);
+        c.rule = e.signals.empty() ? std::string("bot.timing") : e.signals[0].id;
+        c.step = e.step.empty() ? std::string("watch") : e.step;
+        c.risk = e.risk; c.findings = (int)e.timeline.size();
+        c.status = row.bot ? "open" : "dismissed";
+        c.created = t0 - (std::int64_t)(id - 100) * 40 * 60; c.updated = c.created + 600;
+        if (row.kind == "humanized_farm_bot") { c.appealText = "I just play a lot on weekends."; c.appealStatus = "open"; }
+        d.botCases.push_back(c);
+        d.demoBotEvidence[c.id] = row.example;
+    }
     return d;
 }
 
@@ -173,6 +215,11 @@ void DrawAntiCheatAdmin() {
     // The unban / decide dialogs.
     static std::int64_t unbanId = 0; static char unbanWhy[300] = "";
     static std::int64_t decideId = 0; static bool decideAccept = true; static char decideNote[300] = "";
+    // The Bots view.
+    static int botFilter = 0;          // Open, Reviewing, Actioned, Dismissed, All
+    static std::int64_t selBot = 0;
+    static char botNote[300] = "";
+    static bool botPermanent = false;
     static const char* kRepStatus[] = {"open", "reviewing", "actioned", "dismissed", ""};
     const ImU32 cText = ImGui::GetColorU32(ImGuiCol_Text), cDim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
     if (!g_acAdMutex) g_acAdMutex = okay::thr::CreateMutex();
@@ -182,6 +229,8 @@ void DrawAntiCheatAdmin() {
         if (kDemo) { delete j; Toast("Demo: nothing is sent", 0); return; }
         if (g_acAdBusy) { delete j; Toast("Still working on the last action\xE2\x80\xA6", 0); return; }
         j->reportStatus = kRepStatus[repFilter];
+        j->botStatus = kRepStatus[botFilter];
+        if (!j->botEvidenceFor && selBot) j->botEvidenceFor = selBot;
         if (j->linkedFor.empty()) j->linkedFor = linkedUid;
         if (!j->evidenceFor && evidenceId) j->evidenceFor = evidenceId;
         g_acAdBusy = true;
@@ -227,17 +276,19 @@ void DrawAntiCheatAdmin() {
     };
 
     // ---- Views ----
-    int nOpen = 0, nAppeals = 0, nBans = 0;
+    int nOpen = 0, nAppeals = 0, nBans = 0, nBots = 0;
+    for (const auto& c : D.botCases) nBots += c.status == "open" || c.appealStatus == "open";
     for (const auto& r : D.reports) nOpen += r.status == "open";
     for (const auto& a : D.appeals) nAppeals += a.status == "open";
     for (const auto& b : D.bans) nBans += b.Active(now);
     {
-        char l0[48], l1[48], l2[48];
+        char l0[48], l1[48], l2[48], l3[48];
         std::snprintf(l0, sizeof(l0), "Reports  %d", nOpen);
         std::snprintf(l1, sizeof(l1), "Bans  %d", nBans);
         std::snprintf(l2, sizeof(l2), "Appeals  %d", nAppeals);
-        const char* labels[] = {l0, l1, l2};
-        for (int i = 0; i < 3; ++i) {
+        std::snprintf(l3, sizeof(l3), "Bots  %d", nBots);
+        const char* labels[] = {l0, l1, l2, l3};
+        for (int i = 0; i < 4; ++i) {
             if (i) ImGui::SameLine();
             const bool on = view == i;
             if (on) ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
@@ -360,6 +411,105 @@ void DrawAntiCheatAdmin() {
             ImGui::PopID();
         }
         if (!shown) ImGui::TextDisabled(loaded ? "No bans." : "Loading\xE2\x80\xA6");
+        cardEnd();
+    } else if (view == 3) {   // ======================= Bots (anti-bot review cases) =======================
+        ImGui::SetNextItemWidth(150);
+        if (SlateCombo("##acbotf", &botFilter, "Open\0Reviewing\0Actioned\0Dismissed\0All\0")) { selBot = 0; queue(new AcAdminJob); }
+        ImGui::SameLine();
+        ImGui::TextDisabled("What game servers' anti-bot flagged, with why. Automatic bans are 24 hours at most; only you make one permanent.");
+        ImGui::Dummy(ImVec2(0, 4));
+        card("##acbots");
+        int shown = 0;
+        for (const auto& c : D.botCases) {
+            if (botFilter < 4 && c.status != kRepStatus[botFilter]) continue;
+            ++shown;
+            ImGui::PushID((int)c.id);
+            const bool sel = selBot == c.id;
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            if (ImGui::Selectable("##acbot", sel, 0, ImVec2(0, 44))) {
+                selBot = sel ? 0 : c.id;
+                botNote[0] = '\0'; botPermanent = false;
+                if (selBot && !kDemo) { AcAdminJob* j = new AcAdminJob; j->botEvidenceFor = selBot; queue(j); }
+            }
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddText(ImVec2(p.x + 6, p.y + 4), cDim, RelTime(c.updated ? c.updated : c.created).c_str());
+            char head[160];
+            std::snprintf(head, sizeof(head), "player %s  \xC2\xB7  risk %.0f  \xC2\xB7  %s", c.subject.substr(0, 10).c_str(), c.risk, c.step.c_str());
+            dl->AddText(ImVec2(p.x + 96, p.y + 4), cText, head);
+            const std::string what = c.rule + (c.game.empty() ? "" : "  \xC2\xB7  " + c.game) + (c.serverId.empty() ? "" : " (" + c.serverId + ")") +
+                                     "  \xC2\xB7  " + std::to_string(c.findings) + (c.findings == 1 ? " finding" : " findings") +
+                                     (c.appealStatus == "open" ? "  \xC2\xB7  appeal waiting" : "");
+            dl->AddText(ImVec2(p.x + 96, p.y + 23), cDim, what.c_str());
+            const std::string st = c.permanent ? c.status + ", permanent" : c.status;
+            const ImVec2 ts = ImGui::CalcTextSize(st.c_str());
+            const float rx = p.x + ImGui::GetContentRegionAvail().x;
+            dl->AddRectFilled(ImVec2(rx - ts.x - 18, p.y + 4), ImVec2(rx - 4, p.y + 8 + ts.y), statusCol(c.status), 8.0f);
+            dl->AddText(ImVec2(rx - ts.x - 11, p.y + 6), IM_COL32_WHITE, st.c_str());
+            if (sel) {
+                ImGui::Indent(96);
+                ImGui::PushTextWrapPos(0.0f);
+                std::string evText;
+                if (kDemo) { auto it = D.demoBotEvidence.find(c.id); if (it != D.demoBotEvidence.end()) evText = it->second; }
+                else if (D.botEvidenceFor == c.id) evText = D.botEvidence;
+                acb::BotEvidence e;
+                if (evText.empty()) ImGui::TextDisabled(kDemo || D.botEvidenceFor == c.id ? "No evidence record." : "Loading the evidence\xE2\x80\xA6");
+                else if (!acb::ParseBotEvidence(evText, e)) ImGui::TextDisabled("The evidence record could not be read.");
+                else {
+                    ImGui::Text("Risk %.0f of 100, step %s: %d kind%s of evidence%s%s.", e.risk, e.step.c_str(), e.families, e.families == 1 ? "" : "s",
+                                e.strong ? ", with strong evidence" : "", e.assist ? "; the player declared an accessibility tool" : "");
+                    if (e.truncated) ImGui::TextDisabled("(The record was too large and was shortened on the server.)");
+                    ImGui::TextDisabled("Why (each signal: what was measured, and the line people stay on the other side of):");
+                    for (const auto& sg : e.signals)
+                        ImGui::BulletText("%s%s  %.0f%%  \xC2\xB7  %s", sg.family.c_str(), sg.strong ? " (strong)" : "", sg.score * 100.0, sg.detail.c_str());
+                    for (const auto& n : e.notes) ImGui::BulletText("Protection: %s", n.c_str());
+                    if (!e.sameDevice.empty() || !e.sameRange.empty() || !e.sync.empty() || !e.feeders.empty() || e.burst > 1) {
+                        ImGui::TextDisabled("Account relationships (leads, not proof: families and LAN parties share machines and networks):");
+                        if (!e.sameDevice.empty()) ImGui::BulletText("%d other account%s on the same device", (int)e.sameDevice.size(), e.sameDevice.size() == 1 ? "" : "s");
+                        if (!e.sameRange.empty()) ImGui::BulletText("%d other account%s on the same network", (int)e.sameRange.size(), e.sameRange.size() == 1 ? "" : "s");
+                        if (e.burst > 1) ImGui::BulletText("made in a burst of %d accounts", e.burst);
+                        for (const auto& y : e.sync) ImGui::BulletText("acts in step with player %s: %.0f%% of %d actions", y.with.substr(0, 10).c_str(), y.fraction * 100.0, y.compared);
+                        for (const auto& f : e.feeders) ImGui::BulletText("received %.0f in value from player %s", f.second, f.first.substr(0, 10).c_str());
+                    }
+                    if (!e.transactions.empty()) {
+                        ImGui::TextDisabled("Recent transactions:");
+                        for (const auto& f : e.transactions)
+                            ImGui::BulletText("%s %.0f %s%s  %s \xE2\x86\x92 %s  (value %.0f, paid %.0f)", f.from.empty() ? "granted" : "moved", f.amount, f.asset.c_str(),
+                                              f.item.empty() ? "" : (" " + f.item).c_str(), f.from.empty() ? "game" : f.from.substr(0, 10).c_str(),
+                                              f.to.empty() ? "game" : f.to.substr(0, 10).c_str(), f.value, f.paid);
+                    }
+                    if (!e.timeline.empty()) {
+                        ImGui::TextDisabled("Timeline (what the anti-bot did, oldest first):");
+                        const double last = e.timeline.back().t;
+                        for (const auto& t : e.timeline)
+                            ImGui::BulletText("%s  %s, risk %.0f  (%.1f h before the record)", t.what.c_str(), t.step.c_str(), t.risk, (last - t.t) / 3600.0);
+                    }
+                    ImGui::BulletText("Now: %s%s%s", e.throttled ? "slowed down" : "not slowed", e.challenge ? ", a verification challenge is waiting" : "",
+                                      e.restrictedUntil > 0 ? ", restricted for now" : "");
+                }
+                if (c.appealStatus == "open") ImGui::TextWrapped("Appeal: %s", c.appealText.c_str());
+                else if (!c.appealStatus.empty()) ImGui::TextDisabled("Appeal %s: %s", c.appealStatus.c_str(), c.appealText.c_str());
+                if (!c.note.empty()) ImGui::TextDisabled("Note: %s", c.note.c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::SetNextItemWidth(260);
+                ImGui::InputTextWithHint("##acbotnote", "Note (optional)", botNote, sizeof(botNote));
+                ImGui::SameLine();
+                acb::Request q;
+                if (c.status != "reviewing" && ImGui::Button("Reviewing") && acb::DecideBotCase(c.id, "reviewing", botNote, false, q)) act(q, "Marked as reviewing");
+                ImGui::SameLine();
+                if (c.status != "dismissed" && ImGui::Button("Dismiss (a mistake)") && acb::DecideBotCase(c.id, "dismissed", botNote, false, q))
+                    act(q, "Dismissed: the game server lifts its measures");
+                ImGui::SameLine();
+                ImGui::Checkbox("Permanent", &botPermanent);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Make the ban permanent. Only a person can; the anti-bot itself bans for 24 hours at most.");
+                ImGui::SameLine();
+                if (PrimaryButton("Confirm", ImVec2(okl::FitButtonW("Confirm", okl::UiPx(90.0f)), 0)) && acb::DecideBotCase(c.id, "actioned", botNote, botPermanent, q))
+                    act(q, botPermanent ? "Confirmed, permanent" : "Confirmed");
+                ImGui::Unindent(96);
+                ImGui::Dummy(ImVec2(0, 4));
+            }
+            ImGui::PopID();
+        }
+        if (!shown) ImGui::TextDisabled(loaded ? "Nothing here." : "Loading\xE2\x80\xA6");
         cardEnd();
     } else {   // ======================= Appeals =======================
         ImGui::TextDisabled("Players appeal their own bans (3 appeals per ban). Accepting lifts the ban.");

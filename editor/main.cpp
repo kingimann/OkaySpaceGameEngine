@@ -898,7 +898,13 @@ okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& 
             if (++s_okrDirectFails >= 5) ConsoleLog("OkayRenderer: drawing straight into the view failed; the views are read back.", 1);
         }
 #endif
+        // The live views (Scene, Game, Camera Preview, the emulated devices) redraw every frame: each reads back through its
+        // own stream and shows its picture of one frame earlier, so the CPU never waits for the GPU to finish this one (as
+        // the old Direct3D 11 renderer's SetReadbackStream). The Animation preview (slot 3) hides most of the scene for its
+        // frame and waits for its own picture.
+        okr->SetReadbackStream(slot != 3 ? slot : -1);
         px = okr->RenderScene(scene, vp, eye, rw, rh, clear0, ignore, 4);   // 4x MSAA, as the GL and Direct3D 11 views
+        okr->SetReadbackStream(-1);
         glb->RestoreGL(prevGL);
         if (px) {
             okay::FrameOverlay::RendererName() = okr->FrameLabel();
@@ -6617,16 +6623,21 @@ static void LightingAmbientAndBaked(EditorState& ed) {
     if (ImGui::SliderFloat("Ambient light", &rs.ambient, 0.0f, 1.0f)) ed.dirty = true;
     LightTip("How bright the ambient light is when the scene has no Light object\n(otherwise the sun's Ambient is used, or the first Light's when there is no Directional light).");
     {
-        const char* modes[] = {"Same everywhere", "Brighter from above", "From the sky colours"};
+        const char* modes[] = {"Same everywhere", "Brighter from above", "From the sky colours", "From the sky's light"};
         int am = rs.ambientMode;
-        if (ImGui::Combo("Ambient mode", &am, modes, 3)) { rs.ambientMode = am; ed.dirty = true; }
+        if (ImGui::Combo("Ambient mode", &am, modes, 4)) { rs.ambientMode = am; ed.dirty = true; }
         LightTip("How the ambient (indirect) light changes with the way a surface faces:\n"
                  "Same everywhere (flat).\n"
                  "Brighter from above (hemisphere): brighter on top, darker underneath. The default.\n"
-                 "From the sky colours: tops take the sky's colours, undersides the Bottom colour.");
+                 "From the sky colours: tops take the sky's colours, undersides the Bottom colour.\n"
+                 "From the sky's light: the light the sky really gives each way a surface faces (its irradiance, the same\n"
+                 "light the reflections show), so shadowed sides keep the sky's colour and brightness. New 3D scenes use it.");
         if (rs.ambientMode == Scene::RenderSettings::AmbientSky) {
             if (ImGui::SliderFloat("Sky tint", &rs.ambientSkyTint, 0.0f, 1.5f, "%.2f")) ed.dirty = true;
             LightTip("How strongly the sky's colours tint the ambient light.");
+        } else if (rs.ambientMode == Scene::RenderSettings::AmbientEnvironment) {
+            if (ImGui::SliderFloat("Sky light strength", &rs.ambientSkyTint, 0.0f, 2.0f, "%.2f")) ed.dirty = true;
+            LightTip("How strong the sky's light is (1: as the sky shows it; Unity's Intensity Multiplier).");
         }
     }
 

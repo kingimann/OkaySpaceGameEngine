@@ -34,6 +34,7 @@
 - [10. Where the code comes from, licences and IP](#10-where-the-code-comes-from-licences-and-ip)
 - [11. Risks](#11-risks)
 - [12. Detection rules, client detectors, enforcement levels and evidence (rounds D1 to D7)](#12-detection-rules-client-detectors-enforcement-levels-and-evidence-rounds-d1-to-d7)
+- [13. Anti-bot: the JSON contract (owner request 2026-12-14)](#13-anti-bot-the-json-contract-owner-request-2026-12-14)
 
 ## 1. The short version
 
@@ -750,3 +751,44 @@ Written for this repository from: Microsoft's Win32 documentation (`NtQuerySyste
 table, base relocations), the Linux `proc(5)` manual page (`maps`, `status`, `fd`, `modules`), RFC 8032 (Ed25519, through
 libsodium), FIPS 180-4 and RFC 2104 (SHA-256, HMAC, the engine's own code), the PostgreSQL documentation (row-level
 security) and this page's design. No code was copied or ported from any other project; no SDK or library was added.
+
+## 13. Anti-bot: the JSON contract (owner request 2026-12-14)
+
+The anti-bot (`okay/AntiCheat/AntiBot.hpp`; tracker `docs/status/anti_bot.md`) answers one JSON object with one JSON
+object: `AntiBot::HandleJson(request, now)` in C++, `okayac_bot_call` in C. A game server outside OkayEngine puts it
+behind its own endpoint; no HTTP listener ships. Requests are at most 64 KiB; `now` is the server's clock in seconds.
+
+Cryptography (rule 18): the MAC of signed requests (`open_session` / `signed`), session keys and challenge codes go
+through `AntiCheatCrypto.hpp` `mac::`, the same wrapper as the anti-cheat's Ed25519: libsodium (`crypto_auth_hmacsha256`,
+`randombytes_buf`, `sodium_memcmp`) wherever the build has it, which every release build must
+(`OKAY_REQUIRE_SODIUM`); `okay::crypto` only in a build without libsodium. The library `okay_anticheat_sdk` links
+libsodium the same way the engine does. `okayac_crypto_backend()` names the one in use; `okayac_sign_request` gives a
+client outside OkayEngine the MAC for a signed request.
+
+Every answer has `"ok"`. A refused one has `"refusal"` (one of `unknown_action`, `bad_amount`, `cooldown`, `rate_limit`,
+`flow_skipped`, `restricted`, `challenge_pending`, `bad_request`, `bad_mac`, `replay`, `stale`, `no_session`,
+`duplicate_tx`, `tx_conflict`, `overdraw`, `item_held`, `item_missing`, `impossible_progress`, `unknown_asset`) or
+`"error"` with a sentence. Unknown fields are ignored.
+
+| `op` | Fields | What |
+|---|---|---|
+| `session_start`, `session_end` | `subject`, `device`, `range` | a player's session (device id and network range are optional, for account links) |
+| `account_created` | `subject`, `device`, `range` | a new account (bursts from one device or network are a signal) |
+| `assist` | `subject`, `on` | the player uses an accessibility tool: evenness, repetition and rate do not count |
+| `act` | `subject`, `action`, `amount`, `place`, `stimulus_age` | may the player do it now; answers `step`, `risk` and a `challenge` text when one waits |
+| `answer` | `subject`, `answer` | the answer to a verification challenge |
+| `grant`, `spend`, `transfer`, `item_create`, `item_move`, `item_destroy` | `to`/`from`, `asset`, `amount`, `item`, `paid`, `tx` | the ledgers; with `tx` the same request again answers the first answer with `"duplicate":true`, other content with `tx_conflict` |
+| `balance`, `reconcile`, `audit` | `who`, `asset`, `claimed` | read a balance; compare the game's own number; check that value is conserved |
+| `progress` | `subject`, `key`, `amount` | a progression gain, checked against `bot.progress` |
+| `listing`, `purchase` | `id`; `buyer`, `action` | a market listing appeared; a purchase or bid (its delay is the snipe signal) |
+| `event`, `client_report` | `subject`, `family`, `score`, `strong`, `detail`; `what` | what the game saw; what the player's client reported (evidence only) |
+| `open_session` | `subject`, `session` | the session key for signed requests (hex; send it to that player's client over the game's secure channel) |
+| `signed` | `subject`, `session`, `seq`, `ts`, `inner_op`, `body`, `mac` | a player's own request: `mac` = HMAC-SHA-256(session key, `okayac-bot-req/1\n` subject `\n` session `\n` seq `\n` ts `\n` inner_op `\n` body); checked for MAC, time (30 s) and replay (64-wide window); only `act`, `answer`, `purchase`, `transfer`, `item_move`, `reconcile`, `appeal`, and only for the signer |
+| `tick`, `risk` | `subject` | evaluate players due (answers the decisions made); one player's risk, step and signals |
+| `cases`, `decide`, `appeal`, `decide_appeal` | `status`; `id`, `status`, `reviewer`, `note`, `permanent`; `id`, `text`; `id`, `accept`, `reviewer`, `note` | the review queue |
+
+Settings are the `.okayac` `bot.*` lines (`AntiBotConfig::ParseLine`): `bot.enabled`, `bot.action <id> cooldown= rate=
+burst= max= after= within= stimulus= challenge= restrict= market=`, `bot.asset <id> unique= max= value=`, `bot.progress
+<key> rate= step= passive= offlineCap= tolerance=`, `bot.weight.<family>`, `bot.watchAt` ... `bot.banAt`, and the signal
+thresholds (`SignalSettings`). Written for this repository from this design; the HMAC is the engine's existing one
+(FIPS 180-4, RFC 2104). No code was copied from any other project.

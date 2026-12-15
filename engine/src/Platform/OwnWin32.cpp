@@ -75,6 +75,18 @@ int MonitorDpi(HMONITOR mon) {
     if (fn && mon && SUCCEEDED(fn(mon, 0 /* MDT_EFFECTIVE_DPI */, &x, &y)) && x) return (int)x;
     return win32disp::kBaseDpi;
 }
+// The system timer's resolution (timeBeginPeriod / timeEndPeriod in winmm.dll, looked up at run time). Windows rounds
+// Sleep and every wait with a timeout up to its timer tick, 15.6 ms by default, so a frame limiter or a painter that
+// sleeps 3 ms slept 15.6 ms and lost a display refresh. 1 ms while the backend runs (Init to Shutdown); the timer goes
+// back when the process ends whatever happens.
+bool SetTimerPeriod1ms(bool on) {
+    using Fn = UINT (WINAPI*)(UINT);
+    static HMODULE winmm = LoadLibraryW(L"winmm.dll");
+    static Fn begin = winmm ? (Fn)(void*)GetProcAddress(winmm, "timeBeginPeriod") : nullptr;
+    static Fn end = winmm ? (Fn)(void*)GetProcAddress(winmm, "timeEndPeriod") : nullptr;
+    Fn fn = on ? begin : end;
+    return fn && fn(1) == 0;   // TIMERR_NOERROR
+}
 // AdjustWindowRectEx for a given DPI: the title bar and the borders are thicker at 150 percent, so a client size of
 // 1280x720 needs a bigger outer window there. AdjustWindowRectExForDpi exists on Windows 10 1607+ (looked up at run
 // time); older systems use the plain call, which measures at the system DPI.
@@ -349,12 +361,16 @@ public:
         wc.lpszClassName = L"OkaySpacePlatformWindow";
         if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) { m_err = "RegisterClassEx failed"; return false; }
         m_inited = true;
+        m_timer1ms = SetTimerPeriod1ms(true);   // Sleep / waits to the millisecond (frame limiter, idle throttle, painter pacing)
         // A hidden message-only window receives the Raw Input reports of non-XInput pads (RIDEV_INPUTSINK: also unfocused).
         m_rawWnd = CreateWindowExW(0, L"OkaySpacePlatformWindow", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (m_rawWnd) m_raw.Register(m_rawWnd);
         return true;
     }
-    void Shutdown() override { m_pending.clear(); }
+    void Shutdown() override {
+        m_pending.clear();
+        if (m_timer1ms) { SetTimerPeriod1ms(false); m_timer1ms = false; }
+    }
     std::string LastError() const override { return m_err; }
 
     uint64_t TicksMs() override { LARGE_INTEGER n; QueryPerformanceCounter(&n); return (uint64_t)((n.QuadPart - m_t0.QuadPart) * 1000 / m_freq.QuadPart); }
@@ -1013,6 +1029,7 @@ public:
     std::map<HWND, WinWindow*> m_wins;
     std::deque<Event> m_pending;
     bool m_text = false, m_relative = false, m_cursorShown = true, m_inited = false;
+    bool m_timer1ms = false;   // SetTimerPeriod1ms(true) succeeded in Init: undone in Shutdown
     NativeMessageHook m_msgHook = nullptr;
     void* m_msgHookUser = nullptr;
     HCURSOR m_shapeCursor = nullptr;   // set by SetCursorShape; null = the window class's arrow

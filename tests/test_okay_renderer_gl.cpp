@@ -24,6 +24,9 @@
 #include "okay/Render/GLRenderer.hpp"
 #include "okay/Debug/GpuTimer.hpp"
 #include "okay/Render/Visibility.hpp"
+#include "okay/Render/LightingPresets.hpp"   // ApplyDefaultSceneLighting (the default look)
+#include "okay/Render/ModelImport.hpp"       // the default look's model pictures (OKAY_TEST_MODEL)
+#include "okay/Core/ImageWrite.hpp"
 #include "okay/Render/ShadowSetup.hpp"   // PlanShadows, shadowmath (the shadow steps)
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Components/SkinnedMesh.hpp"
@@ -3198,6 +3201,289 @@ void Round16(OkayRenderer& r, const char* shots) {
     Round16Glow(r, shots);
 }
 
+// ---- The default look (owner, 2026-12-14: "fix the renderer": a model in sunlight cast no visible shadow on the ground).
+// The editor's New 3D Scene (EditorState::NewScene3D: a 60 m ground plane, a rounded cube and a sphere standing on it, a
+// warm sun 48 degrees up, the sky gradient, light fog), seen from the Scene view's orbit camera, drawn with the switches the
+// renderer starts with (no test reductions): ray-traced sun shadows where the device can trace, the shadow maps otherwise.
+// The ground where each shape's shadow falls (the shape's centre carried along the sunlight to y = 0) must be clearly darker
+// than open ground beside it. With OKAY_TEST_SHOTS the pictures are saved as default_look_*.png. ----
+struct DefaultLookScene {
+    Scene s{"default look"};
+    GameObject* sun = nullptr;
+    Vec3 cube{-1.1f, 0.5f, 0.0f}, ball{0.9f, 0.55f, 0.4f};
+    DefaultLookScene() {
+        GameObject* ground = s.CreateGameObject("Ground");
+        auto* gm = ground->AddComponent<MeshRenderer>();
+        gm->mesh = Mesh::Plane(60.0f);
+        gm->color = Color::FromBytes(150, 154, 150);
+        gm->specular = 0.05f; gm->shininess = 16.0f; gm->groundShadow = false;
+        GameObject* c = s.CreateGameObject("Cube");
+        auto* cm = c->AddComponent<MeshRenderer>();
+        cm->mesh = Mesh::RoundedBox();
+        cm->color = Color::FromBytes(196, 128, 96);
+        cm->specular = 0.3f; cm->shininess = 40.0f;
+        c->transform->localPosition = cube;
+        GameObject* b = s.CreateGameObject("Sphere");
+        auto* bm = b->AddComponent<MeshRenderer>();
+        bm->mesh = Mesh::Sphere(0.5f, 24, 32);
+        bm->color = Color::FromBytes(150, 165, 190);
+        bm->specular = 0.7f; bm->shininess = 90.0f; bm->metallic = 0.35f; bm->reflectivity = 0.25f;
+        b->transform->localPosition = ball;
+        b->transform->localScale = Vec3{1.1f, 1.1f, 1.1f};
+        sun = ApplyDefaultSceneLighting(s)->gameObject;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+    }
+    // Where the shadow of the shape whose centre is `at` falls on the ground.
+    Vec3 ShadowOf(const Vec3& at) const {
+        const Vec3 d = sun->transform->Forward().Normalized();
+        const float t = d.y < -1e-3f ? at.y / -d.y : 0.0f;
+        return Vec3{at.x + d.x * t, 0.0f, at.z + d.z * t};
+    }
+};
+
+// The Scene view's orbit camera as the editor starts (yaw 35, pitch 22) around `target` at `dist`, 60 degrees.
+void DefaultLookView(int W, int H, const Vec3& target, float dist, Mat4& vp, Vec3& eye) {
+    const float yr = 35.0f * Mathf::Deg2Rad, pr = 22.0f * Mathf::Deg2Rad;
+    eye = target + Vec3{std::cos(pr) * std::sin(yr), std::sin(pr), std::cos(pr) * std::cos(yr)} * dist;
+    vp = Mat4::Perspective(60.0f, (float)W / (float)H, 0.1f, 1000.0f) * Mat4::LookAt(eye, target, Vec3{0, 1, 0});
+}
+
+void DefaultLook(OkayRenderer& r, const char* shots) {
+    TEST_STEP("the default look: the editor's new 3D scene with the starting switches shows the sun's shadows on the ground");
+    SceneRenderer* sc = r.Scene3D();
+    if (!sc) { std::printf("  (no scene renderer)\n"); return; }
+    // The switches a new renderer starts with, whatever the steps before left (put back at the end). The camera effects
+    // stay as they are: late in a long run llvmpipe could not make their new targets, and the renderer fell back.
+    const SceneRenderer::ScreenSettings keepScreen = sc->Screen();
+    const bool keepGi = SceneRenderer::RayTracedGI(), keepShadows = ShadowsEnabled();
+    auto restore = [&]() {
+        SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepShadows;
+        if (!r.FellBack()) sc->Screen() = keepScreen;   // (after a fall back the GPU scene renderer is gone)
+    };
+    {
+        SceneRenderer::ScreenSettings fresh;
+        fresh.camera = sc->Screen().camera;
+        sc->Screen() = fresh;
+    }
+    ShadowsEnabled() = true;
+    const bool canTrace = r.GetDevice()->GetComputeCaps().compute && sc->RayTracingReady();
+    const int W = 640, H = 400;
+    const float bg[4] = {0, 0, 0, 0};
+    DefaultLookScene d;
+    Mat4 vp; Vec3 eye;
+    DefaultLookView(W, H, Vec3{0, 0.5f, 0}, 7.0f, vp, eye);
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool traced = pass == 0;
+        if (traced && !canTrace) { std::printf("  (no ray tracing here: the traced pass not run)\n"); continue; }
+        const bool keepRt = SceneRenderer::RayTracing();
+        SceneRenderer::RayTracing() = traced;
+        std::vector<std::uint8_t> px;
+        for (int k = 0; k < 4; ++k) px = rhitest::Bytes(r.RenderScene(d.s, vp, eye, W, H, bg, nullptr, 4), W, H);
+        CHECK(!r.FellBack());
+        if (r.FellBack()) { SceneRenderer::RayTracing() = keepRt; restore(); return; }
+        const okr::FrameStats st = r.GetDevice()->LastFrame();
+        const double ms = FrameMs(r, d.s, vp, eye, W, H, 4);
+        SceneRenderer::RayTracing() = keepRt;
+        const char* name = traced ? "default_look_traced.png" : "default_look_maps.png";
+        SaveRound13Shot(shots, name, px, W, H);
+        // Each shape's shadow against open sunlit ground in front of the shapes, right of the sphere (the shadows fall to
+        // the left, away from the sun behind on the right).
+        const Vec3 open{2.2f, 0.0f, 1.2f};
+        for (int k = 0; k < 2; ++k) {
+            // (a point 0.3 m above the centre, still inside the shape: its shadow lies clear of the shape in this view)
+            const Vec3 at = (k == 0 ? d.cube : d.ball) + Vec3{0.0f, 0.3f, 0.0f};
+            const Vec3 sh = d.ShadowOf(at);
+            const double inShadow = MeanAt(px, W, H, vp, sh, 3, 2), lit = MeanAt(px, W, H, vp, open, 3, 2);
+            std::printf("  %s, the %s: ground in its shadow %.1f, open ground %.1f (%.0f%% of it)\n", traced ? "traced" : "shadow maps",
+                        k == 0 ? "cube" : "sphere", inShadow, lit, lit > 0.0 ? 100.0 * inShadow / lit : 0.0);
+            CHECK(lit > 60.0);                      // the sunlit ground is lit
+            CHECK(inShadow < lit * 0.75);           // the shadow reads: at least a quarter darker than open ground
+        }
+        std::printf("  %s: %.1f ms a frame at %d x %d (4 samples asked), %u draws, %u views\n", traced ? "traced" : "shadow maps",
+                    ms, W, H, st.draws, st.views);
+    }
+    restore();
+}
+
+// A flat w x h picture of one colour (rows top to bottom), or with `split` its top half `top` and its bottom half `rgb`.
+bool WriteTestPicture(const std::string& path, int w, int h, const std::uint8_t rgb[3], const std::uint8_t* top = nullptr) {
+    std::vector<std::uint8_t> px((std::size_t)w * h * 4, 255);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            for (int k = 0; k < 3; ++k) px[((std::size_t)y * w + x) * 4 + k] = (top && y < h / 2) ? top[k] : rgb[k];
+    return ImageWrite::WritePNG(path, w, h, 4, px.data());
+}
+
+// A 2 x 2 m quad on y = 0 facing up, its uvs spread over it (u along x, v along z), u mirrored with `mirrorU`.
+Mesh UvQuad(bool mirrorU) {
+    Mesh m;
+    m.vertices = {{-1, 0, -1}, {1, 0, -1}, {1, 0, 1}, {-1, 0, 1}};
+    m.normals = {{0, 1, 0}, {0, 1, 0}, {0, 1, 0}, {0, 1, 0}};
+    const float u0 = mirrorU ? 1.0f : 0.0f, u1 = mirrorU ? 0.0f : 1.0f;
+    m.uvs = {{u0, 0}, {u1, 0}, {u1, 1}, {u0, 1}};
+    m.triangles = {0, 2, 1, 0, 3, 2};
+    return m;
+}
+
+// The normal map's green channel: a picture whose normals all lean toward the picture's top (green above 0.5, the
+// OpenGL / Unity / Meshy convention) must light a surface more when the light comes from the side the picture's top lies
+// on. The side is found first with a colour picture (white top half, black bottom half) on the same quad. Checked on a
+// quad with plain uvs and on one whose u runs the other way (mirrored uvs, as the two halves of a character often are).
+void NormalMapGreen(OkayRenderer& r, const std::string& dir, const char* shots) {
+    TEST_STEP("the default look: a normal map's green leans the surface toward the picture's top (also on mirrored uvs)");
+    const std::uint8_t black[3] = {0, 0, 0}, white[3] = {255, 255, 255}, lean[3] = {128, 228, 180};
+    const std::string halves = dir + "/nm_halves.png", nrm = dir + "/nm_lean_up.png";
+    CHECK(WriteTestPicture(halves, 64, 64, black, white));
+    CHECK(WriteTestPicture(nrm, 64, 64, lean));
+    const int W = 160, H = 160;
+    const float bg[4] = {0, 0, 0, 1};
+    const Vec3 eye{0, 4.0f, 0.001f};
+    const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 0, -1});
+    for (int mirrored = 0; mirrored < 2; ++mirrored) {
+        // Which end (z) the picture's top lies at.
+        float topZ = 0.0f;
+        {
+            Scene s{"nm halves"};
+            GameObject* q = s.CreateGameObject("Quad");
+            auto* mr = q->AddComponent<MeshRenderer>();
+            mr->mesh = UvQuad(mirrored != 0); mr->texture = halves; mr->unlit = true;
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            std::vector<std::uint8_t> px;
+            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, bg), W, H);
+            const double far = MeanAt(px, W, H, vp, Vec3{0, 0, -0.5f}, 3, 3), near = MeanAt(px, W, H, vp, Vec3{0, 0, 0.5f}, 3, 3);
+            CHECK(std::fabs(far - near) > 100.0);
+            topZ = far > near ? -1.0f : 1.0f;
+        }
+        double lum[2] = {0, 0};   // [0] the light from the top's side, [1] from the other side
+        for (int side = 0; side < 2; ++side) {
+            Scene s{"nm lean"};
+            GameObject* q = s.CreateGameObject("Quad");
+            auto* mr = q->AddComponent<MeshRenderer>();
+            mr->mesh = UvQuad(mirrored != 0); mr->normalMap = nrm; mr->color = Color::FromBytes(200, 200, 200);
+            GameObject* sun = s.CreateGameObject("Sun");
+            auto* l = sun->AddComponent<Light>();
+            l->intensity = 1.0f; l->ambient = 0.05f; l->castShadows = false;
+            sun->transform->localRotation = Quat::Euler(30.0f, 0.0f, 0.0f);   // low, travelling along +z or -z
+            const float travel = sun->transform->Forward().z;                 // + : comes from -z
+            const bool fromTop = (travel > 0.0f) == (topZ < 0.0f);
+            if (fromTop != (side == 0)) sun->transform->localRotation = Quat::Euler(30.0f, 180.0f, 0.0f);
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            std::vector<std::uint8_t> px;
+            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, bg), W, H);
+            lum[side] = MeanAt(px, W, H, vp, Vec3{0, 0, 0}, 3, 6);
+            if (shots && side == 0) SaveRound13Shot(shots, mirrored ? "default_look_nm_mirrored.png" : "default_look_nm.png", px, W, H);
+        }
+        std::printf("  %s uvs: the picture's top at z %+.0f; lit from the top's side %.1f, from the other side %.1f\n",
+                    mirrored ? "mirrored" : "plain", topZ, lum[0], lum[1]);
+        CHECK(lum[0] > lum[1] + 20.0);
+    }
+}
+
+// Spheres of rising roughness (0.1 .. 0.9), plain (top row) and metal (bottom row), under the new scene's sun and sky: the
+// smoother a sphere, the brighter and smaller its highlight; a metal one has no diffuse. Saved as default_look_spheres.png.
+void RoughnessGrid(OkayRenderer& r, const char* shots) {
+    TEST_STEP("the default look: the highlight follows roughness (a grid of spheres)");
+    Scene s{"sphere grid"};
+    const int cols = 5;
+    std::vector<Vec3> at;
+    for (int row = 0; row < 2; ++row)
+        for (int c = 0; c < cols; ++c) {
+            GameObject* go = s.CreateGameObject("Ball");
+            auto* mr = go->AddComponent<MeshRenderer>();
+            mr->mesh = Mesh::Sphere(0.45f, 32, 48);
+            mr->color = row == 0 ? Color::FromBytes(180, 40, 40) : Color::FromBytes(230, 200, 140);
+            mr->specular = 0.5f; mr->roughness = 0.1f + 0.2f * (float)c; mr->metallic = row == 0 ? 0.0f : 1.0f;
+            go->transform->localPosition = Vec3{-2.2f + 1.1f * (float)c, 1.6f - 1.1f * (float)row, 0.0f};
+            at.push_back(go->transform->localPosition);
+        }
+    GameObject* sun = ApplyDefaultSceneLighting(s)->gameObject;
+    sun->transform->localRotation = Quat::Euler(35.0f, 160.0f, 0.0f);   // in front, a little above: the highlights face the camera
+    s.renderSettings.fog = false; s.renderSettings.vignette = 0.0f;
+    s.Start(); s.Update(0.0f); ApplySceneLight(s);
+    const int W = 800, H = 400;
+    const float bg[4] = {0, 0, 0, 0};
+    const Vec3 eye{0, 1.05f, 6.5f};
+    const Mat4 vp = Mat4::Perspective(32.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 1.05f, 0}, Vec3{0, 1, 0});
+    std::vector<std::uint8_t> px;
+    for (int k = 0; k < 4; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, bg, nullptr, 4), W, H);
+    SaveRound13Shot(shots, "default_look_spheres.png", px, W, H);
+    for (int row = 0; row < 2; ++row) {
+        double peak[cols], spread[cols];
+        std::printf("  %s spheres, brightest pixel (and the spread of the luma) by roughness 0.1 .. 0.9:", row == 0 ? "plain" : "metal");
+        for (int c = 0; c < cols; ++c) {
+            int cx = 0, cy = 0;
+            PixelAt(vp, at[(std::size_t)(row * cols + c)], W, H, cx, cy);
+            double best = 0.0;
+            for (int y = cy - 34; y <= cy + 34; ++y)
+                for (int x = cx - 34; x <= cx + 34; ++x)
+                    if (x >= 0 && y >= 0 && x < W && y < H) best = std::max(best, (double)Luma(px, ((std::size_t)y * W + x) * 4));
+            peak[c] = best;
+            spread[c] = LumaSpreadIn(px, W, H, cx - 24, cx + 24, cy - 24, cy + 24);
+            std::printf(" %.0f (%.0f)", best, spread[c]);
+        }
+        std::printf("\n");
+        if (row == 0) CHECK(peak[0] > peak[cols - 1] + 25.0);   // the smoothest plain sphere's highlight is clearly brighter
+        else CHECK(spread[0] > spread[cols - 1] + 5.0);         // a smooth metal mirrors its surroundings sharply, a rough one blurs them
+    }
+}
+
+// OKAY_TEST_MODEL=<a model file>: that model in the new scene (on a ground, the sun and sky of ApplyDefaultSceneLighting) from
+// the front and from a corner at 900 x 900, at the High level (what the editor picks on a PC with a dedicated GPU), saved as
+// default_look_model_front.png / _corner.png; and the same with the material and sky as they were before (the separate
+// roughness / metal maps dropped, roughness from the shininess, the Colour sky, hemisphere ambient) as *_before.png.
+// Pictures only (the file is never in the repository).
+void ModelPictures(OkayRenderer& r, const char* shots, const char* model) {
+    TEST_STEP("the default look: an imported model's pictures (OKAY_TEST_MODEL)");
+    for (int variant = 0; variant < 4; ++variant) {
+        const bool before = variant == 1, oldMat = variant == 1 || variant == 2, oldSky = variant == 1 || variant == 3;
+        Scene s{"model"};
+        GameObject* ground = s.CreateGameObject("Ground");
+        auto* gm = ground->AddComponent<MeshRenderer>();
+        gm->mesh = Mesh::Plane(60.0f); gm->color = Color::FromBytes(150, 154, 150); gm->groundShadow = false;
+        bool ok = false;
+        GameObject* root = ImportModelScene(s, model, &ok);
+        CHECK(ok && root);
+        if (!root) return;
+        ApplyDefaultSceneLighting(s);
+        int maps = 0;
+        for (const auto& up : s.Objects())
+            if (auto* mr = up->GetComponent<MeshRenderer>()) {
+                maps += !mr->metallicRoughnessMap.empty();
+                if (oldMat && !mr->metallicRoughnessMap.empty()) {   // the import as it was: the maps dropped
+                    mr->metallicRoughnessMap.clear(); mr->metallic = 0.0f; mr->roughness = 0.553f;
+                }
+            }
+        if (oldSky) {
+            auto& rs = s.renderSettings;
+            rs.skyMode = Scene::RenderSettings::SkyColour; rs.skySun = true; rs.skySunX = 0.34f; rs.skySunY = 0.24f;
+            rs.skySunSize = 0.045f; rs.ambientMode = Scene::RenderSettings::AmbientHemisphere;
+        } else {
+            std::printf("  %d mesh renderers took a packed metal-roughness map\n", maps);
+        }
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        Vec3 lo, hi;
+        CHECK(ModelBounds(s, root, lo, hi));
+        const Vec3 c{(lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, (lo.z + hi.z) * 0.5f};
+        const float size = std::max(hi.y - lo.y, std::max(hi.x - lo.x, hi.z - lo.z));
+        std::printf("  model bounds (%.2f %.2f %.2f) .. (%.2f %.2f %.2f)\n", lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
+        const int W = 900, H = 900;
+        const float bg[4] = {0, 0, 0, 0};
+        for (int view = 0; view < (variant < 2 ? 2 : 1); ++view) {
+            const float yaw = view == 0 ? 0.0f : 40.0f * Mathf::Deg2Rad;
+            const Vec3 eye = c + Vec3{std::sin(yaw), 0.12f, std::cos(yaw)} * (size * 1.55f);
+            const Mat4 vp = Mat4::Perspective(45.0f, 1.0f, 0.05f, 500.0f) * Mat4::LookAt(eye, c, Vec3{0, 1, 0});
+            std::vector<std::uint8_t> px;
+            for (int k = 0; k < 6; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, bg, nullptr, 4), W, H);
+            const char* tag[4] = {"", "_before", "_oldmaterial", "_oldsky"};
+            std::string name = std::string("default_look_model_") + (view == 0 ? "front" : "corner") + tag[variant] + ".png";
+            SaveRound13Shot(shots, name.c_str(), px, W, H);
+            if (!before && view == 0) std::printf("  model front: %.1f ms a frame at 900 x 900\n", FrameMs(r, s, vp, eye, W, H, 3));
+        }
+    }
+}
+
 } // namespace
 
 // The TAA steps' scene: an unlit light-grey 1 m cube turned 23 degrees, no sky, started and its (no) lights applied.
@@ -3211,6 +3497,132 @@ GameObject* TaaBoxScene(Scene& s) {
     s.renderSettings.skybox = false;
     s.Start(); s.Update(0.0f); ApplySceneLight(s);
     return q;
+}
+
+// Read-back streams (SceneRenderer::SetReadbackStream, Device::StreamCopy / StreamRead / StreamLatest): a live editor view
+// gets its picture of one frame earlier without the CPU waiting for the GPU. The unlit box's colour changes every frame,
+// so each picture says which frame it is from.
+void StreamedReadback(OkayRenderer& r) {
+    TEST_STEP("read-back streams: a live view gets its picture of the frame before, with no wait");
+    Device* dev = r.GetDevice();
+    SceneRenderer* sc = r.Scene3D();
+    CHECK(dev != nullptr && sc != nullptr);
+    if (!dev || !sc) return;
+    rhitest::BoxScene b;
+    MeshRenderer* box = b.s.Find("Box")->GetComponent<MeshRenderer>();
+    const std::size_t at = b.Pixel(Vec3{0.0f, 0.0f, 0.6f});
+    const float clear[4] = {0, 0, 0, 0};
+    auto red = [](int k) { return 40 + 20 * k; };   // frame k's box: red 40, 60, 80 ...
+    auto shoot = [&](int k, int w, int h, int stream, std::size_t pixel) {
+        box->color = Color::FromBytes((std::uint8_t)red(k), 120, 40);
+        r.SetReadbackStream(stream);
+        const std::uint32_t* px = r.RenderScene(b.s, b.vp, b.eye, w, h, clear);
+        r.SetReadbackStream(-1);
+        return px ? (int)reinterpret_cast<const std::uint8_t*>(px)[pixel * 4] : -1;
+    };
+    const std::size_t atPx = at / 4;
+    // Without a stream: each picture is this frame's, and the device runs two frames for it (the draw, then the read).
+    {
+        shoot(0, b.W, b.H, -1, atPx);   // (the first frame of a scene also makes its data pictures)
+        const std::uint64_t f0 = dev->LastFrame().frame;
+        const int got = shoot(0, b.W, b.H, -1, atPx);
+        const std::uint64_t frames = dev->LastFrame().frame - f0;
+        std::printf("  no stream: red %d (want %d), %llu device frames, waited %d\n", got, red(0), (unsigned long long)frames,
+                    (int)sc->LastStats().readBackWaited);
+        CHECK(std::abs(got - red(0)) <= 2 && sc->LastStats().readBackWaited && !sc->LastStats().readBackStreamed);
+    }
+    // Stream 0: the first frame waits for its own picture; every later one shows the frame before it.
+    for (int k = 0; k < 6; ++k) {
+        const std::uint64_t f0 = dev->LastFrame().frame;
+        const int got = shoot(k, b.W, b.H, 0, atPx);
+        const std::uint64_t frames = dev->LastFrame().frame - f0;
+        const SceneRenderer::Stats st = sc->LastStats();
+        const int want = k == 0 ? red(0) : red(k - 1);
+        std::printf("  stream frame %d: red %d (want %d), %llu device frames, streamed %d waited %d, stream reads %u, read-backs %u\n",
+                    k, got, want, (unsigned long long)frames, (int)st.readBackStreamed, (int)st.readBackWaited,
+                    dev->LastFrame().streamReads, dev->LastFrame().readbacks);
+        CHECK(std::abs(got - want) <= 2);
+        if (k == 0) CHECK(st.readBackWaited);
+        else {
+            CHECK(st.readBackStreamed && !st.readBackWaited);
+            CHECK(frames <= 2);                          // the read pass and the draw: no extra frames waiting for the copy
+            // No read queued after this frame's draws (frame 1 still counts frame 0's: the device adds a read-back's
+            // frames, which draw nothing, to the next frame that draws).
+            if (k >= 2) CHECK(dev->LastFrame().readbacks == 0);
+            CHECK(dev->LastFrame().streamReads == 1);    // the frame before's copy, queued before the draws
+        }
+    }
+    // Two views of different sizes (the Scene and the Game view): each shows its own frame before, and one read pass serves
+    // both: three device frames for the two views, not four.
+    {
+        const int W2 = 96, H2 = 64;
+        const Mat4 vp2 = Mat4::Perspective(50.0f, (float)W2 / (float)H2, 0.1f, 100.0f) * Mat4::LookAt(b.eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        const Vec4 c = vp2 * Vec4{Vec3{0.0f, 0.0f, 0.6f}, 1.0f};
+        const int sx = (int)((c.x / c.w * 0.5f + 0.5f) * W2), sy = (int)((0.5f - c.y / c.w * 0.5f) * H2);
+        const std::size_t at2 = (std::size_t)sy * W2 + (std::size_t)sx;
+        auto shoot2 = [&](int k) {
+            box->color = Color::FromBytes((std::uint8_t)red(k), 120, 40);
+            r.SetReadbackStream(1);
+            const std::uint32_t* px = r.RenderScene(b.s, vp2, b.eye, W2, H2, clear);
+            r.SetReadbackStream(-1);
+            return px ? (int)reinterpret_cast<const std::uint8_t*>(px)[at2 * 4] : -1;
+        };
+        int bad = 0;
+        std::uint64_t pairFrames = 0;
+        for (int k = 6; k < 12; ++k) {
+            const std::uint64_t f0 = dev->LastFrame().frame;
+            const int a = shoot(k, b.W, b.H, 0, atPx);
+            const std::uint32_t upA = dev->LastFrame().uploads;
+            const int g = shoot2(k);   // the second view: its own picture of the frame before (the first time: this one)
+            pairFrames = dev->LastFrame().frame - f0;
+            if (k == 11)   // (not checked: the renderer's frame pictures are shared by the views and remade at each new size)
+                std::printf("  two views of different sizes: %u and %u device uploads (buffers, textures, targets made) in their frames\n",
+                            upA, dev->LastFrame().uploads);
+            const int wantA = red(k - 1), wantG = k == 6 ? red(k) : red(k - 1);
+            if (std::abs(a - wantA) > 2 || std::abs(g - wantG) > 2) {
+                ++bad;
+                std::printf("  two views, frame %d: view 0 red %d (want %d), view 1 red %d (want %d)\n", k, a, wantA, g, wantG);
+            }
+        }
+        std::printf("  two views: %d wrong pictures in 6 frames, %llu device frames for the pair\n", bad, (unsigned long long)pairFrames);
+        CHECK(bad == 0);
+        CHECK(pairFrames <= 3);
+    }
+    // A view that has not drawn while others drew many frames starts again: it waits once instead of showing an old picture.
+    {
+        for (int k = 12; k < 40; ++k) shoot(k, b.W, b.H, 0, atPx);
+        box->color = Color::FromBytes((std::uint8_t)red(40), 120, 40);
+        r.SetReadbackStream(1);
+        r.RenderScene(b.s, b.vp, b.eye, 96, 64, clear);
+        r.SetReadbackStream(-1);
+        CHECK(sc->LastStats().readBackWaited);
+        // A new size waits once too (nothing of that size has arrived).
+        const int got = shoot(41, 64, 48, 0, 0);
+        (void)got;
+        CHECK(sc->LastStats().readBackWaited);
+        shoot(42, 64, 48, 0, 0);
+        CHECK(sc->LastStats().readBackStreamed);
+    }
+    // How long a frame takes either way (a software rasterizer here: the CPU does the GPU's work, so this shows the device
+    // frames and copies saved, not a real GPU's time).
+    {
+        const int W3 = 640, H3 = 360;
+        auto timeIt = [&](int stream) {
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int k = 0; k < 20; ++k) {
+                box->color = Color::FromBytes((std::uint8_t)red(k % 8), 120, 40);
+                r.SetReadbackStream(stream);
+                r.RenderScene(b.s, b.vp, b.eye, W3, H3, clear);
+                r.SetReadbackStream(-1);
+            }
+            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 20.0;
+        };
+        const double sync = timeIt(-1), streamed = timeIt(2);
+        std::printf("  640x360, %s: %.2f ms a frame waiting for the picture, %.2f ms with a stream\n",
+                    dev->GetCaps().rendererName.c_str(), sync, streamed);
+    }
+    dev->StreamDrop(0); dev->StreamDrop(1); dev->StreamDrop(2);
+    box->color = Color::FromBytes(200, 120, 40);
 }
 
 int main() {
@@ -3240,6 +3652,18 @@ int main() {
     std::printf("  renderer %s, %s, depth %s, origin %s, max texture %u\n", caps.rendererName.c_str(), caps.adapter.c_str(),
                 caps.homogeneousDepth ? "-1..1" : "0..1", caps.originBottomLeft ? "bottom-left" : "top-left", caps.maxTextureSize);
     const char* shots = std::getenv("OKAY_TEST_SHOTS") ? std::getenv("OKAY_TEST_SHOTS") : std::getenv("OKAY_SHOT_DIR");   // optional: save the pictures there
+    // The default look first, with the switches the renderer starts with (the editor's), before the reductions below.
+    if (std::getenv("OKAY_TEST_DEFAULT_LOOK_ONLY")) {   // the default look's steps alone (with OKAY_TEST_MODEL: that model's pictures)
+        DefaultLook(*r, shots);
+        NormalMapGreen(*r, tmpDir.Dir().generic_string(), shots);
+        RoughnessGrid(*r, shots);
+        if (const char* model = std::getenv("OKAY_TEST_MODEL"); model && *model) {
+            DisplaySettings::SetQualityForThisRun(2);   // High, as the editor picks on a PC with a dedicated GPU
+            ModelPictures(*r, shots, model);
+        }
+        r.reset();
+        TEST_MAIN_RESULT();
+    }
     // Ray tracing is on by default where the device has compute; the steps before the ray tracing ones check the shadow
     // maps and compare pictures with the old OpenGL renderer, so they take the shadow maps (the ray tracing steps below
     // turn it on and compare the two).
@@ -3274,6 +3698,11 @@ int main() {
         sc0->Screen().blendedTransparency = false; sc0->Screen().cloudMotion = false;
     }
 
+    if (std::getenv("OKAY_TEST_STREAM_ONLY")) {   // the read-back streams alone
+        StreamedReadback(*r);
+        r.reset();
+        TEST_MAIN_RESULT();
+    }
     if (std::getenv("OKAY_TEST_ROUND16_ONLY")) {   // round 16's parts alone
         Round16(*r, shots);
         r.reset();
@@ -3309,6 +3738,8 @@ int main() {
         const std::size_t corner = 0;   // top-left: sky, nothing drawn -> the clear colour (transparent)
         CHECK(okr[corner + 3] == 0);
     }
+
+    StreamedReadback(*r);
 
     TEST_STEP("the same scene against the old OpenGL renderer (the reference picture)");
     {
@@ -12101,6 +12532,10 @@ int main() {
     Round14(*r, shots);
     Round15(*r, shots);
     Round16(*r, shots);
+    // (after the steps that expect a renderer that has drawn nothing yet)
+    DefaultLook(*r, shots);
+    NormalMapGreen(*r, tmpDir.Dir().generic_string(), shots);
+    RoughnessGrid(*r, shots);
 
     TEST_STEP("every pass program bound every texture it samples, for each of its draws (Direct3D reads nothing otherwise)");
     std::printf("  draws with a sampled texture slot left unbound, over every pass program: %u\n", PassProgram::AllUnboundDraws());

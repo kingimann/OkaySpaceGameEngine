@@ -911,9 +911,19 @@ struct Builder {
                     if (isOneOf(c->prop, pbr->baseColor, pre)) { if (m.diffuseTexture < 0) m.diffuseTexture = *tex; continue; }
                     if (isOneOf(c->prop, pbr->normal, pre)) { if (m.normalTexture < 0) m.normalTexture = *tex; continue; }
                     if (isOneOf(c->prop, pbr->ao, pre)) { if (m.aoTexture < 0) m.aoTexture = *tex; continue; }
+                    if (isOneOf(c->prop, pbr->roughness, pre)) {
+                        if (m.roughnessTexture < 0) {
+                            m.roughnessTexture = *tex;
+                            m.roughnessIsGloss = pbr->useGlossinessProp && std::fabs(p.Get((pre + pbr->useGlossinessProp).c_str(), 0.0) - 1.0) < 0.5;
+                        }
+                        continue;
+                    }
+                    if (isOneOf(c->prop, pbr->metalness, pre)) { if (m.metalnessTexture < 0) m.metalnessTexture = *tex; continue; }
                 }
                 if (c->prop == "DiffuseColor" || c->prop == "Diffuse") { if (m.diffuseTexture < 0) m.diffuseTexture = *tex; }
                 else if (c->prop == "NormalMap") { if (m.normalTexture < 0) m.normalTexture = *tex; }
+                else if (c->prop == "ShininessExponent") { if (m.roughnessTexture < 0) { m.roughnessTexture = *tex; m.roughnessIsGloss = true; } }
+                else if (c->prop == "ReflectionFactor") { if (m.metalnessTexture < 0) { m.metalnessTexture = *tex; m.metalnessFromReflection = true; } }
             }
             matOfObj[id] = (int)sc.materials.size();
             sc.materials.push_back(std::move(m));

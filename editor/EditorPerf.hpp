@@ -359,4 +359,25 @@ struct FpsSummary {
     }
 };
 
+// ---------------------------------------------------------------- the Camera Preview inset
+
+/// When the Scene view's Camera Preview inset (a third view while a camera or camera rig is selected) draws again. Each
+/// view costs a whole frame of the renderer, and the inset at its own small size also makes the renderer resize its
+/// frame pictures twice more each frame, so it draws once every `every` editor frames and keeps its last picture in
+/// between; a different camera or a new inset size draws at once, so the inset never shows the wrong camera.
+struct PreviewCadence {
+    int every = 3;
+    unsigned long long key = 0;   // what the last picture showed (the camera object and the inset's size)
+    int waited = 0;               // frames since it last drew
+    bool drawn = false;
+    /// True when the inset should draw this frame. `key` names what it shows; `havePicture`: a last picture is kept.
+    bool Due(unsigned long long what, bool havePicture) {
+        if (!drawn || what != key || !havePicture || ++waited >= std::max(1, every)) {
+            drawn = true; key = what; waited = 0;
+            return true;
+        }
+        return false;
+    }
+};
+
 } // namespace okay::editor::perf

@@ -480,6 +480,7 @@ void DrawScriptDocs() {
         fapi("net_stats_top(\"wins\"|\"score\"|\"best\"|\"matches\"|\"time\", n) / net_stats_mine(stat)", "this game's leaderboard from match results");
         fapi("net_max_speed(units) / net_rate_limit(perSec)", "server: snap back too-fast moves / drop message spam");
         fapi("net_anticheat([on]) / net_anticheat_load(path) / net_violations(id)", "server: anti-cheat on/off / load an .okayac file / a player's refusals this minute");
+        fapi("net_bot_action(id, action, [amount], [place]) / net_bot_risk(id) / net_bot_event(id, family, score, [detail])", "server: anti-bot: may this player do it now (1 yes, 0 no, 2 after a challenge) / the player's risk 0-100 / report what the game saw");
         fapi("on_cheat_detected(kind, peer, detail) / on_validate_rpc(name, data, sender)", "server events (Anti-Cheat Config): return false from on_validate_rpc to refuse the RPC");
         fapi("net_hit(\"target\", \"weapon\", ox, oy, oz, dx, dy, dz)", "claim a hit on a synced object: the server checks it (position, range, walls, fire rate) and applies the damage");
         fapi("on_validate_hit(shooter, target, weapon, damage)", "server event (Anti-Cheat Config): return false to refuse a hit, or a positive number for its damage");

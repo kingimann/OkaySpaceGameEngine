@@ -22,6 +22,7 @@
 // (docs/try_it.md has the steps). The tests (tests/test_anticheat_hard.cpp) run it
 // too. Written from docs/online/anticheat.md; no outside code.
 // ---------------------------------------------------------------------------
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -67,5 +68,40 @@ bool CheatSimFlipCodeByte();
 
 /// The built-in rules the simulator's servers use.
 const char* CheatSimDefaultRules();
+
+// ---- The bot simulator (anti-bot, okay/AntiCheat/AntiBot.hpp; docs/status/anti_bot.md part D) ----------------------
+// Isolated and in-process: simulated accounts (automated farming, combat bots, macros and autoclickers, coordinated farms,
+// account factories, direct API abuse, market snipers) play next to simulated legitimate players (repetitive grinders,
+// switch-access players with and without a declared accessibility tool, key repeat, idle and offline income, fast skilled
+// players, marathon days, a family sharing one PC, a LAN party, fair traders, a school class making accounts together)
+// over simulated hours, all fed into ONE AntiBot in time order, as a server would. Nothing leaves the process; no network.
+// The report is a confusion table: per kind, how many accounts were only watched, warned or more, restricted or more, and
+// temporarily banned. A legitimate account warned or more is a false positive.
+struct BotSimOptions {
+    std::uint64_t seed = 20261214;   ///< every run with the same seed gives the same table
+    int perKind = 8;                 ///< accounts of each kind (farms and factories make groups of this size)
+    double hours = 26.0;             ///< simulated time
+    std::string rules;               ///< extra ".okayac" bot.* / enforce.* lines on top of the simulator's own
+    std::FILE* out = nullptr;        ///< print the table here (nullptr = quiet)
+};
+struct BotSimRow {
+    std::string kind;       ///< "farm_bot", "grinder", ...
+    bool bot = false;       ///< true: an automated account (a hit is a true positive)
+    int accounts = 0;
+    int watched = 0;        ///< reached at least "watch" (logged only)
+    int warned = 0;         ///< reached at least "warn" (the player is told): a detection
+    int restricted = 0;     ///< reached at least "restrict"
+    int banned = 0;         ///< a temporary ban was decided
+    double firstDetectHours = -1.0;   ///< the earliest time an account of this kind was warned (-1 = never)
+    std::string example;    ///< one account's evidence record (JSON), for the report
+};
+struct BotSimReport {
+    std::vector<BotSimRow> rows;
+    std::uint64_t events = 0;           ///< simulated events fed in
+    int legitFlagged = 0, legitAccounts = 0, botsDetected = 0, botAccounts = 0;
+    bool booksBalanced = true;          ///< AssetLedger::Audit at the end
+    std::string Table() const;          ///< the confusion table as text
+};
+BotSimReport RunBotSim(const BotSimOptions& opts);
 
 } // namespace okay

@@ -262,12 +262,16 @@ void OkayRenderer::SetDrawParticles(bool on) {
     if (m_scene) m_scene->SetDrawParticles(on);
 }
 
+void OkayRenderer::SetReadbackStream(int id) {
+    if (m_scene) m_scene->SetReadbackStream(id);
+}
+
 const std::uint32_t* OkayRenderer::RenderScene(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h,
                                                const float clear[4], const GameObject* ignore, int samples) {
     if (w <= 0 || h <= 0) return nullptr;
     const float zero[4] = {0, 0, 0, 0};
     if (!clear) clear = zero;
-    m_pixels.assign((std::size_t)w * (std::size_t)h, 0u);
+    m_pixels.resize((std::size_t)w * (std::size_t)h);   // every path below writes all of it (no clearing pass of its own)
     if (m_scene && m_device) {
         m_scene->SetDrawParticles(m_drawParticles);
         GpuTimer* timer = ActiveGpuTimer();
@@ -284,7 +288,7 @@ const std::uint32_t* OkayRenderer::RenderScene(const Scene& scene, const Mat4& v
     if (!m_soft) m_soft = std::make_unique<SoftState>();
     const std::uint32_t* px = RenderMeshesSS(m_soft->raster, m_soft->down, scene, vp, eye, w, h, 1, ignore);
     ++m_softFrames;
-    if (!px) return m_pixels.data();
+    if (!px) { std::fill(m_pixels.begin(), m_pixels.end(), 0u); return m_pixels.data(); }
     std::memcpy(m_pixels.data(), px, m_pixels.size() * 4u);
     if (clear[3] > 0.0f) {   // the software pass leaves untouched pixels transparent; put the background under them
         std::uint8_t* p = reinterpret_cast<std::uint8_t*>(m_pixels.data());

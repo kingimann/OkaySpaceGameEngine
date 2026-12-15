@@ -172,4 +172,48 @@ inline bool Verify(const std::string& m, const Signature& sig, const PublicKey& 
     return Verify(reinterpret_cast<const std::uint8_t*>(m.data()), m.size(), sig, pk);
 }
 } // namespace ed25519
+// ---- HMAC-SHA256, random bytes and a constant-time compare (the anti-bot signed requests, ActionGuard.hpp) -------------
+// Same choice as ed25519 above (and as Backend/Aws.hpp's SigV4 HMAC): libsodium's crypto_auth_hmacsha256, randombytes_buf
+// and sodium_memcmp wherever libsodium is in the build (every release: OKAY_REQUIRE_SODIUM), okay::crypto otherwise or with
+// OKAY_OWN_CRYPTO. No crypto code here; both answer the same HMAC (RFC 2104), pinned by tests/test_anticheat_bots.cpp.
+// The older anti-cheat HMAC users (AntiCheatChecks.hpp detail::HmacSha256, IncidentLog.hpp) still call okay::crypto directly.
+namespace mac {
+inline const char* Backend() { return ed25519::Backend(); }
+
+inline std::array<std::uint8_t, 32> HmacSha256(const std::uint8_t* key, std::size_t keyLen, const std::uint8_t* msg, std::size_t n) {
+    std::array<std::uint8_t, 32> out{};
+#ifdef OKAY_HAVE_SODIUM
+    if (ed25519::UseSodium()) {
+        crypto_auth_hmacsha256_state st;
+        crypto_auth_hmacsha256_init(&st, key, keyLen);
+        crypto_auth_hmacsha256_update(&st, msg, (unsigned long long)n);
+        crypto_auth_hmacsha256_final(&st, out.data());
+        sodium_memzero(&st, sizeof st);
+        return out;
+    }
+#endif
+    okay::crypto::HmacSha256Mac(out.data(), key, keyLen, msg, n);
+    return out;
+}
+inline std::array<std::uint8_t, 32> HmacSha256(const std::string& key, const std::string& msg) {
+    return HmacSha256(reinterpret_cast<const std::uint8_t*>(key.data()), key.size(),
+                      reinterpret_cast<const std::uint8_t*>(msg.data()), msg.size());
+}
+
+// Fill with bytes from the OS random source.
+inline void Random(void* p, std::size_t n) {
+#ifdef OKAY_HAVE_SODIUM
+    if (ed25519::UseSodium()) { randombytes_buf(p, n); return; }
+#endif
+    okay::crypto::RandomBytes(static_cast<std::uint8_t*>(p), n);
+}
+
+// Equal without an early exit (for MACs).
+inline bool Equal(const void* a, const void* b, std::size_t n) {
+#ifdef OKAY_HAVE_SODIUM
+    if (ed25519::UseSodium()) return sodium_memcmp(a, b, n) == 0;
+#endif
+    return okay::crypto::ConstantTimeEqual(a, b, n);
+}
+} // namespace mac
 } // namespace okayac

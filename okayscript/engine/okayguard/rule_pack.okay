@@ -548,6 +548,12 @@ function Srv(ref List<Rule> rules, string_view kind, int c, int sev, string_view
     R(ref rules, id, c, sev, if (autom) WARN else LOG, false, if (autom) 2 else 1, 120.0, desc, -1, "")
 }
 
+function Bot(ref List<Rule> rules, string_view family, int c, int sev, bool dev, string_view desc) {
+    string id = string("bot.")
+    id.Append(family)
+    R(ref rules, id, c, sev, if (dev) WARN else BAN, dev, 1, 600.0, desc, -1, "")
+}
+
 // Always present, so every detector has a rule id to report even with no pack. A pack may change any of them by using
 // the same id and may add matches.
 public function BuiltInRules() -> List<Rule> {
@@ -595,6 +601,19 @@ public function BuiltInRules() -> List<Rule> {
     Srv(ref rules, "violation", GAMEPLAY, 2, "a refused message: forged ownership, spawn or variable (server)")
     Srv(ref rules, "input_regularity", AUTOMATION, 2, "button presses far too regular for a hand (server)")
     Srv(ref rules, "macro_pattern", AUTOMATION, 3, "the same press sequence replayed with identical timing (server)")
+    // The anti-bot's signal families (AntiBot.hpp): "bot.<family>", as RulePack.hpp's BuiltInRules.
+    Bot(ref rules, "timing", AUTOMATION, 2, true, "actions far too evenly timed for a hand (anti-bot; accessibility tools can do this)")
+    Bot(ref rules, "reaction", AUTOMATION, 3, false, "reactions far too fast or too even for a person (anti-bot)")
+    Bot(ref rules, "repeat", AUTOMATION, 2, false, "the same loop of actions with near-identical loop times (anti-bot)")
+    Bot(ref rules, "endurance", AUTOMATION, 2, false, "active far longer than people play without breaks (anti-bot)")
+    Bot(ref rules, "rate", AUTOMATION, 2, false, "keeps hitting the game's rate limits and cooldowns (anti-bot)")
+    Bot(ref rules, "api", OTHER, 3, false, "requests a game client never sends: bad signatures, replays, skipped screens (anti-bot)")
+    Bot(ref rules, "economy", GAMEPLAY, 3, false, "progress or spending the game's rules cannot explain (anti-bot)")
+    Bot(ref rules, "market", AUTOMATION, 3, false, "buying or bidding faster than a person can see the offer (anti-bot)")
+    Bot(ref rules, "sync", AUTOMATION, 3, false, "several accounts acting in lock-step (anti-bot)")
+    Bot(ref rules, "flow", GAMEPLAY, 2, false, "value funnelled one way from several accounts into one (anti-bot)")
+    Bot(ref rules, "link", OTHER, 1, false, "many accounts on one device or address range, or made together (anti-bot; a lead)")
+    Bot(ref rules, "client", AUTOMATION, 1, true, "the player's own game reported automation (anti-bot; evidence only)")
     return rules
 }
 

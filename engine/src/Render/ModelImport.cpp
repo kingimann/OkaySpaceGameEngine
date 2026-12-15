@@ -14,6 +14,9 @@
 #include "okay/Core/Log.hpp"
 #include <iterator>
 #include "okay/Core/StringId.hpp"
+#include "okay/Core/ImageDecode.hpp"   // the FBX roughness / metalness pictures, packed (PackRoughMetal)
+#include "okay/Core/ImageWrite.hpp"
+#include "okay/Core/StringUtil.hpp"
 #include "okay/Core/Paths.hpp"
 #include <cstdlib>
 #include <cstring>
@@ -1318,15 +1321,25 @@ static GameObject* ImportFbxSceneGraph(Scene& scene, const std::string& path, bo
     return nullptr;
 }
 
-std::string WriteEmbeddedImage(const std::string& modelPath, int index, const std::string& ext, const unsigned char* data, std::size_t size) {
-    if (!data || size == 0) return {};
+// The cache folder of one model's pictures made at import (its embedded ones, packed maps): never beside the model.
+// "" when it cannot be made.
+static std::string ModelCacheDir(const std::string& modelPath) {
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::path abs = fs::absolute(fs::u8path(modelPath), ec);
     if (ec) abs = fs::u8path(modelPath);
     char key[17]; std::snprintf(key, sizeof key, "%016llx", (unsigned long long)StringId::HashOf(abs.lexically_normal().generic_u8string()));
     const fs::path dir = fs::u8path(Paths::Join(Paths::CacheDir(), "embedded")) / key;
-    if (!Paths::EnsureDir(dir.u8string())) return {};
+    return Paths::EnsureDir(dir.u8string()) ? dir.u8string() : std::string();
+}
+
+std::string WriteEmbeddedImage(const std::string& modelPath, int index, const std::string& ext, const unsigned char* data, std::size_t size) {
+    if (!data || size == 0) return {};
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const std::string cache = ModelCacheDir(modelPath);
+    if (cache.empty()) return {};
+    const fs::path dir = fs::u8path(cache);
     fs::path out = dir / fs::u8path(modelPath).stem(); out += "_tex" + std::to_string(index) + ext;
     bool same = false;   // the file from an earlier import, with the same bytes: kept as it is
     if (fs::file_size(out, ec) == size && !ec) {
@@ -1375,6 +1388,60 @@ std::string OwnTexturePath(const fbx::Texture* tex, const std::string& modelPath
     return {};
 }
 
+// Whether a texture's own name has `word` in it (any case): how a classic FBX slot used for a PBR map is told apart
+// (Meshy writes its roughness picture to ShininessExponent and its metalness picture to ReflectionFactor).
+bool TextureNamed(const fbx::Texture& t, const char* word) {
+    for (const std::string* s : {&t.fileName, &t.relativeFileName, &t.name})
+        if (str::LowerAscii(*s).find(word) != std::string::npos) return true;
+    return false;
+}
+
+// Separate roughness and metalness pictures (an FBX material's) packed into the one glTF-style metal-roughness picture
+// MeshRenderer::metallicRoughnessMap reads (green roughness, blue metalness), written to the model's cache folder (beside
+// its embedded pictures; never into the project). A missing picture is the constant `rough` / `metal`. `gloss`: the
+// roughness picture is glossiness (1 - it). "" when neither picture decodes. The pictures are read as data (no sRGB
+// curve), as glTF's are.
+std::string PackRoughMetal(const std::string& modelPath, const std::string& roughPath, bool gloss, const std::string& metalPath,
+                           float rough, float metal) {
+    namespace fs = std::filesystem;
+    if (roughPath.empty() && metalPath.empty()) return {};
+    const std::string cache = ModelCacheDir(modelPath);
+    if (cache.empty()) return {};
+    const fs::path from = fs::u8path(!roughPath.empty() ? roughPath : metalPath);
+    fs::path dst = fs::u8path(cache) / from.stem();
+    dst += gloss ? "_metalgloss.png" : "_metalrough.png";
+    {   // packed by an earlier import (every part of a model asks): kept while newer than both pictures
+        std::error_code ec;
+        const auto t = fs::last_write_time(dst, ec);
+        bool fresh = !ec;
+        for (const std::string* in : {&roughPath, &metalPath})
+            if (fresh && !in->empty()) { const auto ti = fs::last_write_time(fs::u8path(*in), ec); fresh = !ec && ti <= t; }
+        if (fresh) return dst.u8string();
+    }
+    DecodedImage r, m;
+    const bool haveR = !roughPath.empty() && DecodeImageFile(roughPath, r) && r.width > 0;
+    const bool haveM = !metalPath.empty() && DecodeImageFile(metalPath, m) && m.width > 0;
+    if (!haveR && !haveM) return {};
+    const DecodedImage& size = haveR ? r : m;
+    const int w = size.width, h = size.height;
+    const bool sameM = haveM && m.width == w && m.height == h;   // a metalness picture of another size is sampled nearest
+    const std::uint8_t cr = (std::uint8_t)std::lround(std::fmin(1.0f, std::fmax(0.0f, rough)) * 255.0f);
+    const std::uint8_t cm = (std::uint8_t)std::lround(std::fmin(1.0f, std::fmax(0.0f, metal)) * 255.0f);
+    std::vector<std::uint8_t> out((std::size_t)w * h * 4);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const std::size_t i = ((std::size_t)y * w + x) * 4;
+            std::uint8_t g = cr, b = cm;
+            if (haveR) g = gloss ? (std::uint8_t)(255 - r.rgba[i]) : r.rgba[i];
+            if (haveM) {
+                const std::size_t j = sameM ? i : (((std::size_t)(y * m.height / h) * m.width) + (std::size_t)(x * m.width / w)) * 4;
+                b = m.rgba[j];
+            }
+            out[i] = 255; out[i + 1] = g; out[i + 2] = b; out[i + 3] = 255;
+        }
+    return ImageWrite::WritePNG(dst.u8string(), w, h, 4, out.data()) ? dst.u8string() : std::string();
+}
+
 void ApplyOwnMaterial(MeshRenderer& mr, const fbx::Scene& sc, int matIdx, const std::string& modelPath, int serial) {
     if (matIdx < 0 || matIdx >= (int)sc.materials.size()) return;
     const fbx::Material& m = sc.materials[(std::size_t)matIdx];
@@ -1401,6 +1468,25 @@ void ApplyOwnMaterial(MeshRenderer& mr, const fbx::Scene& sc, int matIdx, const 
         mr.specular = 0.5f;        // 4 % for non-metals, as glTF (F0 = 0.08 x specular)
         mr.reflectivity = 0.0f;   // metals reflect by their F0 alone (see the glTF material above)
         mr.roughness = 1.0f - smooth;                  // read as it is by OkayRenderer (MeshRenderer::roughness)
+    }
+    // Separate roughness / metalness pictures: packed into the metal-roughness map, the factors then 1 (glTF's rule: the
+    // map's value is the material's). A classic ShininessExponent picture counts as roughness only when its name says so
+    // (else it is a glossiness picture), a ReflectionFactor picture as metalness only when its name says metal.
+    const int nt = (int)sc.textures.size();
+    const bool rTex = m.roughnessTexture >= 0 && m.roughnessTexture < nt;
+    const bool mTex = m.metalnessTexture >= 0 && m.metalnessTexture < nt &&
+                      (!m.metalnessFromReflection || TextureNamed(sc.textures[(std::size_t)m.metalnessTexture], "metal"));
+    if (rTex || mTex) {
+        const bool gloss = rTex && m.roughnessIsGloss && !TextureNamed(sc.textures[(std::size_t)m.roughnessTexture], "rough");
+        const std::string rp = rTex ? OwnTexturePath(&sc.textures[(std::size_t)m.roughnessTexture], modelPath, serial + 2000) : std::string();
+        const std::string mp = mTex ? OwnTexturePath(&sc.textures[(std::size_t)m.metalnessTexture], modelPath, serial + 3000) : std::string();
+        const float rough = m.hasRoughness ? (float)m.roughness : 0.6f, metal = m.hasMetalness ? (float)m.metalness : 0.0f;
+        const std::string packed = PackRoughMetal(modelPath, rp, gloss, mp, rough, metal);
+        if (!packed.empty()) {
+            mr.metallicRoughnessMap = packed;
+            mr.roughness = 1.0f; mr.metallic = 1.0f;
+            mr.specular = 0.5f; mr.reflectivity = 0.0f;
+        }
     }
 }
 

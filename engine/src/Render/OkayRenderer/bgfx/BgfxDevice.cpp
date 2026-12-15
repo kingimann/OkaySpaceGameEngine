@@ -409,6 +409,7 @@ public:
         if (!m_started) return;
         for (auto& p : m_programs) if (p.used) FreeProgram(p);
         for (auto& rt : m_targets) if (rt.used) FreeTarget(rt);
+        while (!m_streams.empty()) StreamDrop(m_streams.begin()->first);
         RunFrame();   // let the destroys run before shutdown
         Shutdown();
         g_deviceAlive = false;
@@ -935,6 +936,88 @@ public:
         return true;
     }
 
+    // Read-back streams (Device.hpp). A buffer is a BLIT_DST | READ_BACK texture: StreamCopy blits the picture into it in
+    // this frame's last view; StreamRead queues bgfx::read of it in a later frame whose draws are not submitted yet, so the
+    // API's copy (Map / glGetTexImage / a fence wait, run after that frame's draws) has only finished frames before it.
+    bool StreamCopy(int stream, RenderTargetHandle rt) override {
+        Target* t = TargetOf(rt);
+        if (stream < 0 || !t || !bgfx::isValid(t->color) || t->colorFormat != TextureFormat::RGBA8 || !bgfx::isValid(t->readback))
+            return false;
+        ReadbackStream& s = m_streams[stream];
+        StreamBuf* use = nullptr;
+        for (StreamBuf& b : s.bufs)   // a free buffer, else the oldest copy not yet being read (it is replaced by a newer one)
+            if (b.state == StreamBuf::Free) { use = &b; break; }
+        if (!use)
+            for (StreamBuf& b : s.bufs)
+                if (b.state == StreamBuf::Copied && (!use || b.seq < use->seq)) use = &b;
+        if (!use) return false;   // both are being read (the CPU copy has not run yet)
+        if (!bgfx::isValid(use->tex) || use->w != t->width || use->h != t->height) {
+            if (bgfx::isValid(use->tex)) bgfx::destroy(use->tex);
+            use->tex = bgfx::createTexture2D((std::uint16_t)t->width, (std::uint16_t)t->height, false, 1, bgfx::TextureFormat::RGBA8,
+                                             BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+            use->w = t->width; use->h = t->height;
+            if (!bgfx::isValid(use->tex)) { use->state = StreamBuf::Free; return false; }
+        }
+        const bgfx::ViewId copyView = (bgfx::ViewId)(m_caps.maxViews > 0 ? m_caps.maxViews - 1 : 255);   // after every drawing view
+        bgfx::TextureRegion dst, src;
+        dst.init(use->tex);
+        src.init(t->color);
+        bgfx::blit(copyView, dst, src);
+        use->state = StreamBuf::Copied;
+        use->copiedIn = m_apiFrame;   // the frame being submitted (bgfx::frame returned its number)
+        use->seq = ++s.seq;
+        return true;
+    }
+    std::uint32_t StreamRead(int stream) override {
+        auto own = m_streams.find(stream);
+        if (own == m_streams.end()) return 0;
+        bool due = false;
+        for (const StreamBuf& b : own->second.bufs) due = due || (b.state == StreamBuf::Copied && b.copiedIn < m_apiFrame);
+        if (!due) return 0;
+        std::uint32_t queued = 0;
+        for (auto& kv : m_streams)
+            for (StreamBuf& b : kv.second.bufs) {
+                if (b.state != StreamBuf::Copied || b.copiedIn >= m_apiFrame) continue;
+                b.data.resize((std::size_t)b.w * (std::size_t)b.h * 4u);
+                bgfx::TextureRegion rd;
+                rd.init(b.tex);
+                const std::uint32_t ready = bgfx::read(rd, b.data.data());
+#if BGFX_CONFIG_MULTITHREADED
+                b.arrives = ready;
+#else
+                // Single-threaded (this build): bgfx runs the read inside the bgfx::frame call that submits it, which returns
+                // ready - 1; ready itself is the multi-threaded promise, one frame later.
+                b.arrives = ready - 1;
+#endif
+                b.state = StreamBuf::Reading;
+                ++queued;
+                ++m_streamReads;
+            }
+        return queued;
+    }
+    bool StreamLatest(int stream, std::uint8_t* rgba, int w, int h) override {
+        auto it = m_streams.find(stream);
+        if (it == m_streams.end() || !rgba) return false;
+        const ReadbackStream& s = it->second;
+        if (!s.haveLatest || s.lw != w || s.lh != h) return false;
+        const std::size_t row = (std::size_t)w * 4u;
+        for (int y = 0; y < h; ++y) {   // rows top-down (OpenGL's pictures start at the bottom)
+            const int sy = m_caps.originBottomLeft ? h - 1 - y : y;
+            std::memcpy(rgba + (std::size_t)y * row, s.latest.data() + (std::size_t)sy * row, row);
+        }
+        return true;
+    }
+    void StreamDrop(int stream) override {
+        auto it = m_streams.find(stream);
+        if (it == m_streams.end()) return;
+        for (StreamBuf& b : it->second.bufs) {
+            if (b.state == StreamBuf::Reading)   // bgfx still writes it: keep the memory until that frame has run
+                m_lateReads.push_back({b.arrives, std::make_shared<std::vector<std::uint8_t>>(std::move(b.data))});
+            if (bgfx::isValid(b.tex)) bgfx::destroy(b.tex);
+        }
+        m_streams.erase(it);
+    }
+
     FrameStats LastFrame() const override { return m_last; }
     void SetProfiling(bool on) override {
         m_profiling = on;
@@ -967,6 +1050,16 @@ private:
         m_apiFrame = n;
         for (std::size_t i = 0; i < m_lateReads.size();)
             if (m_lateReads[i].first <= n) { m_lateReads[i] = m_lateReads.back(); m_lateReads.pop_back(); } else ++i;
+        for (auto& kv : m_streams)   // read-back streams: the copies that arrived become the stream's newest picture
+            for (StreamBuf& b : kv.second.bufs) {
+                if (b.state != StreamBuf::Reading || b.arrives > n) continue;
+                ReadbackStream& s = kv.second;
+                if (!s.haveLatest || b.seq > s.latestSeq) {
+                    s.latest.swap(b.data);
+                    s.lw = b.w; s.lh = b.h; s.latestSeq = b.seq; s.haveLatest = true;
+                }
+                b.state = StreamBuf::Free;
+            }
         return n;
     }
     void Shutdown() {
@@ -986,6 +1079,25 @@ private:
         std::shared_ptr<std::vector<std::uint8_t>> asyncBuf;
         std::uint32_t asyncReady = 0;
         bool asyncPending = false;
+    };
+    // A read-back stream (StreamCopy / StreamRead / StreamLatest): two buffers, so a new copy never waits for the read of
+    // the one before it.
+    struct StreamBuf {
+        enum State : std::uint8_t { Free, Copied, Reading };
+        bgfx::TextureHandle tex = BGFX_INVALID_HANDLE;
+        int w = 0, h = 0;
+        State state = Free;
+        std::uint32_t copiedIn = 0;   // the API frame whose views copied the picture in
+        std::uint32_t arrives = 0;    // the API frame after which bgfx has written `data`
+        std::uint64_t seq = 0;        // the stream's copy number (the newest arrived one is shown)
+        std::vector<std::uint8_t> data;
+    };
+    struct ReadbackStream {
+        StreamBuf bufs[2];
+        std::vector<std::uint8_t> latest;   // the newest arrived picture, in the API's row order
+        int lw = 0, lh = 0;
+        bool haveLatest = false;
+        std::uint64_t seq = 0, latestSeq = 0;
     };
     struct Program {
         bool used = false;
@@ -1047,6 +1159,7 @@ private:
             m_last.draws = m_draws; m_last.views = m_viewsUsed;
             m_last.apiFrame = apiFrame;
             m_last.uploads = m_uploads; m_last.uploadBytes = m_uploadBytes; m_last.readbacks = m_readbacks;
+            m_last.streamReads = m_streamReads;
             m_last.presents = m_presents;
             if (st) {
                 m_last.triangles = st->numPrims[bgfx::Topology::TriList] + st->numPrims[bgfx::Topology::TriStrip];
@@ -1055,7 +1168,7 @@ private:
                 const std::int64_t tex = st->textureMemoryUsed, rt = st->rtMemoryUsed;
                 m_last.textureBytes = tex >= 0 && rt >= 0 ? tex + rt : -1;
             }
-            m_uploads = 0; m_uploadBytes = 0; m_readbacks = 0; m_presents = 0;
+            m_uploads = 0; m_uploadBytes = 0; m_readbacks = 0; m_streamReads = 0; m_presents = 0;
             // Per view (bgfx's profiler): CPU submit time and the GPU time its timer query last answered.
             m_last.viewTimes.clear();
             if (m_profiling && st) {
@@ -1097,6 +1210,8 @@ private:
     std::unordered_map<std::uint16_t, std::uint16_t> m_computeRecord;   // compute buffer -> vec4s per record
     std::uint32_t m_apiFrame = 0;   // the number bgfx::frame returned last
     std::vector<std::pair<std::uint32_t, std::shared_ptr<std::vector<std::uint8_t>>>> m_lateReads;   // destroyed targets' reads in flight
+    std::unordered_map<int, ReadbackStream> m_streams;   // read-back streams by the host's id
+    std::uint32_t m_streamReads = 0;
     bool m_shared = false, m_swapChains = false, m_profiling = false;
     std::vector<bgfx::ViewId> m_touch;   // views set this frame (touched just before bgfx::frame so their clears run)
     struct DrawScissor { bgfx::ViewId view; std::uint16_t x, y, w, h, cache; };   // cache: bgfx's entry this frame, UINT16_MAX none yet

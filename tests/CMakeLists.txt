@@ -3198,6 +3198,24 @@ add_executable(test_anticheat_golden_engine test_anticheat_golden.cpp)
 target_link_libraries(test_anticheat_golden_engine PRIVATE okay::engine)   # libsodium when the build has it
 target_include_directories(test_anticheat_golden_engine PRIVATE ${CMAKE_SOURCE_DIR}/shared)
 add_test(NAME anticheat_golden_engine COMMAND test_anticheat_golden_engine)
+# OkayAntiCheat anti-bot (docs/status/anti_bot.md): the server-side core, signals, risk ladder, reviews, the JSON contract
+# and the bot simulator's confusion table (no legitimate account warned). Engine-independent: okay::crypto only.
+add_executable(test_anticheat_bots test_anticheat_bots.cpp ${CMAKE_SOURCE_DIR}/engine/src/AntiCheat/BotSim.cpp)
+target_link_libraries(test_anticheat_bots PRIVATE okay::crypto)
+target_include_directories(test_anticheat_bots PRIVATE ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/engine/include)
+add_test(NAME anticheat_bots COMMAND test_anticheat_bots)
+set_tests_properties(anticheat_bots PROPERTIES TIMEOUT 900)
+# The C interface, compiled as C and linked against okay_anticheat_sdk alone (a game server outside OkayEngine).
+add_executable(test_anticheat_sdk test_anticheat_sdk.c)
+set_source_files_properties(test_anticheat_sdk.c PROPERTIES LANGUAGE C)
+target_link_libraries(test_anticheat_sdk PRIVATE okay_anticheat_sdk)
+set_target_properties(test_anticheat_sdk PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME anticheat_sdk COMMAND test_anticheat_sdk)
+# The SDK's HMAC goes through the anti-cheat crypto wrapper (libsodium in release builds): same answer, RFC 4231, end to end.
+add_executable(test_anticheat_sdk_mac test_anticheat_sdk_mac.cpp)
+target_link_libraries(test_anticheat_sdk_mac PRIVATE okay_anticheat_sdk)
+target_include_directories(test_anticheat_sdk_mac PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+add_test(NAME anticheat_sdk_mac COMMAND test_anticheat_sdk_mac)
 # OkayAntiCheat rules database, enforcement levels, evidence log and server validation (docs/online/okay_anticheat.md 12).
 add_executable(test_anticheat_rules test_anticheat_rules.cpp)
 target_link_libraries(test_anticheat_rules PRIVATE okay::engine)

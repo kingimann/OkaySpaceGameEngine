@@ -218,6 +218,13 @@ struct Material {
     bool hasMetalness = false; double metalness = 0.0;
     int diffuseTexture = -1, normalTexture = -1;   ///< index into Scene::textures
     int aoTexture = -1;                            ///< ambient occlusion map (PBR property sets only)
+    /// The roughness map: a PBR set's roughness (or glossiness) slot, or the classic material's ShininessExponent slot.
+    /// `roughnessIsGloss`: the map is glossiness (white = smooth): a PBR set that says so; for the classic slot the importer
+    /// decides by the picture's name (ModelImport.cpp: a "roughness" picture is roughness, as Meshy writes it).
+    int roughnessTexture = -1; bool roughnessIsGloss = false;
+    /// The metalness map: a PBR set's metalness slot, or the classic material's ReflectionFactor slot (the importer takes
+    /// the latter only when the picture's name says metal).
+    int metalnessTexture = -1; bool metalnessFromReflection = false;
     /// Which property set the values came from: "" / "lambert" / "phong" for the classic FBX material, or the PBR
     /// set a modelling tool wrote ("3dsmax-physical", "3dsmax-pbr-metal-rough", "3dsmax-pbr-spec-gloss",
     /// "gltf", "openpbr"). The set is recognised the way ufbx does it (the tool's class id in the material).

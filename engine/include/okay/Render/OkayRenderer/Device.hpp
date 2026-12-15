@@ -250,7 +250,8 @@ struct FrameStats {
     std::int64_t textureBytes = -1;     ///< memory of textures and render targets as the device counts it (-1: unknown)
     std::uint32_t uploads = 0;          ///< buffers and textures created or updated during the frame
     std::uint64_t uploadBytes = 0;
-    std::uint32_t readbacks = 0;        ///< ReadRenderTarget calls
+    std::uint32_t readbacks = 0;        ///< ReadRenderTarget and StartRead calls (the CPU copy queued after the frame's draws)
+    std::uint32_t streamReads = 0;      ///< read-back stream copies queued (StreamRead: before the frame's draws, nothing waits)
     std::uint32_t presents = 0;         ///< window and host targets drawn (frames shown without a read-back)
     /// Per view, in the order the API ran them (only while SetProfiling(true)): the newest GPU times the timer queries have
     /// answered for, which may be a frame or two old (as gpuMs).
@@ -425,6 +426,23 @@ public:
     /// read); FinishRead copies it into `rgbaTopDown` (width*height*4) once it has arrived, else returns false.
     virtual bool StartRead(RenderTargetHandle rt) = 0;
     virtual bool FinishRead(RenderTargetHandle rt, std::uint8_t* rgbaTopDown) = 0;
+    /// Read-back streams: the pictures of a live view drawn every frame (an editor view), read back without the CPU waiting
+    /// for the GPU (docs/rendering/okay_renderer.md, "Read-back streams"). ReadRenderTarget queues its CPU copy after the
+    /// frame's draws, so the copy waits for all of them; a stream copies the picture on the GPU in one frame and takes the
+    /// CPU copy in a later frame, before that frame's draws, when the GPU has had time to finish it. The host then shows the
+    /// view's picture of one frame earlier.
+    /// StreamCopy: after this frame's views, copy `rt`'s colour (an RGBA8 readBack target) into a buffer of stream `stream`
+    ///   (>= 0) on the GPU. False when it cannot (not readable, or every buffer of the stream is still being read).
+    /// StreamRead: when `stream` has a copy from an earlier frame waiting, queue the CPU copies of every stream's copies from
+    ///   earlier frames (one pass for all the views of a host frame) and return how many were queued; 0 otherwise. Call it
+    ///   before submitting this frame's draws, and run Frame() right after when it queued any.
+    /// StreamLatest: the newest picture of `stream` that has arrived, if it is w x h: copied into `rgbaTopDown` rows top-down.
+    ///   False when none of that size has arrived (the first frame, a new size).
+    /// StreamDrop: forget a stream's pictures and free its buffers (a view that stopped drawing).
+    virtual bool StreamCopy(int stream, RenderTargetHandle rt) = 0;
+    virtual std::uint32_t StreamRead(int stream) = 0;
+    virtual bool StreamLatest(int stream, std::uint8_t* rgbaTopDown, int w, int h) = 0;
+    virtual void StreamDrop(int stream) = 0;
 };
 
 const char* BackendName(Backend b);

@@ -3490,6 +3490,31 @@ In this order, each behind a switch that is off until it matches the pictures, t
    needs compute and 3D textures (bgfx has both on Direct3D 11 / Vulkan / Metal / GL 4.3); the current height fog stays where
    they are missing.
 
+## Default look against Unity's default 3D scene (2026-12-15)
+
+The owner's report: a Meshy character (FBX, one Phong material with base colour, normal, roughness and metallic pictures)
+looked "so bad" next to Unity, with no visible shadow and flat light. Audit of what a new scene does by default, ours
+against Unity's documented defaults, and what changed:
+
+| Part | Unity's default 3D scene | Ours before | Ours now |
+|---|---|---|---|
+| Sun shadows | One directional light, soft shadows on | Sun casts soft shadows (PCSS, cascades or traced); every MeshRenderer casts and receives by default; ground receives. The editor picks a quality level per PC at start, and **Low turns shadows off** | Same; the shadow is seen on the ground under the cube, sphere and character (test `DefaultLook`: the shadowed ground below 0.75 of open ground; measured 59-61% with cascades, 42-43% traced). Low still turns them off |
+| Ambient | From the skybox, linear | New Scene used a colour-gradient sky with hemisphere ambient; with the procedural sky, ambient was in gamma units and the sky's HDR reflections outweighed it, so shaded sides read blue and chrome-like | New Scene uses the procedural sky and the new **Environment** ambient: irradiance from the sky cube, linear, at strength 0.3 (`ApplyDefaultSceneLighting`, `LightingPresets.hpp`; editor's New Scene calls it). At strength 1 the sky outshone the sun and cascade shadows almost vanished (88% of open ground; 0.5 gave 73%, 0.3 gives 59%, 0.2 gives 48%) |
+| Tone mapping and exposure | Tonemapping off in the built-in pipeline, Neutral/ACES in URP volumes; exposure 1 | ACES, exposure 1 | Unchanged |
+| Colour space | Linear, sRGB textures | Linear pipeline, sRGB colour pictures, linear data pictures | Unchanged |
+| Anti-aliasing | MSAA in URP's asset | Temporal AA by quality level; FXAA off | Unchanged |
+| Normal maps | Green leans toward the picture's top (OpenGL style) | Turned round on usual faces: bumps lit from the wrong side | Fixed (`lit.okayshader`; test `NormalMapGreen`) |
+| Roughness / metallic pictures | Metallic map with smoothness in alpha | Only a packed glTF-style map; separate FBX pictures dropped, so a Phong material got one flat roughness | Separate roughness/glossiness and metal pictures packed into one `_metalrough.png` at import (`ModelImport.cpp`); test `RoughnessGrid` checks highlights narrow with low roughness |
+
+Frame cost on Mesa llvmpipe (640 x 400, 4 samples, the `DefaultLook` scene): traced about 890 ms (38 draws, 124 views), cascades
+about 480 ms (35 draws, 126 views). No measurement was taken before the change; the Environment ambient adds one cube
+sample per pixel. Not seen on a real GPU or on Windows yet.
+
+Left: an FBX Phong material with no pictures keeps specular 0 from its shininess; Environment has no intensity field of its
+own (it reuses the sky tint), and its scale is not physical (0.3 is tuned by the shadow it leaves); the traced path takes its ambient
+from the traced light probes and ignores the ambient mode; the software renderer treats Environment as Sky and ignores the packed map; the Low quality
+level has no shadows, which may be what the owner saw.
+
 ## What is still not done
 
 | Item | Old path that has it | State |
@@ -3504,6 +3529,58 @@ In this order, each behind a switch that is off until it matches the pictures, t
 | Geometry streaming through the renderer (mesh upload cap, prefetch of loaded cells, memory budget) | - | **done** (stage 6 piece 1; "LOD and geometry streaming: the gaps closed"; the budget is the "Mesh memory" setting). By design an object with no LOD Group is not drawn until its mesh arrives (a few frames late under a spent cap, with its shadow, never flickering: "LOD: a level per camera", item 3). Left: a mesh outside a loaded cell is still forgotten after 300 frames unseen |
 | BC6H / BC7 decoded on the CPU (software renderer, decode fallback) | - | waits on the owner's approval of the BPTC tables (rule 19a); GPUs that sample them draw them |
 | Unused RHI SPIR-V pass code (`SpirvStage.cpp`, SurfaceShader's SPIR-V part) | - | to delete once this branch no longer changes `ParticlePass` (it still does) |
+
+## Read-back streams: the editor's views without waiting for the GPU (2026-12-15)
+
+The owner's report: 59 FPS while editing and 44 FPS in Play with one animated character. The engine's own update took
+about 0.2 ms and the panels 2-5 ms; the rest was the 3D views. Each view drew its picture and then read it back to the CPU
+(`Device::ReadRenderTarget`): bgfx queues that copy after the frame's draws and runs it in the same frame (Direct3D 11
+maps a staging texture, OpenGL reads the texture, Vulkan waits on a fence), so the CPU waited for the GPU to finish
+every view, every frame, and ran two bgfx frames per view. A frame a little over 16.7 ms then waits for the next display
+refresh (vsync), so frames alternate 16.7 / 33.3 ms: about 44 FPS.
+
+**What changed.** A live view now reads back through a stream (`SceneRenderer::SetReadbackStream`, `OkayRenderer::
+SetReadbackStream`; the device's `StreamCopy`, `StreamRead`, `StreamLatest`, `StreamDrop`), as the old Direct3D 11
+renderer's `SetReadbackStream` did:
+
+- the frame's picture is copied on the GPU into one of the stream's two read-back buffers after the frame's views
+  (nothing waits);
+- the CPU copy of that buffer is queued in a later frame, **before** that frame's draws are submitted, in a bgfx frame of
+  its own: the API's copy then waits only for work the GPU has had a whole editor frame to finish. One such pass serves
+  every view of an editor frame (the first view that finds its own copy waiting queues the copies of all streams);
+- the view shows its picture of one frame earlier. The first frame of a stream, a new size, or a stream that did not draw
+  while others drew 24 frames (or for a second) waits once for its own picture, so a view never shows an old one.
+
+The editor's Scene view, Game view, Camera Preview and emulated-device views use streams (their slot is the stream's id);
+the Animation preview, camera stacks, automation captures and every other caller still wait for their own picture.
+Bgfx frames per view: two before (draw, then the read's extra frame), one now plus one read pass per editor frame. The
+picture is still uploaded to the view's painter texture each frame (about 8 MB at 1920 x 1080); drawing straight into the
+painter's texture with no CPU copy is `OKAY_RENDERER_DIRECT=1` (Windows, Direct3D 11 painter), which stays a trial: it
+has never been run.
+
+The Camera Preview inset (a third view while a camera is selected) draws every third editor frame (`perf::PreviewCadence`,
+`editor/EditorPerf.hpp`), at once for another camera or size. Besides a whole extra frame, its small size makes the
+renderer resize its shared frame pictures twice more per editor frame (see below).
+
+On Windows the platform backend now sets the system timer to 1 ms (`timeBeginPeriod`, from `winmm.dll` at run time) while
+it runs: without it every `Sleep` and timed wait rounded up to 15.6 ms (the editor's frame limiter, the idle throttle, the
+OpenGL painter's pacing). The OpenGL painter's pacing now uses the display's exact period (16.67 ms, not 16).
+
+**Measured** (Linux, Xvfb, OpenGL on Mesa llvmpipe, a CPU rasterizer; a busy shared machine, load 7 on 4 cores).
+`okay_renderer_gl`'s step "read-back streams" (`OKAY_TEST_STREAM_ONLY=1`): each streamed frame returns exactly the frame
+before's picture (the unlit box's colour changes every frame), runs 2 bgfx frames (the read pass and the draw) and queues
+no read after its draws; two views of different sizes get their own pictures, 3 bgfx frames for the pair (4 before). The
+time of a frame did not change there (640 x 360: 18.0 ms waiting, 16.9 ms streamed, within the noise): on a CPU
+rasterizer the "GPU" work runs inside the driver calls whichever way, so the wait this removes cannot show. The editor
+(`OKAY_PERF_DUMP`, 1600 x 900 window, new project, two runs each, the old way through a temporary switch not kept):
+the `Render3D` scope was about 130-145 ms a frame either way while editing and about 200-210 either way in Play with a
+rigged character; with the camera selected (the Camera Preview inset) it went from 198 and 227 ms to 157 and 154 ms.
+**Not measured on a graphics card or on Windows**, which is where the wait was.
+
+**Not changed, found while measuring:** the renderer's frame pictures (colour, depth, the post chain's and screen
+effects' targets) are shared by all views and remade whenever the size changes (`SceneRenderer::EnsureTargets`,
+`ScreenEffects`' `EnsureFrameTarget`). Two views of different sizes (Scene and Game view, or the Camera Preview inset)
+remake them twice per editor frame. Keeping them per size is a renderer change, left for the renderer's own work.
 
 ## Deleting the old backends (stage 3): the finish line
 

@@ -473,7 +473,15 @@ void NetworkManager::Deliver(std::uint32_t from, const std::string& channel,
         }
         return;
     }
-    if (channel == "__ac/sig") return;   // a client's finding is the server's to judge, never a game message
+    if (channel == "__ac/challenge") {   // anti-bot: a verification challenge to show this player ("" = answered)
+        if (m_mode == Mode::Client && from == 0) {
+            m_acChallenge = data.substr(0, 200);
+            for (char& c : m_acChallenge) if ((unsigned char)c < 0x20 || (unsigned char)c > 0x7e) c = '?';
+            if (!m_acChallenge.empty()) OKAY_WARN("anti-cheat: ", m_acChallenge);
+        }
+        return;
+    }
+    if (channel == "__ac/sig" || channel == "__ac/answer") return;   // the server's to judge, never a game message
     if (channel == "__bld") {   // build mode: what players built, from the server
         if (m_mode == Mode::Client && from == 0) m_buildSync->OnServerMessage(data);
         return;

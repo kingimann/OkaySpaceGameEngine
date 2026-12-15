@@ -457,7 +457,7 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
             }
         } else if (token == "ambientmode") {
             int m = Scene::RenderSettings::AmbientHemisphere; float tint = 0.7f; in >> m >> tint;
-            if (m < 0 || m > 2) m = Scene::RenderSettings::AmbientHemisphere;
+            if (m < 0 || m > 3) m = Scene::RenderSettings::AmbientHemisphere;
             if (clear) { scene.renderSettings.ambientMode = m; scene.renderSettings.ambientSkyTint = tint; }
         } else if (token == "probegrid") {
             LightProbeGrid g; int en = 1; std::size_t count = 0;

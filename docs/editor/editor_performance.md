@@ -17,7 +17,8 @@ Everything here is **off by default** except the numbers you turn on yourself. S
 - FPS, average frame time, the 95th percentile (19 frames in 20 are faster than this), the worst frame and the "1% low".
 - A graph of the last 120 frames.
 - Where the frame goes, averaged over the last 30 frames, biggest first:
-  3D view render (the GPU draw, or the CPU raster; on the read-back path this includes the wait for the GPU),
+  3D view render (the GPU draw, or the CPU raster; the live views read their picture back a frame late, so this no
+  longer includes waiting for the GPU: docs/rendering/okay_renderer.md, "Read-back streams"),
   3D view upload (CPU picture to texture), viewport gizmos and overlays, panels (Hierarchy, Inspector, Project ...),
   ImGui draw lists and submit, Present (swap, GPU wait, vsync), Play mode (scripts, physics, animation), the limiter's
   own sleep, and "not timed" (reading events and waits between scopes). The parts add up to the frame time.

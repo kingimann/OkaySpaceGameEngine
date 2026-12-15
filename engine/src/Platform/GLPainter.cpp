@@ -361,10 +361,17 @@ private:
     void Pace() {   // no display sync (no swap interval): wait out the rest of a refresh period so a loop does not spin
         int hz = m_win.RefreshRateHz();
         if (hz < 20 || hz > 360) hz = 60;
-        const std::uint64_t period = 1000u / (std::uint64_t)hz;
-        const std::uint64_t now = TicksMs();
-        if (m_lastPresent != 0 && now < m_lastPresent + period) { DelayMs((std::uint32_t)(m_lastPresent + period - now)); m_lastPresent += period; }
-        else m_lastPresent = now;
+        // In the performance counter's units, so the period is the display's (16.67 ms at 60 Hz, not 16): whole milliseconds
+        // are slept (never past the refresh; the Windows backend sets the timer to 1 ms, OwnWin32 SetTimerPeriod1ms).
+        const std::uint64_t freq = PerfFrequency();
+        if (freq == 0) return;
+        const std::uint64_t period = freq / (std::uint64_t)hz;
+        const std::uint64_t now = PerfCounter();
+        if (m_lastPresent != 0 && now < m_lastPresent + period) {
+            const std::uint64_t ms = (m_lastPresent + period - now) * 1000u / freq;
+            if (ms > 0) DelayMs((std::uint32_t)ms);
+            m_lastPresent += period;
+        } else m_lastPresent = now;
     }
 
     Window& m_win;
@@ -376,7 +383,7 @@ private:
     bool m_es = false;   // OpenGL ES 3.0 (WebGL 2): GLSL ES shaders, no GL_FRAMEBUFFER_SRGB
     bool m_vsync;
     bool m_swapSynced = false;
-    std::uint64_t m_lastPresent = 0;
+    std::uint64_t m_lastPresent = 0;   // Pace: the performance counter at the last paced present
     std::string m_rendererName;
     GLuint_ m_prog = 0, m_vao = 0, m_vbo = 0, m_white = 0;
     GLint_ m_uView = -1, m_uFlip = -1, m_uTex = -1, m_uUseTex = -1;

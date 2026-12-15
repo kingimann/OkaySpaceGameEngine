@@ -104,6 +104,10 @@ public:
     /// `samples` > 1: multisampled colour pass (MSAA) on the device; the software renderer ignores it.
     const std::uint32_t* RenderScene(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h,
                                      const float clear[4], const GameObject* ignore = nullptr, int samples = 1);
+    /// Read-back stream for the next RenderScene calls (SceneRenderer::SetReadbackStream): a live view redrawn every frame
+    /// gives its own stable id (>= 0) and gets its picture of one frame earlier, without the CPU waiting for the GPU; -1
+    /// (the default) waits for each picture. The software renderer draws on the CPU and ignores it.
+    void SetReadbackStream(int id);
     /// Draw `scene` straight into a window or a host texture of w*h: no CPU read-back (the GPU keeps the frame). False when
     /// there is no GPU device, the target cannot be made, or the frame failed (then the caller uses RenderScene, which
     /// falls back to the software renderer as usual). Only on the GPU device; the software renderer has nothing to present.

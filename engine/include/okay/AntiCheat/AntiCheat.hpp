@@ -157,6 +157,10 @@ struct AntiCheatSettings {
     std::string incidentLog;
     /// Rotated evidence log files older than this many days are deleted.
     int incidentDays = 30;
+    /// Anti-bot protection (okay/AntiCheat/AntiBot.hpp): the ".okayac" lines "bot.<key> <value>" (actions, cooldowns, rate
+    /// limits, progression and economy rules, signal weights, the risk ladder). AntiBotConfig::ParseLine checks them when
+    /// the file is read; kept as "key value" text here, like enforceLines. Empty = anti-bot off.
+    std::vector<std::string> botLines;
 
     // ---- Detection engine (okay/AntiCheat/CheatDetect.hpp): behavioural detectors, a
     // risk score and graduated responses. Off unless detect.enabled; the
@@ -177,6 +181,7 @@ struct AntiCheatSettings {
     ///   enforce.enabled true | enforce.<rule id> <log|warn|block|disconnect|ban> | enforce.clientCap warn | enforce.devMode true
     ///   enforce.devAccount <id> | enforce.category.<name> <level> | enforce.banHours 24 | enforce.blockMinutes 60
     ///   rulePack <file> | incidentLog <file> | incidentDays 30
+    ///   bot.enabled true | bot.action <id> cooldown=<s> rate=<per s> burst=<n> ... | bot.asset <id> ... | bot.progress <key> ... (AntiBot.hpp)
     static bool Parse(const std::string& text, AntiCheatSettings& out, std::string* error = nullptr);
     bool LoadFile(const std::string& path, std::string* error = nullptr);
     std::string ToText() const;

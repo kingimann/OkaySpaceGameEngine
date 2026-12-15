@@ -1129,6 +1129,70 @@
    ]
   },
   {
+   "name": "automation.history",
+   "summary": "The commands run so far, newest last: who asked (mcp, chat, script, cli, editor), the command, its parameters, whether it worked and how long it took. Changes are also kept in the project's .okaylogs/automation.jsonl.",
+   "flags": [],
+   "params": [
+    {
+     "name": "limit",
+     "type": "integer",
+     "required": false,
+     "description": "How many of the newest runs (1 to 1000).",
+     "default": 50
+    },
+    {
+     "name": "caller",
+     "type": "string",
+     "required": false,
+     "description": "Only runs asked by this caller (\"mcp\", \"chat\" ...)."
+    },
+    {
+     "name": "changes_only",
+     "type": "boolean",
+     "required": false,
+     "description": "Only commands that change something.",
+     "default": false
+    },
+    {
+     "name": "failed_only",
+     "type": "boolean",
+     "required": false,
+     "description": "Only runs that failed or were refused.",
+     "default": false
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "description": "How many of the newest runs (1 to 1000).",
+      "default": 50
+     },
+     "caller": {
+      "type": "string",
+      "description": "Only runs asked by this caller (\"mcp\", \"chat\" ...)."
+     },
+     "changes_only": {
+      "type": "boolean",
+      "description": "Only commands that change something.",
+      "default": false
+     },
+     "failed_only": {
+      "type": "boolean",
+      "description": "Only runs that failed or were refused.",
+      "default": false
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{count, stopped, runs: [{time, caller, command, params, ok, error?, ms}]}",
+   "errors": [
+    "invalid_params",
+    "internal"
+   ]
+  },
+  {
    "name": "automation.host",
    "summary": "Say where commands run: the running editor or a headless host, the project, the scene, and whether the game is playing.",
    "flags": [],
@@ -1167,6 +1231,51 @@
     "additionalProperties": false
    },
    "result": "{count, commands: [{name, summary, flags}]}",
+   "errors": [
+    "invalid_params",
+    "internal"
+   ]
+  },
+  {
+   "name": "automation.resume",
+   "summary": "Lift the emergency stop. Only a person may: an AI caller (an MCP client or the editor's chat) is refused.",
+   "flags": [],
+   "params": [],
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+   },
+   "result": "{stopped}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "refused"
+   ]
+  },
+  {
+   "name": "automation.stop",
+   "summary": "Emergency stop: cancel every running long command and refuse every command that changes something, from every caller, until a person resumes (automation.resume, or Resume in the editor). Looking still works.",
+   "flags": [],
+   "params": [
+    {
+     "name": "reason",
+     "type": "string",
+     "required": false,
+     "description": "Why, shown in every refusal."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "reason": {
+      "type": "string",
+      "description": "Why, shown in every refusal."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{stopped, cancelled_jobs}",
    "errors": [
     "invalid_params",
     "internal"
@@ -25198,6 +25307,15 @@
      "name": "collideTerrain",
      "type": "Bool",
      "tooltip": "With collision on, also bounce off every Terrain in the scene (hills and slopes)",
+     "group": "Ground collision",
+     "readOnly": false,
+     "default": false
+    },
+    {
+     "name": "collideSeen",
+     "type": "Bool",
+     "label": "Collide with What the Camera Sees",
+     "tooltip": "With Collision on, particles also bounce off any surface the camera saw in the last frame or two (walls, props, characters); off the screen or hidden behind something, they pass through.",
      "group": "Ground collision",
      "readOnly": false,
      "default": false
@@ -58934,7 +59052,14 @@
     "tga",
     "gif",
     "psd",
-    "hdr"
+    "hdr",
+    "webp",
+    "svg",
+    "pnm",
+    "pbm",
+    "pgm",
+    "ppm",
+    "pam"
    ]
   },
   {
@@ -58942,9 +59067,52 @@
    "extensions": [
     "glb",
     "gltf",
+    "vrm",
     "fbx",
     "obj",
-    "dae"
+    "dae",
+    "zae",
+    "stl",
+    "ply",
+    "3ds",
+    "blend",
+    "3mf",
+    "amf",
+    "x3d",
+    "x3db",
+    "dxf",
+    "lwo",
+    "lws",
+    "lxo",
+    "off",
+    "smd",
+    "vta",
+    "md5mesh",
+    "md5camera",
+    "ms3d",
+    "ase",
+    "ask",
+    "md2",
+    "md3",
+    "mdc",
+    "irrmesh",
+    "b3d",
+    "ac",
+    "acc",
+    "ac3d",
+    "xgl",
+    "zgl",
+    "nff",
+    "enff",
+    "hmp",
+    "csm",
+    "q3o",
+    "q3s",
+    "iqm",
+    "cob",
+    "pmx",
+    "ogex",
+    "sib"
    ]
   },
   {
@@ -58985,7 +59153,8 @@
    "extensions": [
     "okayanim",
     "okayclip",
-    "bvh"
+    "bvh",
+    "md5anim"
    ]
   },
   {
@@ -59021,6 +59190,7 @@
   {
    "name": "script",
    "extensions": [
+    "okay",
     "cs",
     "lua",
     "js",
@@ -59039,14 +59209,18 @@
     "okaynav",
     "json",
     "txt",
-    "bin"
+    "bin",
+    "csv",
+    "xml"
    ]
   },
   {
    "name": "font",
    "extensions": [
     "ttf",
-    "otf"
+    "otf",
+    "ttc",
+    "fnt"
    ]
   },
   {

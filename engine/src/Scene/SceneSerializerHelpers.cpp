@@ -37,18 +37,13 @@ protected:
         return out;
     }
 };
-bool WritesRoundTripFloats(const std::ostream& o) {
-    if ((o.flags() & (std::ios_base::fixed | std::ios_base::scientific)) || o.precision() != 6 || o.width() != 0) return false;
-    const std::locale loc = o.getloc();
-    return std::has_facet<std::num_put<char>>(loc) && dynamic_cast<const RoundTripNumPut*>(&std::use_facet<std::num_put<char>>(loc)) != nullptr;
-}
-char* PutFloat(char* p, float v) {   // RoundTripNumPut::do_put for a float handed to the stream (as a double)
+char* AppendFloatText(char* p, float v) {   // RoundTripNumPut::do_put for a float handed to the stream (as a double)
     const double d = static_cast<double>(v);
     std::to_chars_result r = (static_cast<double>(static_cast<float>(d)) == d) ? std::to_chars(p, p + kMaxNumberChars, v)
                                                                                : std::to_chars(p, p + kMaxNumberChars, d);
     return r.ec == std::errc() ? r.ptr : p;   // (cannot fail: the longest float or double is 24 characters)
 }
-char* PutInt(char* p, long long v) { return std::to_chars(p, p + kMaxNumberChars, v).ptr; }
+char* AppendIntText(char* p, long long v) { return std::to_chars(p, p + kMaxNumberChars, v).ptr; }
 // TolerantLocale() (reads "nan" / "inf" as numbers) lives in okay/Core/TolerantNumbers.hpp, shared with the .okaymat reader.
 void UseRoundTripFloats(std::ostream& o) {
     // The locale is allocated once and never destroyed (a static std::locale object would be torn down at exit,

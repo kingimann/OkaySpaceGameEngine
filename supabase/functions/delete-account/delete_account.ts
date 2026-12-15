@@ -54,6 +54,7 @@ export const STEPS: Step[] = [
   // address bans (docs/sql/anticheat_bans.sql): the ban stays, the link to the admin who issued it goes
   { id: "ac_ip_bans.banned_by", kind: "anonymise", table: "ac_ip_bans", filter: eq("banned_by"), patch: { banned_by: null } },
   { id: "ac_report_servers.added_by", kind: "anonymise", table: "ac_report_servers", filter: eq("added_by"), patch: { added_by: null } },
+  { id: "ac_bot_cases.reviewer", kind: "anonymise", table: "ac_bot_cases", filter: eq("reviewer"), patch: { reviewer: null } },
   { id: "chat_word_filter.added_by", kind: "anonymise", table: "chat_word_filter", filter: eq("added_by"), patch: { added_by: null } },
   { id: "forum_section_bans.banned_by", kind: "anonymise", table: "forum_section_bans", filter: eq("banned_by"), patch: { banned_by: null } },
   // a ban outlives the moderator's account: keep the row, drop the link to who issued it
@@ -114,6 +115,9 @@ export const STEPS: Step[] = [
   { id: "parties", kind: "delete", table: "parties", filter: eq("leader") },
   { id: "game_sessions", kind: "delete", table: "game_sessions", filter: eq("host_id") },
   { id: "ac_reports.filed", kind: "delete", table: "ac_reports", filter: eq("reporter") },
+  // OkayGuard bot cases (docs/sql/anticheat_bots.sql): the cases a game server account sent go with it; a reviewer's name goes
+  // from the cases they reviewed (the subject is a hashed player key, not an account)
+  { id: "ac_bot_cases.server_user", kind: "delete", table: "ac_bot_cases", filter: eq("server_user") },
   { id: "ac_reports.about_me", kind: "delete", table: "ac_reports", filter: eq("reported") },
   // user reports (docs/sql/reports.sql): ones you filed, and ones about you or your content
   // (their snapshot holds your words, so they go with the account)

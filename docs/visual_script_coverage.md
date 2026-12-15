@@ -34,7 +34,7 @@ Escape hatches: **Get Property**, **Set Property**, **Call Method** (`Type.Metho
 
 ## Builtin parity
 
-Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. The compiler's own `__` helpers (what a tuple, an enum or a `match` turns into) are not nodes, apart from the few older ones listed below that saved graphs use. 1949 builtins are nodes.
+Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. The compiler's own `__` helpers (what a tuple, an enum or a `match` turns into) are not nodes, apart from the few older ones listed below that saved graphs use. 1952 builtins are nodes.
 
 | Builtin | Node |
 | --- | --- |
@@ -1123,6 +1123,9 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `net_anticheat_load` | `Fn.net_anticheat_load` |
 | `net_auth_token` | `Fn.net_auth_token` |
 | `net_authoritative` | `Fn.net_authoritative` |
+| `net_bot_action` | `Fn.net_bot_action` |
+| `net_bot_event` | `Fn.net_bot_event` |
+| `net_bot_risk` | `Fn.net_bot_risk` |
 | `net_browser_address` | `Fn.net_browser_address` |
 | `net_browser_busy` | `Fn.net_browser_busy` |
 | `net_browser_close` | `Fn.net_browser_close` |

@@ -15,6 +15,7 @@ print("primes:", primes)
 print("fib(25) =", fib(25))
 var counts = new Dictionary<string, int>()
 foreach (var w in "the cat and the hat and the bat".Split(" ")) {
+    if (!counts.Contains(w)) counts[w] = 0
     counts[w] += 1
 }
 foreach (var kv in counts) print(kv.Key, kv.Value)

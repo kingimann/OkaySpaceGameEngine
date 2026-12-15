@@ -3,8 +3,8 @@
 # any live database. tests/sql/supabase_stub.sql stands in for what Supabase
 # provides (auth.uid(), auth.users, the anon / authenticated / service_role
 # roles), then the prerequisites (social.sql ... admin.sql), anticheat.sql
-# twice (it must be idempotent), anticheat_bans.sql twice, anticheat_incidents.sql twice, then tests/sql/test_anticheat.sql,
-# tests/sql/test_anticheat_bans.sql and tests/sql/test_anticheat_incidents.sql.
+# twice (it must be idempotent), anticheat_bans.sql twice, anticheat_incidents.sql twice, anticheat_bots.sql twice, then tests/sql/test_anticheat.sql,
+# tests/sql/test_anticheat_bans.sql, tests/sql/test_anticheat_incidents.sql and tests/sql/test_anticheat_bots.sql.
 #
 #   OKAY_SQL_TEST_PGHOST=/var/run/postgresql OKAY_SQL_TEST_PGPORT=5432 bash tests/scripts/test_anticheat_sql.sh
 #
@@ -31,33 +31,27 @@ for f in "$REPO/tests/sql/supabase_stub.sql" "$REPO/docs/sql/social.sql" "$REPO/
          "$REPO/docs/sql/group_chats.sql" "$REPO/docs/sql/admin.sql" \
          "$REPO/docs/sql/anticheat.sql" "$REPO/docs/sql/anticheat.sql" \
          "$REPO/docs/sql/anticheat_bans.sql" "$REPO/docs/sql/anticheat_bans.sql" \
-         "$REPO/docs/sql/anticheat_incidents.sql" "$REPO/docs/sql/anticheat_incidents.sql"; do
+         "$REPO/docs/sql/anticheat_incidents.sql" "$REPO/docs/sql/anticheat_incidents.sql" \
+         "$REPO/docs/sql/anticheat_bots.sql" "$REPO/docs/sql/anticheat_bots.sql"; do
     "${PSQL[@]}" -d "$DB" -f "$f" >"$T/out" 2>&1 || { echo "FAIL: loading $(basename "$f")"; cat "$T/out"; exit 1; }
 done
-"${PSQL[@]}" -d "$DB" -f "$REPO/tests/sql/test_anticheat.sql" >"$T/out" 2>&1
-code=$?
-pass=$(grep -c 'WARNING:  PASS' "$T/out")
-fail=$(grep -c 'WARNING:  FAIL' "$T/out")
-grep 'WARNING:  FAIL\|ERROR' "$T/out"
-if [ "$code" -ne 0 ] || [ "$fail" -ne 0 ] || [ "$pass" -lt 82 ]; then
-    echo "anticheat_sql: $pass passed, $fail failed (psql exit $code)"; exit 1
-fi
+# run_part <label> <test file> <least passes>: run one test file in the database; sets $passed. Fails the script on any
+# FAIL, a psql error or too few passes.
+run_part() {
+    "${PSQL[@]}" -d "$DB" -f "$REPO/tests/sql/$2" >"$T/out" 2>&1
+    local code=$?
+    passed=$(grep -c 'WARNING:  PASS' "$T/out")
+    local failed=$(grep -c 'WARNING:  FAIL' "$T/out")
+    grep 'WARNING:  FAIL\|ERROR' "$T/out"
+    if [ "$code" -ne 0 ] || [ "$failed" -ne 0 ] || [ "$passed" -lt "$3" ]; then
+        echo "anticheat_sql$1: $passed passed, $failed failed (psql exit $code)"; exit 1
+    fi
+}
+run_part "" test_anticheat.sql 82; pass=$passed
 # Address and device bans (docs/sql/anticheat_bans.sql), in the same database.
-"${PSQL[@]}" -d "$DB" -f "$REPO/tests/sql/test_anticheat_bans.sql" >"$T/out2" 2>&1
-code2=$?
-pass2=$(grep -c 'WARNING:  PASS' "$T/out2")
-fail2=$(grep -c 'WARNING:  FAIL' "$T/out2")
-grep 'WARNING:  FAIL\|ERROR' "$T/out2"
-if [ "$code2" -ne 0 ] || [ "$fail2" -ne 0 ] || [ "$pass2" -lt 25 ]; then
-    echo "anticheat_sql (bans): $pass2 passed, $fail2 failed (psql exit $code2)"; exit 1
-fi
+run_part " (bans)" test_anticheat_bans.sql 25; pass2=$passed
 # The evidence log (docs/sql/anticheat_incidents.sql), in the same database.
-"${PSQL[@]}" -d "$DB" -f "$REPO/tests/sql/test_anticheat_incidents.sql" >"$T/out3" 2>&1
-code3=$?
-pass3=$(grep -c 'WARNING:  PASS' "$T/out3")
-fail3=$(grep -c 'WARNING:  FAIL' "$T/out3")
-grep 'WARNING:  FAIL\|ERROR' "$T/out3"
-if [ "$code3" -ne 0 ] || [ "$fail3" -ne 0 ] || [ "$pass3" -lt 16 ]; then
-    echo "anticheat_sql (incidents): $pass3 passed, $fail3 failed (psql exit $code3)"; exit 1
-fi
-echo "anticheat_sql: ok ($pass checks, $pass2 ban checks, $pass3 evidence-log checks)"
+run_part " (incidents)" test_anticheat_incidents.sql 16; pass3=$passed
+# Anti-bot review cases (docs/sql/anticheat_bots.sql), in the same database.
+run_part " (bots)" test_anticheat_bots.sql 16; pass4=$passed
+echo "anticheat_sql: ok ($pass checks, $pass2 ban checks, $pass3 evidence-log checks, $pass4 anti-bot case checks)"

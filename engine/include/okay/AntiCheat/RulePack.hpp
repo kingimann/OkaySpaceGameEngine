@@ -526,6 +526,27 @@ inline std::vector<Rule> BuiltInRules() {
         rules.push_back(R((std::string("srv.") + k.kind).c_str(), k.c, k.sev, autom ? Level::Warn : Level::Log, false,
                           autom ? 2 : 1, 120, k.desc, {}));
     }
+    // The anti-bot's signal families (AntiBot.hpp, BotSignals.hpp): "bot.<family>". AntiBot only reports one when its own
+    // ladder already asks for a warning or a ban, and takes the LOWER of its step and this policy's decision, so these rules
+    // are a ceiling a game or a pack can lower ("enforce.bot.timing warn"). Timing and client reports are dev tools here:
+    // an accessibility tool, key repeat or an input program is never enough for more than a warning.
+    struct B { const char* fam; Category c; int sev; bool dev; const char* desc; };
+    static const B bots[] = {
+        {"timing", Category::Automation, 2, true, "actions far too evenly timed for a hand (anti-bot; accessibility tools can do this)"},
+        {"reaction", Category::Automation, 3, false, "reactions far too fast or too even for a person (anti-bot)"},
+        {"repeat", Category::Automation, 2, false, "the same loop of actions with near-identical loop times (anti-bot)"},
+        {"endurance", Category::Automation, 2, false, "active far longer than people play without breaks (anti-bot)"},
+        {"rate", Category::Automation, 2, false, "keeps hitting the game's rate limits and cooldowns (anti-bot)"},
+        {"api", Category::Other, 3, false, "requests a game client never sends: bad signatures, replays, skipped screens (anti-bot)"},
+        {"economy", Category::Gameplay, 3, false, "progress or spending the game's rules cannot explain (anti-bot)"},
+        {"market", Category::Automation, 3, false, "buying or bidding faster than a person can see the offer (anti-bot)"},
+        {"sync", Category::Automation, 3, false, "several accounts acting in lock-step (anti-bot)"},
+        {"flow", Category::Gameplay, 2, false, "value funnelled one way from several accounts into one (anti-bot)"},
+        {"link", Category::Other, 1, false, "many accounts on one device or address range, or made together (anti-bot; a lead)"},
+        {"client", Category::Automation, 1, true, "the player's own game reported automation (anti-bot; evidence only)"},
+    };
+    for (const B& b : bots)
+        rules.push_back(R((std::string("bot.") + b.fam).c_str(), b.c, b.sev, b.dev ? Level::Warn : Level::Ban, b.dev, 1, 600, b.desc, {}));
     return rules;
 }
 

@@ -248,7 +248,33 @@ static void bone_idle_clip_with_pre_rotation_and_take_offset() {
     }
 }
 
+// A classic (Phong) material with pictures on ShininessExponent and ReflectionFactor, as Meshy writes its roughness and
+// metallic maps: the reader keeps both slots (the importer then decides by the pictures' names, ModelImport.cpp).
+void phong_material_keeps_its_roughness_and_reflection_pictures() {
+    std::string f = Header() + "Objects:  {\n";
+    f += "\tMaterial: 40, \"Material::Mat\", \"\" {\n\t\tShadingModel: \"phong\"\n\t\tProperties70:  {\n" +
+         P("ShininessExponent", "double", 20.0) + "\t\t}\n\t}\n";
+    const char* names[3] = {"Mat_baseColor.png", "Mat_roughness.png", "Mat_metallic.png"};
+    for (int k = 0; k < 3; ++k)
+        f += "\tTexture: " + std::to_string(50 + k) + ", \"Texture::T" + std::to_string(k) + "\", \"\" {\n\t\tFileName: \"" +
+             names[k] + "\"\n\t\tRelativeFilename: \"" + names[k] + "\"\n\t}\n";
+    f += "}\nConnections:  {\n\tC: \"OP\",50,40, \"DiffuseColor\"\n\tC: \"OP\",51,40, \"ShininessExponent\"\n"
+         "\tC: \"OP\",52,40, \"ReflectionFactor\"\n}\n";
+    Scene sc;
+    CHECK(Load(f, sc));
+    CHECK(sc.materials.size() == 1 && sc.textures.size() == 3);
+    if (sc.materials.size() != 1 || sc.textures.size() != 3) return;
+    const Material& m = sc.materials[0];
+    CHECK(m.diffuseTexture >= 0 && sc.textures[(std::size_t)m.diffuseTexture].fileName == names[0]);
+    CHECK(m.roughnessTexture >= 0 && sc.textures[(std::size_t)m.roughnessTexture].fileName == names[1]);
+    CHECK(m.roughnessIsGloss);   // the classic slot is a glossiness one until the picture's name says otherwise
+    CHECK(m.metalnessTexture >= 0 && sc.textures[(std::size_t)m.metalnessTexture].fileName == names[2]);
+    CHECK(m.metalnessFromReflection);
+    CHECK(m.hasRoughness && std::fabs(m.roughness - (1.0 - std::sqrt(20.0) * 0.1)) < 1e-9);   // the exponent still read
+}
+
 int main() {
+    RUN_SUITE("phong_material_keeps_its_roughness_and_reflection_pictures"); phong_material_keeps_its_roughness_and_reflection_pictures();
     RUN_SUITE("rotation_space_follows_rotation_active_and_the_template"); rotation_space_follows_rotation_active_and_the_template();
     RUN_SUITE("rotation_space_stays_on_when_the_file_says_nothing"); rotation_space_stays_on_when_the_file_says_nothing();
     RUN_SUITE("inherit_types_rrss_and_rrs"); inherit_types_rrss_and_rrs();

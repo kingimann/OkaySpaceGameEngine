@@ -506,7 +506,11 @@ fragment {
         vec3 T = v_tangent - N * dot(N, v_tangent);
         if (length(T) > 0.00001) {
             T = normalize(T);
-            vec3 B = cross(N, T);
+            // Green leans toward the picture's top (the OpenGL / glTF / Unity convention). Our v runs down the picture, so
+            // that is the way v shrinks: cross(N, T) on a face laid out as usual (the vertex colour's alpha 0, ExpandMesh),
+            // turned round on a face whose uvs are mirrored (alpha 1, the way v grows), so a mirrored half of a model is
+            // not lit from the wrong side.
+            vec3 B = cross(N, T) * (v_color.a > 0.5 ? -1.0 : 1.0);
             vec3 pn = T * tn.x + B * tn.y + N * tn.z;
             if (length(pn) > 0.00001) N = normalize(pn);
         }
@@ -1142,6 +1146,12 @@ fragment {
                 }
             }
             amb = pa;
+        } else if (u_env.x > 0.5 && u_env.z < 0.0) {
+            // The Environment ambient mode: the sky's own irradiance for this normal (the environment cube's level
+            // u_env.w, linear light, the same light the reflections show) times its strength, as Unity's skybox
+            // ambient. Shadowed sides take the sky's colour and brightness instead of a small flat level.
+            amb = sampleLevel(envMap, N, u_env.w).rgb * -u_env.z;
+            if (!lin) amb = pow(max(amb, vec3(0.0)), vec3(1.0 / 2.2));
         } else if (u_env.x > 0.5 && u_env.z > 0.0) {
             // The sky's irradiance for this normal (the environment cube's level u_env.w) around the scene's ambient level,
             // as Lighting's Sky mode tints the hemisphere (SceneAmbientColors: level + (sky colour - mean) x tint), in the

@@ -230,5 +230,21 @@ int main() {
         for (int i = 0; i < 2000; ++i) any = any || !off.Add(f, 100.0).empty();
         CHECK(!any);
     }
+    RUN_SUITE("the Camera Preview inset draws every few frames, and at once for another camera or size");
+    {
+        perf::PreviewCadence c;   // every 3 frames
+        int drawn = 0;
+        for (int f = 0; f < 30; ++f) drawn += c.Due(7, true) ? 1 : 0;
+        CHECK(drawn == 10);                 // frames 0, 3, 6 ...: a third of the frames
+        CHECK(c.Due(8, true));              // another camera (or size): at once
+        CHECK(!c.Due(8, true));
+        CHECK(c.Due(8, false));             // no picture kept (the texture went away): at once
+        perf::PreviewCadence first;
+        CHECK(first.Due(7, true));          // the first frame always draws
+        perf::PreviewCadence every1; every1.every = 1;
+        bool all = true;
+        for (int f = 0; f < 5; ++f) all = all && every1.Due(7, true);
+        CHECK(all);
+    }
     TEST_MAIN_RESULT();
 }

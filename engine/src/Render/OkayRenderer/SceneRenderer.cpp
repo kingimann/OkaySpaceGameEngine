@@ -2967,9 +2967,31 @@ SamplerDesc SceneRenderer::SamplerFor(TextureHandle t, bool pixel) const { retur
 
 bool SceneRenderer::Render(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, const float clear[4],
                            const GameObject* ignore, std::uint8_t* rgbaTopDown, int samples) {
+    ++m_renderCalls;
+    const int stream = m_readStream;
+    if (stream >= 0) {
+        // A stream that has not drawn for a while (another view drew many frames since, or a second went by) would show a
+        // picture from back then: it starts again and this frame waits for its own picture.
+        const auto now = std::chrono::steady_clock::now();
+        auto seen = m_streamUse.find(stream);
+        if (seen != m_streamUse.end() &&
+            (m_renderCalls - seen->second.call > 24 || now - seen->second.at > std::chrono::seconds(1)))
+            m_dev.StreamDrop(stream);
+        m_streamUse[stream] = StreamUse{m_renderCalls, now};
+        // The CPU copies of the pictures the views copied in earlier frames, queued before this frame's draws: they wait
+        // only for frames the GPU has had time to finish.
+        if (m_dev.StreamRead(stream) > 0) m_dev.Frame();
+    }
     RenderTargetHandle picture;
     if (!Draw(scene, vp, eye, w, h, clear, ignore, samples, picture)) return false;
+    if (stream >= 0 && m_dev.StreamCopy(stream, picture)) {
+        m_dev.Frame();   // draw this frame and copy its picture on the GPU; nothing waits
+        if (m_dev.Failed()) { m_error = m_dev.LastError(); return false; }
+        if (m_dev.StreamLatest(stream, rgbaTopDown, w, h)) { m_stats.readBackStreamed = true; return true; }
+        // Nothing of this size has arrived yet (the stream's first frame, a new size): wait for this frame's picture once.
+    }
     // Draw and copy the picture back (the device runs the frames this takes).
+    m_stats.readBackWaited = true;
     if (!m_dev.ReadRenderTarget(picture, rgbaTopDown)) { m_error = m_dev.LastError(); return false; }
     if (m_dev.Failed()) { m_error = m_dev.LastError(); return false; }
     return true;
@@ -3595,9 +3617,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const float frameU[4] = {rs.tonemap && !m_bakingLightProbe ? 1.0f : 0.0f, hdr ? 1.0f : 0.0f, sky.enabled ? 1.0f : 0.0f, m_sssFrame ? 1.0f : 0.0f};
     const float ambSkyU[4] = {ambSky.x, ambSky.y, ambSky.z, 0}, ambGroundU[4] = {ambGround.x, ambGround.y, ambGround.z, 0};
     // The environment atlas (lit.okayshader u_env*): on, its last level, the Sky ambient mode's tint for the irradiance.
+    // z: the Sky mode's tint (> 0), or the Environment mode's strength as a negative number (the sky's own irradiance).
     const bool skyAmbient = rs.ambientMode == Scene::RenderSettings::AmbientSky;
-    const float envU[4] = {envOn ? 1.0f : 0.0f, (float)(CubePrefilter::kSpecLevels - 1),
-                           (envOn && skyAmbient) ? std::max(rs.ambientSkyTint, 0.0f) : 0.0f, (float)EnvironmentLight::kIrradianceLevel};
+    const bool envAmbient = rs.ambientMode == Scene::RenderSettings::AmbientEnvironment;
+    const float envZ = !envOn ? 0.0f : skyAmbient ? std::max(rs.ambientSkyTint, 0.0f)
+                     : envAmbient ? -std::max(rs.ambientSkyTint, 0.0001f) : 0.0f;
+    const float envU[4] = {envOn ? 1.0f : 0.0f, (float)(CubePrefilter::kSpecLevels - 1), envZ, (float)EnvironmentLight::kIrradianceLevel};
     const TextureHandle envTex = envOn ? m_env.Cube() : m_env.BlackCube();
     float ldTable[4], ldMasks[4], ldProbes[4];
     m_lightData.Rects(ldTable, ldMasks, ldProbes);

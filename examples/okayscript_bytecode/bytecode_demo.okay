@@ -42,6 +42,6 @@ print(log)
 
 var counts = new Dictionary<string, int>()
 foreach (var word in ["moon", "star", "moon", "sun", "moon"]) {
-    counts[word] = (counts[word] ?? 0) + 1
+    counts[word] = (counts.Contains(word) ? counts[word] : 0) + 1
 }
 print(counts, 9007199254740993L + 1)

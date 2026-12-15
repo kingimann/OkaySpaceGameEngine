@@ -22,6 +22,7 @@
 #include "okay/Scene/PrefabTools.hpp"
 #include "okay/Scene/EnsureCamera.hpp"
 #include "okay/Components/Light.hpp"
+#include "okay/Render/LightingPresets.hpp"   // ApplyDefaultSceneLighting (New 3D Scene)
 #include <map>
 #include <set>
 #include <filesystem>
@@ -677,35 +678,8 @@ void EditorState::NewScene3D() {
         AddFittedBoxCollider(ball);
     }
 
-    // ---- Sun: warm directional key light at a cinematic angle ----
-    GameObject* light = m_scene.CreateGameObject("Sun");
-    {
-        auto* L = light->AddComponent<Light>();
-        L->type = Light::Type::Directional;
-        L->useTemperature = true; L->temperature = 5600.0f;   // warm daylight
-        L->color = Light::KelvinToColor(5600.0f);
-        L->intensity = 1.15f;
-        L->ambient = 0.30f;
-        L->ambientColor = Color::FromBytes(150, 175, 210);    // sky-blue fill in shadow
-        light->transform->localRotation = Quat::Euler({48, -35, 0});
-    }
-
-    // ---- Scene lighting/atmosphere: rich sky, aligned sun disc, gentle fog ----
-    auto& rs = m_scene.renderSettings;
-    rs.skybox     = true;
-    rs.skyTop     = Color::FromBytes(74, 128, 208);     // deeper zenith blue
-    rs.skyHorizon = Color::FromBytes(196, 214, 232);    // pale haze at the horizon
-    rs.skyBottom  = Color::FromBytes(150, 150, 152);    // ground-ish under the horizon
-    rs.skyHorizonPos = 0.52f;
-    rs.ambient    = 0.22f;
-    rs.skySun     = true;                               // a soft sun disc + glow in the sky
-    rs.skySunX = 0.34f; rs.skySunY = 0.24f; rs.skySunSize = 0.045f;
-    rs.skySunColor = Color::FromBytes(255, 244, 214);
-    rs.fog = true;                                      // subtle depth haze (hides the far edge)
-    rs.fogColor = Color::FromBytes(200, 216, 230);
-    rs.fogStart = 35.0f; rs.fogEnd = 110.0f;
-    rs.tonemap = true;                                 // filmic (already the default)
-    rs.vignette = 0.12f;                               // gentle focus
+    // ---- Sun, sky, ambient light and look: Unity's default 3D scene as the baseline (one shared definition) ----
+    okay::ApplyDefaultSceneLighting(m_scene);
 
     // Shadows + sky reflections look best on; leave them at their global on-defaults.
 

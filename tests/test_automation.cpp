@@ -2818,7 +2818,7 @@ void TestScriptCoding(Driver& d, const TempDir& tmp) {
     CHECK(r.ok && r.data.Get("attached")->boolean && r.data.Get("compiles")->boolean && d.ed.UndoDepth() == undo1 + 1);
     GameObject* cube = d.ed.scene().Find("Cube");
     ScriptComponent* sc = cube ? cube->GetComponent<ScriptComponent>() : nullptr;
-    CHECK(sc && sc->Path() == file && sc->Source().find("turn_by") != std::string::npos && sc->fields["speed"] == "180");
+    CHECK(sc && fs::u8path(sc->Path()).lexically_normal() == fs::u8path(file).lexically_normal() && sc->Source().find("turn_by") != std::string::npos && sc->fields["speed"] == "180");
     r = automation::Commands().Run(d.host, "script.attach", Value::Obj().Set("object", Value::Str("Cube")).Set("file", Value::Str(file)));
     CHECK(r.ok && !r.data.Get("attached")->boolean && cube->GetComponents<ScriptComponent>().size() == 1);
     // play.test: Play, two seconds, a click on the cube, the cube read back, Stop.
@@ -2854,7 +2854,7 @@ void TestScriptCoding(Driver& d, const TempDir& tmp) {
     CHECK(r.ok && !r.data.Get("compiles")->boolean && d.ed.scene().Find("Cube")->GetComponent<ScriptComponent>()->Source().find("turn_by") != std::string::npos);
     CHECK(d.Run("undo.undo").ok);
     // Bad input.
-    CHECK(d.Run("script.read", R"({"file":"/no/such/dir/x.okay"})").error.code == "not_found");
+    CHECK(automation::Commands().Run(d.host, "script.read", Value::Obj().Set("file", Value::Str(tmp.Sub("no/such/dir/x.okay")))).error.code == "not_found");   // a full path on every system (on Windows "/no/.." has no drive)
     CHECK(automation::Commands().Run(d.host, "script.write", J(R"({"file":"Relative.okay","source":"x"})")).error.code == "invalid_params");   // no project: a full path only
     CHECK(d.Run("play.test", R"({"frames":5,"clicks":[{"object":"Cube","frame":9}]})").error.code == "invalid_params");
 }

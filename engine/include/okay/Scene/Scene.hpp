@@ -502,10 +502,12 @@ public:
         // How the ambient (indirect) light varies with surface direction:
         // 0 Flat = one colour everywhere; 1 Hemisphere = brighter on up-facing,
         // darker on down-facing surfaces (the default look); 2 Sky = up-facing
-        // surfaces take the sky colours and down-facing ones the ground colour.
-        enum AmbientMode { AmbientFlat = 0, AmbientHemisphere = 1, AmbientSky = 2 };
+        // surfaces take the sky colours and down-facing ones the ground colour; 3 Environment = the light the sky itself
+        // gives (its irradiance from the environment cube, the same light the reflections show), as Unity's
+        // "Environment Lighting: Skybox" (a new 3D scene's default; renderers without the cube use Sky).
+        enum AmbientMode { AmbientFlat = 0, AmbientHemisphere = 1, AmbientSky = 2, AmbientEnvironment = 3 };
         int   ambientMode = AmbientHemisphere;
-        float ambientSkyTint = 0.7f;    // Sky mode: how strongly the sky colours tint (0..1.5)
+        float ambientSkyTint = 0.7f;    // Sky mode: how strongly the sky colours tint (0..1.5); Environment: its strength
         // Auto brightness: lights set to real-world units (lux, lumens) are scaled so the scene's brightest light
         // shows as "fully lit", like an eye or camera adapting. Off = a fixed reference (a bright overcast day).
         bool  autoBrightness = true;

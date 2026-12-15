@@ -1082,7 +1082,8 @@ bool ComputeDirectionalShadowVP(const Scene& scene, const Mat4& camVp, const Vec
 inline void SceneAmbientColors(const Scene::RenderSettings& rs, const Vec3& amb, Vec3& sky, Vec3& ground) {
     auto cl = [](float v) { return v < 0.0f ? 0.0f : v; };
     if (rs.ambientMode == Scene::RenderSettings::AmbientFlat) { sky = ground = amb; return; }
-    if (rs.ambientMode != Scene::RenderSettings::AmbientSky) {
+    // (Environment: the GPU renderer reads the sky's irradiance itself; everything else shades it as Sky)
+    if (rs.ambientMode != Scene::RenderSettings::AmbientSky && rs.ambientMode != Scene::RenderSettings::AmbientEnvironment) {
         sky = amb * 1.15f; ground = amb * 0.55f; return;
     }
     Vec3 top, hor, grdC;

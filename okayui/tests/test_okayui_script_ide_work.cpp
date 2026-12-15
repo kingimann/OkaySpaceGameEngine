@@ -115,7 +115,7 @@ int main() {
         const std::size_t kb = (big.size() + 1023) / 1024;
         if (r) { CHECK(r->total == kb); CHECK(r->done == 0); CHECK(r->unit == "KB"); }
         std::vector<std::size_t> readCounts, lineCounts;
-        double worst = 0.0;
+        double worst = 0.0, total = 0.0;
         int frames = 0;
         for (int guard = 0; guard < 100000; ++guard) {
             const auto w = app.Work();
@@ -126,7 +126,9 @@ int main() {
             if (c) { lineCounts.push_back(c->done); CHECK(c->total == lines); CHECK(c->unit == "lines"); }
             const auto t = std::chrono::steady_clock::now();
             sim.Frame(ui);
-            worst = std::max(worst, Ms(t));
+            const double ms = Ms(t);
+            worst = std::max(worst, ms);
+            total += ms;
             ++frames;
         }
         CHECK(readCounts.size() > 3);   // spread over frames, not one
@@ -139,7 +141,9 @@ int main() {
         CHECK(!lineCounts.empty() && lineCounts.front() == 0);
         CHECK(app.ActivePath().find("Huge.okay") != std::string::npos);   // ...and now it is open
         CHECK(app.ActiveText() == big);
-        CHECK(worst < 250.0);   // no frame was blocked by the whole job (the work's slice is 2 ms; drawing a frame is the rest)
+        // no frame was blocked by the whole job (the work's slice is 2 ms; drawing a frame is the rest). A busy shared CI machine can
+        // stall one frame past 250 ms (main, 2026-12-15); a frame that did the whole job would also hold most of the total time
+        CHECK(worst < 250.0 || worst < 0.5 * total);
         std::cout << "  large file: " << frames << " frames, read counts " << readCounts.size() << ", line counts "
                   << lineCounts.size() << ", slowest frame " << worst << " ms\n";
     }

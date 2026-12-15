@@ -24,6 +24,8 @@
 #include <unordered_set>
 #include <vector>
 
+namespace okayac { class AntiBot; struct RuleFinding; struct Decision; }   // okay/AntiCheat/ (NetworkManagerEnforce.cpp)
+
 namespace okay {
 
 class Transform;
@@ -876,6 +878,26 @@ public:
     /// Client: send a finding of this game's own detectors (okay/AntiCheat/ClientDetectors.hpp) to the server: a rule id
     /// and minimal evidence (no paths, names or lists; at most 300 characters). Evidence only: the server decides.
     void ReportAntiCheatSignal(const std::string& rule, const std::string& evidence);
+    // ---- Anti-bot protection (okay/AntiCheat/AntiBot.hpp; NetworkManagerEnforce.cpp). Server only. The .okayac "bot.*"
+    //      lines configure it; its findings ("bot.<signal>") go through the same enforcement policy and evidence log.
+    /// The server's anti-bot (made on first use, configured from anticheat.settings.botLines). Game code registers its
+    /// own actions, progression, transactions and suspicious events on it with BotSubject(peer) as the subject.
+    okayac::AntiBot& Bots();
+    /// The subject the anti-bot knows a player by: the account id from the player's ticket, else its address.
+    std::string BotSubject(std::uint32_t peer) const { return IdentOfPeer(peer); }
+    /// Ask whether this player may do `action` now (cooldowns, rate limits, restrictions, challenges) and record it in
+    /// the player's behaviour profile. 1 = allowed, 0 = refused, 2 = refused until the player answers a challenge
+    /// (the challenge text goes to the player on "__ac/challenge"; the answer comes back on "__ac/answer").
+    int BotAction(std::uint32_t peer, const std::string& action, double amount = 1.0, const std::string& target = std::string());
+    /// The player's anti-bot risk (0-100; 0 when the anti-bot is off or the player unknown).
+    double BotRisk(std::uint32_t peer);
+    /// Report what the game itself saw about this player: `family` is one of timing, reaction, repeat, endurance, rate,
+    /// api, economy, market, sync, flow, link; `score` 0-1. Evidence only: the anti-bot's ladder decides. False when
+    /// the family is unknown or the player is not known.
+    bool BotEvent(std::uint32_t peer, const std::string& family, double score, const std::string& detail);
+    /// Client: the verification challenge the server's anti-bot sent ("" = none; the game shows it), and the answer.
+    const std::string& AntiCheatChallenge() const { return m_acChallenge; }
+    void AnswerAntiCheatChallenge(const std::string& answer);
     /// Client: the last warning the server's anti-cheat sent this player ("" = none), and how many there were.
     const std::string& AntiCheatWarning() const { return m_acWarning; }
     int AntiCheatWarnings() const { return m_acWarnings; }
@@ -1618,6 +1640,10 @@ private:
     std::function<void(const AntiCheatDecision&)> m_acDecisionHandler;
     std::string m_acWarning;
     int m_acWarnings = 0;
+    std::string m_acChallenge;                     // client: the anti-bot challenge to show ("" = none)
+    void AcBotAnswer(std::uint32_t peer, const std::string& data);   // server: "__ac/answer"
+    void AcBotTick();                                                // server: the anti-bot's findings and measures
+    void AcRecord(std::uint32_t peer, const std::string& ident, const okayac::RuleFinding& f, const okayac::Decision& d);
     AcEnforceState& AcEnforce();
     void AcEnforceFinding(std::uint32_t peer, const std::string& rule, bool fromClient, const std::string& evidence);
     void AcClientSignal(std::uint32_t peer, const std::string& data);

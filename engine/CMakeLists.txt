@@ -725,12 +725,13 @@ set_source_files_properties(src/Core/BuildInfo.cpp PROPERTIES COMPILE_DEFINITION
 # and runs its clock heartbeat (okay/AntiCheat/AntiCheatChecks.hpp); the dedicated server
 # files anti-cheat kicks with #270's request builder (okay/AntiCheat/AntiCheatBackend.hpp);
 # the relay makes its hello cookies with HmacSha256 (okay/AntiCheat/AntiCheatChecks.hpp); the cheat simulator makes
-# made-up device ids with okayac::DeviceId (okay/AntiCheat/AntiCheatHardware.hpp).
+# made-up device ids with okayac::DeviceId (okay/AntiCheat/AntiCheatHardware.hpp); the bot simulator runs the anti-bot
+# (okay/AntiCheat/AntiBot.hpp).
 # Those headers include the updater's file helpers (shared/OfficialGame.hpp), hence shared/.
 set_source_files_properties(src/Net/NetworkManager.cpp src/AntiCheat/ClockCheck.cpp src/AntiCheat/CheatSim.cpp src/Net/DedicatedServer.cpp
                             src/Net/RelayServer.cpp src/Net/NetworkManagerSync.cpp src/Net/NetworkManagerAuthority.cpp
                             src/Net/NetworkManagerServer.cpp src/Net/NetworkManagerClient.cpp src/Net/NetworkManagerEnforce.cpp
-                            src/AntiCheat/AntiCheat.cpp PROPERTIES
+                            src/AntiCheat/AntiCheat.cpp src/AntiCheat/BotSim.cpp PROPERTIES
     INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../shared)
 
 target_compile_features(okay_engine PUBLIC cxx_std_17)
@@ -863,6 +864,9 @@ elseif(OKAY_USE_SODIUM)
             target_link_libraries(okay_engine PUBLIC "${_sodium_a}")
             target_compile_definitions(okay_engine PUBLIC SODIUM_STATIC=1)  # static .a on Windows
             set(_okay_sodium TRUE)
+            set(_okay_sodium_inc "${OKAY_SODIUM_PREFIX}/include")
+            set(_okay_sodium_link "${_sodium_a}")
+            set(_okay_sodium_defs SODIUM_STATIC=1)
         elseif(OKAY_REQUIRE_SODIUM)
             message(FATAL_ERROR "OKAY_REQUIRE_SODIUM=ON but OKAY_SODIUM_PREFIX=${OKAY_SODIUM_PREFIX} does not hold lib/libsodium.a and include/sodium.h "
                                 "(libsodium.a exists: ${_sodium_a_exists}; sodium.h exists: ${_sodium_h_exists}). A release must not build without libsodium")
@@ -875,6 +879,9 @@ elseif(OKAY_USE_SODIUM)
                 target_include_directories(okay_engine SYSTEM PRIVATE ${SODIUM_INCLUDE_DIRS})
                 target_link_libraries(okay_engine PUBLIC ${SODIUM_LIBRARIES})
                 set(_okay_sodium TRUE)
+                set(_okay_sodium_inc ${SODIUM_INCLUDE_DIRS})
+                set(_okay_sodium_link ${SODIUM_LIBRARIES})
+                set(_okay_sodium_defs "")
             endif()
         endif()
     endif()
@@ -1049,6 +1056,7 @@ add_library(okay_anticheat OBJECT
     src/AntiCheat/CheatDetect.cpp
     src/AntiCheat/AntiCheatLog.cpp
     src/AntiCheat/CheatSim.cpp
+    src/AntiCheat/BotSim.cpp
     src/AntiCheat/ClockCheck.cpp)
 target_include_directories(okay_anticheat PRIVATE $<TARGET_PROPERTY:okay_engine,INCLUDE_DIRECTORIES>)
 target_compile_definitions(okay_anticheat PRIVATE $<TARGET_PROPERTY:okay_engine,COMPILE_DEFINITIONS>)
@@ -1063,6 +1071,20 @@ target_link_libraries(okay_engine PRIVATE okay_anticheat)
 if(OKAY_AC_RULES_KEYS)
     target_compile_definitions(okay_engine PUBLIC OKAY_AC_RULES_KEYS="${OKAY_AC_RULES_KEYS}")   # (okay_anticheat copies okay_engine's definitions)
 endif()
+# OkayAntiCheat's C interface (okay/AntiCheat/okay_anticheat.h, docs/online/okay_anticheat.md 7.1 and 13): the anti-bot for
+# game servers outside OkayEngine. A wrapper over the same engine-independent headers; links only okay::crypto.
+add_library(okay_anticheat_sdk STATIC src/AntiCheat/AntiCheatSdk.cpp)
+target_include_directories(okay_anticheat_sdk PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+target_link_libraries(okay_anticheat_sdk PUBLIC okay::crypto)
+# Rule 18: the SDK's HMAC and random bytes go through AntiCheatCrypto.hpp (mac::), so it takes libsodium exactly as the
+# engine does (OKAY_USE_SODIUM / OKAY_SODIUM_PREFIX; OKAY_REQUIRE_SODIUM refuses a release without it). PUBLIC, so a
+# program that links the SDK and includes the anti-cheat headers compiles them the same way (one answer, no ODR split).
+if(_okay_sodium)
+    target_include_directories(okay_anticheat_sdk SYSTEM PUBLIC ${_okay_sodium_inc})
+    target_link_libraries(okay_anticheat_sdk PUBLIC ${_okay_sodium_link})
+    target_compile_definitions(okay_anticheat_sdk PUBLIC OKAY_HAVE_SODIUM ${_okay_sodium_defs})
+endif()
+target_compile_features(okay_anticheat_sdk PRIVATE cxx_std_17)
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/okay_anticheat_includes.txt"
      CONTENT "$<JOIN:$<TARGET_PROPERTY:okay_anticheat,INCLUDE_DIRECTORIES>,\n>\n")
 

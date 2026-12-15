@@ -1058,6 +1058,7 @@ inline const VsRule kBuiltinRules[] = {
     {"net_server_name", "Multiplayer", "Online Rooms & Invites"}, {"net_room", "Multiplayer", "Online Rooms & Invites"},
     {"net_anticheat*", "Server Security", ""}, {"net_budget", "Server Security", ""},
     {"net_rate_limit", "Server Security", ""}, {"net_violations", "Server Security", ""},
+    {"net_bot_*", "Server Security", ""},
     {"net_kick", "Server Security", ""}, {"net_was_kicked", "Server Security", ""},
     {"net_authoritative", "Server Security", ""}, {"net_encrypt*", "Server Security", ""},
     {"net_auth_token", "Server Security", ""}, {"net_hit", "Server Security", ""},

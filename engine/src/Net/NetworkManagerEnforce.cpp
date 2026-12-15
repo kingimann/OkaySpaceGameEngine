@@ -6,8 +6,13 @@
 //   * warn: a "__ac/warn" message to that player; block: refused at the next join for enforce.blockMinutes;
 //     disconnect: a kick; ban: a temporary ban on the server's ban list (24 h at most), then a kick.
 // Every decision is one record in the evidence log (okay/AntiCheat/IncidentLog.hpp) with the player's salted tag only.
+// The anti-bot (okay/AntiCheat/AntiBot.hpp, configured by the .okayac "bot.*" lines) shares the policy and the log: its
+// findings are "bot.<family>" rules, its warnings and bans are carried out here like the others, and its verification
+// challenges go to the player on "__ac/challenge" (the answer comes back on "__ac/answer").
 // Written for OkayAntiCheat from the design document; no outside code.
 #include "okay/Net/NetworkManager.hpp"
+#include "okay/AntiCheat/AntiBot.hpp"
+#include "okay/AntiCheat/AntiCheatAdminTools.hpp"   // FileBotCase
 #include "okay/AntiCheat/Enforcement.hpp"
 #include "okay/AntiCheat/IncidentLog.hpp"
 #include "okay/AntiCheat/RulePack.hpp"
@@ -30,6 +35,10 @@ struct NetworkManager::AcEnforceState {
     struct Rate { double windowStart = -1e9; int n = 0; };
     std::unordered_map<std::uint32_t, Rate> sigRate;
     std::vector<std::string> appliedThresholds;   // the pack's behaviour thresholds applied to detect.* (for the log)
+    okayac::AntiBot bots;                         // anti-bot: uses `policy` (UsePolicy) and the same log
+    std::string botKey;                           // the bot.* lines it was configured from
+    std::unordered_map<std::string, std::uint32_t> botPeers;   // subject -> the peer that last acted as it
+    double botTicked = -1e9;
 };
 
 namespace {
@@ -44,6 +53,20 @@ NetworkManager::AcEnforceState& NetworkManager::AcEnforce() {
     const AntiCheatSettings& s = anticheat.settings;
     std::string key = s.rulePack + "\n" + s.incidentLog + "\n" + std::to_string(s.incidentDays) + "\n" + m_acRuleKeys + "\n";
     for (const auto& l : s.enforceLines) key += l + "\n";
+    // The anti-bot (its own key: its lines change without reloading the rule pack).
+    std::string bkey;
+    for (const auto& l : s.botLines) bkey += l + "\n";
+    if (bkey != st.botKey || !st.store) {
+        st.botKey = bkey;
+        okayac::AntiBotConfig bc;
+        for (const auto& l : s.botLines) {
+            const std::size_t sp = l.find(' ');
+            std::string err;
+            if (!bc.ParseLine(l.substr(0, sp), sp == std::string::npos ? std::string() : l.substr(sp + 1), &err)) OKAY_WARN("anti-cheat: ", err);
+        }
+        st.bots.Configure(bc);
+        st.bots.UsePolicy(&st.policy);
+    }
     if (key == st.configKey && st.store) return st;
     st.configKey = key;
     // Enforcement settings (already checked when the .okayac file was read).
@@ -123,6 +146,11 @@ void NetworkManager::AcEnforceFinding(std::uint32_t peer, const std::string& rul
     f.evidence = evidence;
     f.serverConfirmed = anticheat.DetectOn() && anticheat.detector.Action(peer) >= DetectAction::Flag;
     const okayac::Decision d = st.policy.Decide(f);
+    AcRecord(peer, ident, f, d);
+}
+
+void NetworkManager::AcRecord(std::uint32_t peer, const std::string& ident, const okayac::RuleFinding& f, const okayac::Decision& d) {
+    AcEnforceState& st = AcEnforce();
     if (st.log || m_acIncidentSink) {
         AcFilesSync();
         okayac::Incident inc = okayac::MakeIncident(f, d, m_audit.Tag(ident));
@@ -158,9 +186,101 @@ void NetworkManager::AcClientSignal(std::uint32_t peer, const std::string& data)
     AcEnforceFinding(peer, rule, true, ev);
 }
 
+okayac::AntiBot& NetworkManager::Bots() {
+    AcEnforceState& st = AcEnforce();
+    if (!st.bots.onDecision) {
+        st.bots.onDecision = [this](const okayac::BotDecision& bd) {
+            AcEnforceState& s2 = AcEnforce();
+            auto it = s2.botPeers.find(bd.subject);
+            okayac::RuleFinding f = bd.finding;
+            f.evidence = bd.evidence.substr(0, kMaxEvidence);   // the log keeps a short form; the review case keeps it whole
+            okayac::Decision d = bd.decision;
+            d.level = bd.level;
+            AcRecord(it == s2.botPeers.end() ? 0u : it->second, bd.subject, f, d);
+        };
+        st.bots.onChallenge = [this](const std::string& subject, const std::string& text) {
+            AcEnforceState& s2 = AcEnforce();
+            auto it = s2.botPeers.find(subject);
+            if (it != s2.botPeers.end()) SendReliableTo(it->second, "__ac/challenge", text);
+        };
+        // Review cases go to the backend (docs/sql/anticheat_bots.sql) with the players' salted tags only.
+        st.bots.Reviews().onChanged = [this](const okayac::ReviewCase& c) {
+            if (!m_acIncidentSink) return;
+            okayac::backend::Request q;
+            std::string err;
+            if (okayac::backend::FileBotCase(c, std::string(), anticheat.settings.ticketAudience,
+                                             [this](const std::string& s) { return m_audit.Tag(s); }, q, &err))
+                m_acIncidentSink(q.path, q.method, q.body, q.header);
+            else
+                OKAY_WARN("anti-cheat: review case not sent: ", err);
+        };
+        st.bots.onLifted = [this](const std::string& subject) {
+            AcFilesSync();
+            if (m_banList.Remove(subject)) {
+                std::string err;
+                if (!m_banList.Save(&err)) OKAY_ERROR("anti-cheat: ", err);
+                AcAudit("unban", subject, "anti-bot review lifted the measures");
+            }
+            m_kickBans.erase(subject);
+        };
+    }
+    return st.bots;
+}
+
+int NetworkManager::BotAction(std::uint32_t peer, const std::string& action, double amount, const std::string& target) {
+    if (m_mode != Mode::Server || !anticheat.settings.enabled) return 1;
+    const std::string ident = IdentOfPeer(peer);
+    if (ident.empty()) return 1;
+    okayac::AntiBot& b = Bots();
+    if (!b.Enabled()) return 1;
+    AcEnforceState& st = AcEnforce();
+    if (st.botPeers.size() > 65536) st.botPeers.clear();
+    st.botPeers[ident] = peer;
+    const okayac::BotVerdict v = b.Act(ident, action, amount, anticheat.Clock(), target);
+    if (v.Allowed()) return 1;
+    return v.refusal == okayac::Refusal::ChallengePending ? 2 : 0;
+}
+
+double NetworkManager::BotRisk(std::uint32_t peer) {
+    const std::string who = IdentOfPeer(peer);
+    return who.empty() ? 0.0 : Bots().RiskOf(who);
+}
+
+bool NetworkManager::BotEvent(std::uint32_t peer, const std::string& family, double score, const std::string& detail) {
+    okayac::Family f{};
+    if (!okayac::FamilyFromName(family, f) || f == okayac::Family::Client) return false;   // the client family is the client's own
+    const std::string who = IdentOfPeer(peer);
+    if (who.empty() || !(score >= 0.0)) return false;
+    Bots().Report(who, f, std::min(1.0, score), false, detail.empty() ? std::string("reported by the game") : detail.substr(0, 200), anticheat.Clock());
+    return true;
+}
+
+void NetworkManager::AcBotAnswer(std::uint32_t peer, const std::string& data) {
+    if (m_mode != Mode::Server || !anticheat.settings.enabled) return;
+    const std::string ident = IdentOfPeer(peer);
+    if (ident.empty() || data.size() > 32) return;
+    if (Bots().AnswerChallenge(ident, data, anticheat.Clock())) SendReliableTo(peer, "__ac/challenge", std::string());   // cleared
+}
+
+void NetworkManager::AcBotTick() {
+    AcEnforceState& st = AcEnforce();
+    okayac::AntiBot& b = Bots();
+    const double now = anticheat.Clock();
+    if (!b.Enabled() || now - st.botTicked < 1.0) return;
+    st.botTicked = now;
+    b.Tick(now);
+}
+
+void NetworkManager::AnswerAntiCheatChallenge(const std::string& answer) {
+    if (m_mode != Mode::Client || !m_joined) return;
+    SendReliable("__ac/answer", answer.substr(0, 32));
+    m_acChallenge.clear();
+}
+
 void NetworkManager::AcEnforceTick() {
     if (m_mode != Mode::Server || !anticheat.settings.enabled) return;
     AcEnforceState& st = AcEnforce();
+    AcBotTick();
     if (!anticheat.detector.onEnforce) {
         anticheat.detector.onEnforce = [this](std::uint32_t peer, const Evidence& e) {
             AcEnforceFinding(peer, std::string("srv.") + DetectKindName(e.kind), false, EvidenceBundle::Scrub(e.detail, 160));

@@ -1205,6 +1205,14 @@ std::string LightCamHandleLabel(GameObject* go, oked::gizmo::HandleKind k) {
     }
     return b;
 }
+
+// The Camera Preview inset (slot 2) draws again only every few frames, or at once for another camera or a new size
+// (perf::PreviewCadence); in between the Scene view shows its last picture (g_view3DTex[2]).
+bool PreviewInsetDue(const GameObject* cam, int w, int h) {
+    static okay::editor::perf::PreviewCadence cadence;
+    const unsigned long long key = (unsigned long long)(std::uintptr_t)cam * 1000003ull ^ ((unsigned long long)w << 16) ^ (unsigned long long)h;
+    return cadence.Due(key, g_view3DTex[2] != nullptr);
+}
 } // namespace
 
 void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canvasSize,
@@ -2401,9 +2409,10 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
                                                    (int)(bg.b * 255), 255));
             Mat4 cvp = pc->ProjectionMatrix(pw / ph) * pc->ViewMatrix();
             Vec3 ceye = ed.selected()->transform->Position();
-            if (okay::ui2d::Tex ptex = Render3DTexture(ed.scene(), cvp, ceye,
-                                                    (int)pw, (int)ph, 2, pc->ignoreObject))
-                dl->AddImage((ImTextureID)ptex, pmin, pmax);
+            // Drawn again every few frames (or at once for another camera or size); the last picture in between.
+            okay::ui2d::Tex ptex = PreviewInsetDue(ed.selected(), (int)pw, (int)ph)
+                ? Render3DTexture(ed.scene(), cvp, ceye, (int)pw, (int)ph, 2, pc->ignoreObject) : g_view3DTex[2];
+            if (ptex) dl->AddImage((ImTextureID)ptex, pmin, pmax);
             dl->AddRect(pmin, pmax, IM_COL32(255, 255, 255, 180));
             dl->AddText(ImVec2(pmin.x + 4, pmin.y - 16), IM_COL32(220, 220, 230, 255),
                         "Camera Preview");
@@ -2422,8 +2431,9 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
             dl->AddRectFilled(pmin, pmax, IM_COL32(49, 77, 121, 255));
             const Mat4 view = (Mat4::Translate(ppos) * Mat4::Rotate(prot)).Inverse();
             const Mat4 cvp = Mat4::Perspective(Mathf::Clamp(pv->fieldOfView, 5.0f, 170.0f), pw / ph, 0.3f, 4000.0f) * view;
-            if (okay::ui2d::Tex ptex = Render3DTexture(ed.scene(), cvp, ppos, (int)pw, (int)ph, 2, nullptr))
-                dl->AddImage((ImTextureID)ptex, pmin, pmax);
+            okay::ui2d::Tex ptex = PreviewInsetDue(ed.selected(), (int)pw, (int)ph)
+                ? Render3DTexture(ed.scene(), cvp, ppos, (int)pw, (int)ph, 2, nullptr) : g_view3DTex[2];
+            if (ptex) dl->AddImage((ImTextureID)ptex, pmin, pmax);
             dl->AddRect(pmin, pmax, IM_COL32(255, 255, 255, 180));
             dl->AddText(ImVec2(pmin.x + 4, pmin.y - 16), IM_COL32(220, 220, 230, 255), "Camera Preview (this rig)");
             if (pv->useZones) {   // the dead zone (green) and soft zone (orange) drawn on the picture itself

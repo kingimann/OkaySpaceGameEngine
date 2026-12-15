@@ -134,21 +134,25 @@ inline std::uint64_t EKey(int a, int b) { return a < b ? ((std::uint64_t)(std::u
 }
 
 MeshDistance::MeshDistance(const Mesh& mesh) : impl(new Impl) {
-    // Corners welded by exact place, then pieces joined by shared edges.
-    std::unordered_map<std::uint64_t, int> at;
+    // Corners welded by place, to the same 1e-5 grid as Mesh::Topology (so a solid that Topology calls closed is closed here too:
+    // a UV sphere's seam corners differ by about 1e-7, and an open piece takes the slow winding-number side test for every point),
+    // then pieces joined by shared edges. A welded corner keeps the first corner's exact place.
     std::vector<int> id(mesh.vertices.size());
     std::vector<Vec3> P;
     auto key = [](const Vec3& v) {
-        std::uint32_t a, b, c;
-        std::memcpy(&a, &v.x, 4); std::memcpy(&b, &v.y, 4); std::memcpy(&c, &v.z, 4);
-        return ((std::uint64_t)a * 0x9E3779B97F4A7C15ull) ^ ((std::uint64_t)b * 0xC2B2AE3D27D4EB4Full) ^ ((std::uint64_t)c * 0x165667B19E3779F9ull);
+        const auto q = [](float f) { return (std::uint64_t)(std::int64_t)std::lround((double)f * 1e5); };
+        return (q(v.x) * 0x9E3779B97F4A7C15ull) ^ (q(v.y) * 0xC2B2AE3D27D4EB4Full) ^ (q(v.z) * 0x165667B19E3779F9ull);
+    };
+    auto sameCell = [](const Vec3& a, const Vec3& b) {
+        return std::lround((double)a.x * 1e5) == std::lround((double)b.x * 1e5) && std::lround((double)a.y * 1e5) == std::lround((double)b.y * 1e5) &&
+               std::lround((double)a.z * 1e5) == std::lround((double)b.z * 1e5);
     };
     std::unordered_map<std::uint64_t, std::vector<int>> byKey;
     for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
         const Vec3& v = mesh.vertices[i];
         auto& list = byKey[key(v)];
         int found = -1;
-        for (int j : list) if (P[(std::size_t)j] == v) { found = j; break; }
+        for (int j : list) if (sameCell(P[(std::size_t)j], v)) { found = j; break; }
         if (found < 0) { found = (int)P.size(); P.push_back(v); list.push_back(found); }
         id[i] = found;
     }

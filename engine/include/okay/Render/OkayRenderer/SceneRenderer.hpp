@@ -118,6 +118,13 @@ public:
     bool Render(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h, const float clear[4],
                 const GameObject* ignore, std::uint8_t* rgbaTopDown, int samples = 1);
 
+    /// Read-back stream for Render (Device::StreamCopy): a live view drawn every frame gives a stable id (>= 0, one per
+    /// view) and Render then returns that view's picture of one frame earlier instead of making the CPU wait for the GPU to
+    /// finish this one. The first frame, a new size, or a view that has not drawn for a while waits once, as without a
+    /// stream. -1 (the default): every Render waits for its own picture (one-off pictures, captures).
+    void SetReadbackStream(int id) { m_readStream = id < 0 ? -1 : id; }
+    int ReadbackStream() const { return m_readStream; }
+
     /// Draw into `display` (a window or host target, Device::CreateWindowTarget / CreateHostTarget) of w*h without a
     /// read-back: the finished picture is copied in by one full-screen pass and the device's frame runs. `flipRows`: the
     /// copy turns the picture upside down (a host texture whose rows start at the top on an OpenGL device).
@@ -133,6 +140,9 @@ public:
     bool DrawParticles() const { return m_drawParticles; }
 
     struct Stats {
+        // ---- the read-back (Render; SetReadbackStream) ----
+        bool readBackStreamed = false;     ///< Render gave the stream's picture of an earlier frame: the CPU did not wait
+        bool readBackWaited = false;       ///< Render waited for this frame's picture (no stream, or none of its size yet)
         std::uint32_t items = 0;           ///< visible items drawn in the colour pass
         std::uint32_t shadowCasters = 0;   ///< draws in the shadow views
         std::uint32_t casterList = 0;      ///< the frame's shadow casters (GatherCasters: the scene is walked once a frame)
@@ -804,6 +814,10 @@ private:
     bool m_tHdr = false, m_tOut = false;
     int m_tSamples = 1;
     RenderTargetHandle m_out;                 // the post chain's display picture (RGBA8, read back)
+    int m_readStream = -1;                    // SetReadbackStream
+    struct StreamUse { std::uint64_t call = 0; std::chrono::steady_clock::time_point at{}; };
+    std::unordered_map<int, StreamUse> m_streamUse;   // each read-back stream's last Render (an idle one is dropped)
+    std::uint64_t m_renderCalls = 0;          // Render calls so far
     RenderTargetHandle m_depthRt;             // linear depth (half size) for AO / depth of field
     RenderTargetHandle m_occRt;               // the occluders' distance (kOccW x kOccH), read back without waiting
     bool m_occReading = false;                // a read-back of m_occRt is under way

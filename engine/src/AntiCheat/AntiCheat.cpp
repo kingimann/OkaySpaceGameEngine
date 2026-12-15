@@ -1,6 +1,7 @@
 #include "okay/AntiCheat/AntiCheat.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Net/SessionTicket.hpp"
+#include "okay/AntiCheat/AntiBot.hpp"       // AntiBotConfig::ParseLine (bot.* keys)
 #include "okay/AntiCheat/Enforcement.hpp"   // EnforcementConfig::ParseLine (enforce.* keys)
 #include "okay/Core/NumberParse.hpp"         // numbers read the same on every platform (not the C runtime's strtof)
 #include <algorithm>
@@ -136,6 +137,12 @@ bool AntiCheatSettings::Parse(const std::string& text, AntiCheatSettings& out, s
             if (!check.ParseLine(key.substr(8), val, &e)) return fail(e);
             s.enforceLines.push_back(key.substr(8) + " " + val);
         }
+        else if (key.rfind("bot.", 0) == 0) {
+            okayac::AntiBotConfig check;
+            std::string e;
+            if (!check.ParseLine(key.substr(4), val, &e)) return fail(e);
+            s.botLines.push_back(key.substr(4) + " " + val);
+        }
         else if (key == "rulePack") { if (val.empty()) return fail("rulePack needs a file"); s.rulePack = val; }
         else if (key == "incidentLog") { s.incidentLog = val; }
         else if (key == "incidentDays") { if (!ParseInt(val, s.incidentDays)) return fail("incidentDays needs a whole number of days >= 0"); }
@@ -196,6 +203,7 @@ std::string AntiCheatSettings::ToText() const {
         if (banHours != bd.banHours) o << "banHours " << banHours << "\n";
         if (banOnRequest != bd.banOnRequest) o << "banOnRequest " << (banOnRequest ? "true" : "false") << "\n";
         for (const auto& l : enforceLines) o << "enforce." << l << "\n";
+        for (const auto& l : botLines) o << "bot." << l << "\n";
         if (!rulePack.empty()) o << "rulePack " << rulePack << "\n";
         if (!incidentLog.empty()) o << "incidentLog " << incidentLog << "\n";
         if (incidentDays != bd.incidentDays) o << "incidentDays " << incidentDays << "\n";

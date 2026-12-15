@@ -448,6 +448,27 @@ void OkayScriptVM::Impl::RegisterMatchResultBuiltins(BuiltinCtx& c) {
             NetworkManager* n = EnsureNet();
             return Value{n && !a.empty() ? (float)n->anticheat.Violations(SafeUInt32(a[0].AsFloat())) : 0.0f};
         };
+        // Server only: the anti-bot (okay/AntiCheat/AntiBot.hpp, the .okayac "bot.*" lines).
+        // net_bot_action(peer, action[, amount[, place]]) asks whether the player may do it now and records it:
+        // 1 allowed, 0 refused (cooldown, rate limit, restriction), 2 refused until the player answers a challenge.
+        // net_bot_risk(peer) is the player's risk (0-100). net_bot_event(peer, family, score[, detail]) reports
+        // something the game itself saw (family: timing, reaction, repeat, endurance, rate, api, economy, market, sync,
+        // flow, link; score 0-1); evidence only: the anti-bot's ladder decides.
+        b["net_bot_action"] = [this](std::vector<Value>& a) {
+            NetworkManager* n = Net();
+            if (!n || a.size() < 2) return Value{1.0f};
+            return Value{(float)n->BotAction(SafeUInt32(a[0].AsFloat()), a[1].AsString(), a.size() >= 3 ? a[2].AsFloat() : 1.0,
+                                             a.size() >= 4 ? a[3].AsString() : std::string())};
+        };
+        b["net_bot_risk"] = [this](std::vector<Value>& a) {
+            NetworkManager* n = Net();
+            return Value{n && !a.empty() ? (float)n->BotRisk(SafeUInt32(a[0].AsFloat())) : 0.0f};
+        };
+        b["net_bot_event"] = [this](std::vector<Value>& a) {
+            NetworkManager* n = Net();
+            if (!n || a.size() < 3) return Value{false};
+            return Value{n->BotEvent(SafeUInt32(a[0].AsFloat()), a[1].AsString(), (double)a[2].AsFloat(), a.size() >= 4 ? a[3].AsString() : std::string())};
+        };
         // Claim that this peer's shot hit a networked object (its sync id), fired
         // from (ox, oy, oz) along (dx, dy, dz). The server checks it and applies
         // the damage; on the host it's applied at once.

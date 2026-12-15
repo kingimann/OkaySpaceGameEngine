@@ -16,6 +16,7 @@
 #include "okay/Render/ModelImport.hpp"
 #include "okay/Physics/Collider3D.hpp"
 #include "okay/Components/MeshRenderer.hpp"
+#include "okay/Core/StringUtil.hpp"
 #include "okay/Components/SkinnedMesh.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
@@ -30,11 +31,6 @@
 namespace okay {
 
 namespace {
-
-std::string Upper(std::string s) {
-    for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    return s;
-}
 
 // The name without Blender's ".001" duplicate suffix.
 std::string StripDuplicateSuffix(const std::string& name) {
@@ -59,7 +55,7 @@ std::vector<std::string> Tokens(const std::string& name) {
 } // namespace
 
 bool IsCollisionPartName(const std::string& rawName) {
-    const std::string name = Upper(StripDuplicateSuffix(rawName));
+    const std::string name = str::UpperAscii(StripDuplicateSuffix(rawName));
     if (name.rfind("UCX_", 0) == 0 && name.size() > 4) return true;
     const std::vector<std::string> t = Tokens(name);
     // "_COL" as a whole token after the first one: "Bike_COL", "Bike_COL_2", "Bike_COL_Palette" (a material part of it).
@@ -72,7 +68,7 @@ int AuthoredLodLevel(const std::string& rawName, std::string* base) {
     const std::string name = StripDuplicateSuffix(rawName);
     const std::size_t us = name.rfind('_');
     if (us == std::string::npos || us == 0) return -1;
-    const std::string tail = Upper(name.substr(us + 1));
+    const std::string tail = str::UpperAscii(name.substr(us + 1));
     if (tail.size() < 4 || tail.compare(0, 3, "LOD") != 0) return -1;
     int level = 0;
     for (std::size_t i = 3; i < tail.size(); ++i) {
@@ -117,7 +113,7 @@ ModelConventionReport ApplyModelConventions(Scene& scene, GameObject* root) {
         const int level = AuthoredLodLevel(g->name, &base);
         if (level < 0) continue;
         GameObject* parent = g->transform && g->transform->Parent() ? g->transform->Parent()->gameObject : nullptr;
-        sets[{parent, Upper(base)}].push_back({level, g});
+        sets[{parent, str::UpperAscii(base)}].push_back({level, g});
     }
     for (auto& kv : sets) {
         auto& levels = kv.second;

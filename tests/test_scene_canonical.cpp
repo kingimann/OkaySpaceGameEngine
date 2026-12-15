@@ -339,7 +339,9 @@ static void TestMeaningPreserved() {
     CHECK(Reserialize(hand, &a) && Reserialize(Canon(hand), &b) && a == b);
     CHECK(Canon(hand) == x);
 
-    // Object numbers with gaps: a transient object is not written, so the writer leaves a gap.
+    // Object numbers with gaps. The writer numbers only the objects it writes (since #1705, so a scene read back writes
+    // the same text and undo can replay it), so a transient object no longer leaves a gap. Files written before that,
+    // or by hand, still have gaps: the old writer's text is made here by renumbering Q to 2, and canonical form closes it.
     {
         Scene s("gap");
         GameObject* p = s.CreateGameObject("P");
@@ -347,8 +349,11 @@ static void TestMeaningPreserved() {
         tmp->transient = true;
         GameObject* q = s.CreateGameObject("Q");
         q->transform->SetParent(p->transform, false);
-        const std::string t = SceneSerializer::Serialize(s);
-        CHECK(Contains(t, "gameobject 2 \"Q\"") && Contains(t, "parent 0"));
+        std::string t = SceneSerializer::Serialize(s);
+        CHECK(Contains(t, "gameobject 1 \"Q\"") && Contains(t, "parent 0") && !Contains(t, "\"T\""));
+        const std::size_t at = t.find("gameobject 1 \"Q\"");
+        if (at != std::string::npos) t.replace(at, std::strlen("gameobject 1"), "gameobject 2");
+        CHECK(Contains(t, "gameobject 2 \"Q\""));
         const std::string c = Canon(t);
         CHECK(Contains(c, "gameobject 1 \"Q\""));
         std::string ra, rb;

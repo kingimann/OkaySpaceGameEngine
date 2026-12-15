@@ -3965,6 +3965,7 @@ add_test(NAME scene_ids_prefabs COMMAND test_scene_ids_prefabs)
 # Scene serializer audit: key bindings in the one-token records, several components of one type, asset paths, number and text round trips
 add_executable(test_scene_serializer_audit test_scene_serializer_audit.cpp)
 target_link_libraries(test_scene_serializer_audit PRIVATE okay::engine)
+target_include_directories(test_scene_serializer_audit PRIVATE ${CMAKE_SOURCE_DIR}/engine/src)   # SceneSerializerInternal.hpp (the stream the big records match)
 add_test(NAME scene_serializer_audit COMMAND test_scene_serializer_audit)
 
 add_executable(test_layers_tags_cameras test_layers_tags_cameras.cpp)

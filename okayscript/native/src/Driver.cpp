@@ -43,7 +43,7 @@
 #include "okayscript/Migrate.hpp"
 #include "okayscript/CoreBuiltins.hpp"  // detail::JsonEscape (--report json)
 #include "okayscript/Parser.hpp"
-#include "../../../engine/include/okay/Core/Base64.hpp"  // the base64 digits of a source map's VLQ
+#include "okayscript/detail/Text.hpp"  // detail::Base64Chars: the base64 digits of a source map's VLQ
 
 #include "arm64/linux_elf.hpp"
 #include "ir/ir.hpp"
@@ -458,7 +458,7 @@ std::vector<okaycodegen::arm64::CEdge> PresentEdges(const okaycodegen::Module& m
 // One number of a source map's mappings: base64 VLQ (Source Map revision 3, "mappings"): the sign in the lowest bit,
 // then five bits a digit, lowest first, 32 set on every digit but the last.
 void Vlq(std::string& out, long long v) {
-    const char* digits = okay::base64::Chars(okay::base64::Alphabet::Standard);
+    const char* digits = okayscript::detail::Base64Chars(false);
     unsigned long long u = v < 0 ? ((static_cast<unsigned long long>(-v)) << 1) | 1 : static_cast<unsigned long long>(v) << 1;
     do {
         unsigned d = static_cast<unsigned>(u & 31);

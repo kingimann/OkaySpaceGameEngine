@@ -1,0 +1,63 @@
+{
+ "equip": [
+  0.7,
+  0.3
+ ],
+ "holster": [
+  0.6,
+  0.32
+ ],
+ "drop": [
+  0.55,
+  0.22
+ ],
+ "use": {
+  "Small": 1.6,
+  "Bottle": 2.2,
+  "Food": 1.5,
+  "Tool": 1.4,
+  "Pistol": 1.0,
+  "Rifle": 1.0,
+  "Phone": 2.0,
+  "Extinguisher": 1.0
+ },
+ "useLoop": [
+  "Extinguisher",
+  "Phone",
+  "Pistol",
+  "Rifle"
+ ],
+ "armLayer": [
+  "Bag",
+  "Bottle",
+  "Food",
+  "Small",
+  "Tool"
+ ],
+ "rep": {
+  "Small": "Lighter",
+  "Bottle": "WaterBottle",
+  "Food": "Apple",
+  "Tool": "Hammer",
+  "Long": "BaseballBat",
+  "Pistol": "CompactPistol",
+  "Rifle": "AssaultRifle",
+  "Box": "Parcel",
+  "Bag": "Briefcase",
+  "Phone": "Smartphone",
+  "Extinguisher": "FireExtinguisher"
+ },
+ "gripPoses": [
+  "power_22",
+  "power_32",
+  "power_42",
+  "power_52",
+  "power_65",
+  "power_80",
+  "trigger",
+  "phone",
+  "card",
+  "wallet",
+  "flat"
+ ]
+}

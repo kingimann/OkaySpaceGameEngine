@@ -1,0 +1,58 @@
+{
+ "fps": 30,
+ "clips": [
+  {
+   "name": "Bike_Ride_Idle",
+   "frames": 145,
+   "seconds": 4.8,
+   "loop": true
+  },
+  {
+   "name": "Bike_Pedal",
+   "frames": 31,
+   "seconds": 1.0,
+   "loop": true
+  },
+  {
+   "name": "Bike_Stand_Pedal",
+   "frames": 31,
+   "seconds": 1.0,
+   "loop": true
+  },
+  {
+   "name": "Moto_Ride_Idle",
+   "frames": 169,
+   "seconds": 5.6,
+   "loop": true
+  },
+  {
+   "name": "Moto_Tuck",
+   "frames": 85,
+   "seconds": 2.8,
+   "loop": true
+  },
+  {
+   "name": "Bike_Mount",
+   "frames": 37,
+   "seconds": 1.2,
+   "loop": false
+  },
+  {
+   "name": "Bike_Dismount",
+   "frames": 37,
+   "seconds": 1.2,
+   "loop": false
+  },
+  {
+   "name": "Bike_Fall",
+   "frames": 40,
+   "seconds": 1.3,
+   "loop": false
+  }
+ ],
+ "hipHeight": 0.94,
+ "mountSeconds": 1.2,
+ "fallSeconds": 1.3,
+ "pedalRevolutionsPerSecond": 1.0,
+ "notes": "Root = Seat_Rider - up * hipHeight. Mount/Dismount in place: the root travels Enter_L -> seat between 0.25 s and 1.0 s (dismount reversed). Pedal clips: right pedal forward at t = 0."
+}

@@ -1,0 +1,872 @@
+{
+ "fps": 30,
+ "clips": [
+  {
+   "name": "Idle",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Idle_LookAround",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Idle_WeightShift",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Idle_StretchArms",
+   "frames": 106,
+   "seconds": 3.5,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Idle_CheckWatch",
+   "frames": 76,
+   "seconds": 2.5,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Idle_ScratchHead",
+   "frames": 76,
+   "seconds": 2.5,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Idle_CrossArms",
+   "frames": 181,
+   "seconds": 6.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Idle_HandsInPockets",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Idle_RollShoulders",
+   "frames": 76,
+   "seconds": 2.5,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Idle_TapFoot",
+   "frames": 91,
+   "seconds": 3.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Idle_Yawn",
+   "frames": 91,
+   "seconds": 3.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Idle_LookAtPhone",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Idle_Cold",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Idle_Bounce",
+   "frames": 91,
+   "seconds": 3.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Walk_B",
+   "frames": 33,
+   "seconds": 1.067,
+   "loop": true,
+   "speed": 1.2
+  },
+  {
+   "name": "Walk_L",
+   "frames": 25,
+   "seconds": 0.8,
+   "loop": true,
+   "speed": 1.5
+  },
+  {
+   "name": "Walk_R",
+   "frames": 25,
+   "seconds": 0.8,
+   "loop": true,
+   "speed": 1.5
+  },
+  {
+   "name": "Jog_L",
+   "frames": 22,
+   "seconds": 0.7,
+   "loop": true,
+   "speed": 4.0
+  },
+  {
+   "name": "Jog_R",
+   "frames": 22,
+   "seconds": 0.7,
+   "loop": true,
+   "speed": 4.0
+  },
+  {
+   "name": "Jog_B",
+   "frames": 23,
+   "seconds": 0.733,
+   "loop": true,
+   "speed": 4.0
+  },
+  {
+   "name": "Jog_F",
+   "frames": 23,
+   "seconds": 0.733,
+   "loop": true,
+   "speed": 4.0
+  },
+  {
+   "name": "Run_F",
+   "frames": 21,
+   "seconds": 0.667,
+   "loop": true,
+   "speed": 5.5
+  },
+  {
+   "name": "Sprint_F",
+   "frames": 19,
+   "seconds": 0.6,
+   "loop": true,
+   "speed": 7.0
+  },
+  {
+   "name": "Jog_F_LeanL",
+   "frames": 23,
+   "seconds": 0.733,
+   "loop": true,
+   "speed": 4.0
+  },
+  {
+   "name": "Jog_F_LeanR",
+   "frames": 23,
+   "seconds": 0.733,
+   "loop": true,
+   "speed": 4.0
+  },
+  {
+   "name": "Run_F_LeanL",
+   "frames": 21,
+   "seconds": 0.667,
+   "loop": true,
+   "speed": 5.5
+  },
+  {
+   "name": "Run_F_LeanR",
+   "frames": 21,
+   "seconds": 0.667,
+   "loop": true,
+   "speed": 5.5
+  },
+  {
+   "name": "Sprint_F_LeanL",
+   "frames": 19,
+   "seconds": 0.6,
+   "loop": true,
+   "speed": 7.0
+  },
+  {
+   "name": "Sprint_F_LeanR",
+   "frames": 19,
+   "seconds": 0.6,
+   "loop": true,
+   "speed": 7.0
+  },
+  {
+   "name": "TurnInPlace_L90",
+   "frames": 31,
+   "seconds": 1.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "TurnInPlace_R90",
+   "frames": 31,
+   "seconds": 1.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Crouch_Idle",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Crouch_Walk_F",
+   "frames": 22,
+   "seconds": 0.7,
+   "loop": true,
+   "speed": 2.0
+  },
+  {
+   "name": "Crouch_Walk_B",
+   "frames": 22,
+   "seconds": 0.7,
+   "loop": true,
+   "speed": 2.0
+  },
+  {
+   "name": "Crouch_Walk_L",
+   "frames": 27,
+   "seconds": 0.867,
+   "loop": true,
+   "speed": 2.0
+  },
+  {
+   "name": "Crouch_Walk_R",
+   "frames": 27,
+   "seconds": 0.867,
+   "loop": true,
+   "speed": 2.0
+  },
+  {
+   "name": "Jump_Start",
+   "frames": 10,
+   "seconds": 0.3,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Jump_Air",
+   "frames": 25,
+   "seconds": 0.8,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Jump_Land",
+   "frames": 16,
+   "seconds": 0.5,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Fall_Loop",
+   "frames": 25,
+   "seconds": 0.8,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Slide",
+   "frames": 19,
+   "seconds": 0.6,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Dash",
+   "frames": 13,
+   "seconds": 0.4,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Eat",
+   "frames": 46,
+   "seconds": 1.5,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Drink",
+   "frames": 67,
+   "seconds": 2.2,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Interact",
+   "frames": 31,
+   "seconds": 1.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Pickup",
+   "frames": 43,
+   "seconds": 1.4,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Search",
+   "frames": 97,
+   "seconds": 3.2,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Talk_Gesture",
+   "frames": 91,
+   "seconds": 3.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Wave",
+   "frames": 61,
+   "seconds": 2.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Sit_Idle",
+   "frames": 145,
+   "seconds": 4.8,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Knockdown",
+   "frames": 40,
+   "seconds": 1.3,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "GetUp",
+   "frames": 55,
+   "seconds": 1.8,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Prone_Idle",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Prone_Idle_Look",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Prone_Crawl_F",
+   "frames": 25,
+   "seconds": 0.8,
+   "loop": true,
+   "speed": 0.9
+  },
+  {
+   "name": "Stand_To_Crouch",
+   "frames": 11,
+   "seconds": 0.333,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Crouch_To_Stand",
+   "frames": 11,
+   "seconds": 0.333,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Crouch_To_Prone",
+   "frames": 28,
+   "seconds": 0.9,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Prone_To_Crouch",
+   "frames": 28,
+   "seconds": 0.9,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Crouch_Idle_Look",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Carry_OneHand",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Carry_TwoHand",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Hold_Pistol",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Car_Enter_Driver",
+   "frames": 67,
+   "seconds": 2.2,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Car_Exit_Driver",
+   "frames": 67,
+   "seconds": 2.2,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Car_Enter_Passenger",
+   "frames": 67,
+   "seconds": 2.2,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Car_Exit_Passenger",
+   "frames": 67,
+   "seconds": 2.2,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Car_Sit_Drive",
+   "frames": 145,
+   "seconds": 4.8,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Car_Steer_Left",
+   "frames": 145,
+   "seconds": 4.8,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Car_Steer_Right",
+   "frames": 145,
+   "seconds": 4.8,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Car_Sit_Passenger",
+   "frames": 145,
+   "seconds": 4.8,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Car_LookBack",
+   "frames": 31,
+   "seconds": 1.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Interact_Door_Push",
+   "frames": 46,
+   "seconds": 1.5,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Interact_Door_Pull",
+   "frames": 49,
+   "seconds": 1.6,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Interact_Knock",
+   "frames": 46,
+   "seconds": 1.5,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Interact_Switch",
+   "frames": 28,
+   "seconds": 0.9,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Use_Keypad",
+   "frames": 73,
+   "seconds": 2.4,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Use_Keyboard_Stand",
+   "frames": 61,
+   "seconds": 2.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Pickup_Table",
+   "frames": 37,
+   "seconds": 1.2,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Pickup_Shelf",
+   "frames": 46,
+   "seconds": 1.5,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "PutDown_Floor",
+   "frames": 43,
+   "seconds": 1.4,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "PutDown_Table",
+   "frames": 37,
+   "seconds": 1.2,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Search_Low",
+   "frames": 97,
+   "seconds": 3.2,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Search_High",
+   "frames": 97,
+   "seconds": 3.2,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Give_Item",
+   "frames": 49,
+   "seconds": 1.6,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Open_Lid",
+   "frames": 49,
+   "seconds": 1.6,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Close_Lid",
+   "frames": 37,
+   "seconds": 1.2,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Refuel_Loop",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "TurnInPlace_L180",
+   "frames": 43,
+   "seconds": 1.4,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "TurnInPlace_R180",
+   "frames": 43,
+   "seconds": 1.4,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Jump_Land_Heavy",
+   "frames": 28,
+   "seconds": 0.9,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Walk_Start",
+   "frames": 26,
+   "seconds": 0.833,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Jog_Start",
+   "frames": 34,
+   "seconds": 1.1,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Walk_Stop",
+   "frames": 37,
+   "seconds": 1.2,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Jog_Stop",
+   "frames": 34,
+   "seconds": 1.1,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Breach_Kick",
+   "frames": 40,
+   "seconds": 1.3,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Breach_Shoulder",
+   "frames": 40,
+   "seconds": 1.3,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Unlock_Key",
+   "frames": 49,
+   "seconds": 1.6,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Tackle_Dive",
+   "frames": 40,
+   "seconds": 1.3,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Baton_Strike",
+   "frames": 31,
+   "seconds": 1.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Cuffing",
+   "frames": 73,
+   "seconds": 2.4,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Being_Cuffed",
+   "frames": 43,
+   "seconds": 1.4,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Cuffed_Idle",
+   "frames": 91,
+   "seconds": 3.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Surrender_HandsUp",
+   "frames": 91,
+   "seconds": 3.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Place_In_Car",
+   "frames": 61,
+   "seconds": 2.0,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Cower_Enter",
+   "frames": 16,
+   "seconds": 0.5,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Cower_Loop",
+   "frames": 61,
+   "seconds": 2.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Startle_Flinch",
+   "frames": 25,
+   "seconds": 0.8,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Phone_Film_Loop",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Smoke_Light",
+   "frames": 55,
+   "seconds": 1.8,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Smoke_Idle",
+   "frames": 181,
+   "seconds": 6.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Carry_Umbrella_Idle",
+   "frames": 121,
+   "seconds": 4.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Carry_Umbrella_Walk",
+   "frames": 28,
+   "seconds": 0.9,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Carry_Umbrella_Run",
+   "frames": 23,
+   "seconds": 0.733,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Swim_Tread",
+   "frames": 61,
+   "seconds": 2.0,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Swim_Stroke",
+   "frames": 43,
+   "seconds": 1.4,
+   "loop": true,
+   "speed": 0.0
+  },
+  {
+   "name": "Swim_ClimbOut",
+   "frames": 34,
+   "seconds": 1.1,
+   "loop": false,
+   "speed": 0.0
+  },
+  {
+   "name": "Walk_F",
+   "frames": 28,
+   "seconds": 0.9,
+   "loop": true,
+   "speed": 1.6
+  }
+ ],
+ "vehicle": {
+  "seatHipHeight": 0.3,
+  "enterHipOffsetUnity": [
+   0.550000011920929,
+   0.550000011920929,
+   -0.05000000074505806
+  ],
+  "carFloorHeight": 0.25,
+  "driverEnterTimes": {
+   "reach": 0.3,
+   "grab": 0.5,
+   "door_open_start": 0.5,
+   "door_open_end": 0.95,
+   "step_in": 1.05,
+   "seated": 1.55,
+   "legs_in": 1.8,
+   "door_close_start": 1.9,
+   "door_close_end": 2.15,
+   "end": 2.2
+  },
+  "driverExitTimes": {
+   "reach": 1.9,
+   "grab": 1.7,
+   "door_open_start": 1.7,
+   "door_open_end": 1.25,
+   "step_in": 1.15,
+   "seated": 0.65,
+   "legs_in": 0.4,
+   "door_close_start": 0.3,
+   "door_close_end": 0.05,
+   "end": 0.0
+  },
+  "wheelCentreUnity": [
+   -0.0,
+   0.699999988079071,
+   0.30000001192092896
+  ],
+  "wheelRadius": 0.185,
+  "steerFullLockDeg": 100.0,
+  "notes": "Left-hand drive. Enter_*: root stays at Enter_FL facing the car's forward direction, car body on the character's right (driver) / left (passenger); the hips travel to the seat (enterHipOffsetUnity, metres, character space, Unity axes). Car_Sit_*/Steer/LookBack: hip point = root + (0, seatHipHeight, 0). Passenger clips mirror X."
+ }
+}

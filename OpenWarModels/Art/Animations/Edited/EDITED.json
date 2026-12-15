@@ -1,0 +1,5 @@
+{
+    "version": 1,
+    "note": "Clips edited by hand in OpenWar > Character Studio. Build scripts must skip these (ArtSource/Animations/edited/ow_edited.py is_edited). The game uses the .anim instead of the FBX clip (CharacterStudioClipOverrides).",
+    "clips": []
+}

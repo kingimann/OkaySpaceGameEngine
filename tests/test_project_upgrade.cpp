@@ -1142,7 +1142,7 @@ int main() {
         fake.changed = {"Assets/a.okayscene", "project.okayproj"};
         fake.log = {"Assets/a.okayscene: okayscene 1 -> 2 (character-animator): applied"};
         const std::string t = UpgradeReportText(o, fake, "");
-        CHECK(Has(t, "Checked 2 scenes and 0 prefabs; 1 file rewritten.") && !Has(t, "Made:") && !Has(t, "Warnings"));
+        CHECK(Has(t, "Checked 2 scenes and 0 Object Templates; 1 file rewritten.") && !Has(t, "Made:") && !Has(t, "Warnings"));
     }
 
     RUN_SUITE("corpus: every scene and prefab this repository ships, old formats included, upgrades with nothing lost");

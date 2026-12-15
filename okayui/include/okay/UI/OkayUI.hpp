@@ -454,6 +454,11 @@ bool Button(const char* label);
 bool Button(const char* label, Vec2 size);
 /// A compact button (tight padding, no full-line height) — for inline actions.
 bool SmallButton(const char* label);
+/// The width Button(label) (or a size of 0) and SmallButton(label) give: the label's visible text and the padding each side.
+/// Callers that line buttons up or wrap them (SameLine when it fits, right-aligned buttons) measure with these, not with
+/// FramePadding: a button is wider than its text plus twice FramePadding.x.
+float ButtonAutoWidth(const char* label);
+float SmallButtonAutoWidth(const char* label);
 /// A row of tabs: clicking a tab sets *current to its index. Draw the selected
 /// tab's contents below based on *current. `labels` and `current` required.
 void TabBar(const char* const* labels, int count, int* current);
@@ -475,6 +480,8 @@ void EndTabItem();
 bool TabItemButton(const char* label, int flags = 0);
 void EndTabBar();
 bool Checkbox(const char* label, bool* value);
+/// The width Checkbox(label) takes with its word after the box (no StyleVar_LabelColumn): for rows that line it up or wrap it.
+float CheckboxAutoWidth(const char* label);
 /// Auto-placed sliding on/off switch (pill + knob) with `label` to its right.
 bool ToggleSwitch(const char* label, bool* value);
 bool RadioButton(const char* label, int* value, int option);

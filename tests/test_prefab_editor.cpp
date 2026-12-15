@@ -71,7 +71,7 @@ static void TestDetect() {
     PrefabInstanceInfo info;
     CHECK(DescribePrefabInstance(*inst, info));
     CHECK(info.isRoot && info.kind == PrefabKind::Plain && info.exists && info.name == "lamp.okayprefab" && !info.isNestedInstance);
-    CHECK(PrefabKindLabel(info) == "Prefab");
+    CHECK(PrefabKindLabel(info) == "Object Template");
     CHECK(DescribePrefabInstance(*Kid(inst, "Shade"), info) && !info.isRoot && info.root == inst);
     CHECK(PrefabChangesOf(*inst).empty() && PrefabOverrideCount(*inst) == 0);
 
@@ -452,7 +452,7 @@ static void TestVariants() {
     CHECK(v->GetComponent<Light>()->intensity == 6.0f && Kid(v, "Bulb"));
     PrefabInstanceInfo info;
     CHECK(DescribePrefabInstance(*v, info) && info.kind == PrefabKind::Variant && info.baseName == "lamp.okayprefab");
-    CHECK(PrefabKindLabel(info) == "Prefab Variant of lamp.okayprefab");
+    CHECK(PrefabKindLabel(info) == "Object Template Variant of lamp.okayprefab");
     CHECK(PrefabChangesOf(*v).empty() && PrefabObjectChangesOf(*v).empty());   // it IS the variant now: nothing differs
     CHECK(!ApplyObjectBlockedReason(info).empty());
     CHECK(fs::path(ResolveVariantBase(info)).filename() == "lamp.okayprefab");
@@ -522,7 +522,7 @@ static void TestNested() {
     PrefabInstanceInfo info;
     CHECK(DescribePrefabInstance(*inner, info));
     CHECK(info.isNestedInstance && info.root == inner && info.outer == c1 && info.outerName == "car.okayprefab");
-    CHECK(PrefabKindLabel(info) == "Prefab (nested in car.okayprefab)");
+    CHECK(PrefabKindLabel(info) == "Object Template (nested in car.okayprefab)");
     CHECK(DescribePrefabInstance(*c1, info) && info.nestedCount == 1 && info.kind == PrefabKind::Nested);
     // Save As Prefab of an object that holds a prefab instance keeps the link instead of copying the objects.
     const std::string car2 = dir.P("car2.okayprefab");

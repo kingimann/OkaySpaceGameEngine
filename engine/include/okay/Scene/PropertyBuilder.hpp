@@ -212,6 +212,8 @@ public:
     PropertyBuilder& Derived() { return Flags(PropertyFlag::Derived); }
     PropertyBuilder& Structural() { return Flags(PropertyFlag::Structural); }
     PropertyBuilder& Multiline() { Last().multiline = true; return *this; }
+    /// A Float where a negative value means "worked out for you": the Inspector shows `word` for it (PropertyDesc::autoText).
+    PropertyBuilder& AutoBelowZero(const char* word = "Auto", double value = -1.0) { Last().autoText = word; Last().autoValue = value; return *this; }
     PropertyBuilder& Default(const PropertyValue& v) { Last().defaultValue = v; return *this; }
     /// Properties added from here on go in this inspector section (until changed).
     PropertyBuilder& Section(const char* group) { m_section = group ? group : ""; return *this; }

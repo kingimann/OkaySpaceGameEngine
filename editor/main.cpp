@@ -29044,17 +29044,19 @@ int main(int argc, char** argv) {
             okay::Prof().EndFrame(frameMs);
             if (frameMs >= s_slowLog.thresholdMs && s_slowLog.thresholdMs > 0.0) WriteSlowFrame(s_slowLog, frameMs, ed.isPlaying());
             NoteFpsSummary(frameMs);
-            if (kPerfDump) {   // every ~2 s: average ms per section (inclusive), biggest first
+            if (kPerfDump) {   // every ~2 s: average ms per section (inclusive; OKAY_PERF_DUMP=self: self time, every section), biggest first
+                static const bool kSelf = std::string(std::getenv("OKAY_PERF_DUMP")) == "self";
                 static std::map<std::string, double> acc; static double accFrame = 0; static int n = 0;
                 const auto& fr = okay::Prof().Displayed();
-                for (const auto& b : fr.buckets) acc[b.name] += b.inclusive;
+                for (const auto& b : fr.buckets) acc[b.name] += kSelf ? b.self : b.inclusive;
                 accFrame += frameMs; ++n;
                 if (n >= 120) {
                     std::vector<std::pair<double, std::string>> v;
                     for (auto& kv : acc) v.push_back({kv.second / n, kv.first});
                     std::sort(v.rbegin(), v.rend());
-                    std::printf("[perf] frame %.2f ms (%.0f fps):", accFrame / n, 1000.0 / (accFrame / n));
-                    for (size_t i = 0; i < v.size() && i < 14; ++i) std::printf("  %s %.2f", v[i].second.c_str(), v[i].first);
+                    std::printf("[perf] %s%s frame %.2f ms (%.0f fps):", kSelf ? "self " : "", ed.isPlaying() ? "play" : "edit", accFrame / n, 1000.0 / (accFrame / n));
+                    for (size_t i = 0; i < v.size() && i < (kSelf ? 40u : 14u); ++i)
+                        if (!kSelf || v[i].first >= 0.01) std::printf("  %s %.2f", v[i].second.c_str(), v[i].first);
                     std::printf("\n"); std::fflush(stdout);
                     acc.clear(); accFrame = 0; n = 0;
                 }

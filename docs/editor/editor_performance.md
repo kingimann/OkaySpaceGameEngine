@@ -26,7 +26,8 @@ Everything here is **off by default** except the numbers you turn on yourself. S
 The window times only while it is open (the profiler is off otherwise), so it costs nothing when closed.
 **View > Rendering > Profiler window** opens the bigger profiler (pause, scrub, per-section min / average / max).
 The numbers come from `OKAY_PROFILE` scopes, so a new panel shows up under "Panels" as `UI.<name>`.
-`OKAY_PERF_DUMP=1` still prints the same sections to the console every two seconds; in the launcher it prints the ms per
+`OKAY_PERF_DUMP=1` still prints the same sections to the console every 120 frames, marked edit or play (`OKAY_PERF_DUMP=self`:
+each section's own time without its children, every section of 0.01 ms or more); in the launcher it prints the ms per
 frame before the UI, building the UI, drawing it and presenting it, every 120 frames.
 `OKAY_STARTUP_REPORT=1` prints the start-up milestones of the editor (main entered, window and painter made, each loading
 screen step, main loop, first frame, interactive) and of the launcher (main entered, window and painter made, loading screen,

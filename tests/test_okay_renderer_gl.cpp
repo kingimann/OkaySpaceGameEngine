@@ -3351,9 +3351,10 @@ void NormalMapGreen(OkayRenderer& r, const std::string& dir, const char* shots) 
             s.Start(); s.Update(0.0f); ApplySceneLight(s);
             std::vector<std::uint8_t> px;
             for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, bg), W, H);
-            const double far = MeanAt(px, W, H, vp, Vec3{0, 0, -0.5f}, 3, 3), near = MeanAt(px, W, H, vp, Vec3{0, 0, 0.5f}, 3, 3);
-            CHECK(std::fabs(far - near) > 100.0);
-            topZ = far > near ? -1.0f : 1.0f;
+            // (not "far"/"near": Windows headers define those)
+            const double backLum = MeanAt(px, W, H, vp, Vec3{0, 0, -0.5f}, 3, 3), frontLum = MeanAt(px, W, H, vp, Vec3{0, 0, 0.5f}, 3, 3);
+            CHECK(std::fabs(backLum - frontLum) > 100.0);
+            topZ = backLum > frontLum ? -1.0f : 1.0f;
         }
         double lum[2] = {0, 0};   // [0] the light from the top's side, [1] from the other side
         for (int side = 0; side < 2; ++side) {

@@ -1257,6 +1257,7 @@ node 1331 Fn.pad_setup_start
 node 1332 Fn.pad_swap
 node 1333 Fn.pad_touch
 node 1334 Fn.pad_trigger_rumble
+node 2047 Fn.panic
 node 1335 Fn.parent_of
 node 1336 Fn.parse_int
 node 1337 Fn.particles_alive

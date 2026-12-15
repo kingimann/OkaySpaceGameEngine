@@ -34,7 +34,7 @@ Escape hatches: **Get Property**, **Set Property**, **Call Method** (`Type.Metho
 
 ## Builtin parity
 
-Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1948 builtins are nodes.
+Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. The compiler's own `__` helpers (what a tuple, an enum or a `match` turns into) are not nodes, apart from the few older ones listed below that saved graphs use. 1949 builtins are nodes.
 
 | Builtin | Node |
 | --- | --- |
@@ -1273,6 +1273,7 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `pad_swap` | `Fn.pad_swap` |
 | `pad_touch` | `Fn.pad_touch` |
 | `pad_trigger_rumble` | `Fn.pad_trigger_rumble` |
+| `panic` | `Fn.panic` |
 | `parent_of` | `Fn.parent_of` |
 | `parse_int` | `Fn.parse_int` |
 | `particles_alive` | `Fn.particles_alive` |

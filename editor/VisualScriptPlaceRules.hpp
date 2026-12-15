@@ -612,7 +612,7 @@ inline const VsRule kBuiltinRules[] = {
     {"stop_all_routines", "Waiting & Timers", "Delayed Calls"},
     // ---- Debug
     {"print", "Debug", ""}, {"debug", "Debug", ""}, {"debug_log", "Debug", ""}, {"log", "Debug", ""},
-    {"log_*", "Debug", ""}, {"trace", "Debug", ""}, {"assert", "Debug", ""}, {"watch", "Debug", ""},
+    {"log_*", "Debug", ""}, {"trace", "Debug", ""}, {"assert", "Debug", ""}, {"panic", "Debug", ""}, {"watch", "Debug", ""},
     {"automation_call_json", "Debug", ""},   // only works inside the automation command script.run
     // ---- Events and messages
     {"on_key", "Input Events", ""}, {"raise", "Messages & Signals", ""}, {"send_event", "Messages & Signals", ""},

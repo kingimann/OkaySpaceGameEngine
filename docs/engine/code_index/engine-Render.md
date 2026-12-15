@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 82 headers, 817 names.
+Back to the [code index](../code_index.md). 82 headers, 818 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -125,33 +125,33 @@ Back to the [code index](../code_index.md). 82 headers, 817 names.
 - `Mat` struct, line 205: 4x4 matrix, row-major, column-vector convention: p' = M p, translation in m[3], m[7], m[11].
 - `Texture` struct, line 207
 - `Material` struct, line 212
-- `Corner` struct, line 228: One corner of one triangle, in the mesh's geometry space (axes/unit converted).
-- `KeptArray` struct, line 241: A numeric array the scene keeps after the Document is gone: 'a' reads it, 'keep' owns the bytes 'a.data' points into
-- `LayerMapping` enum, line 251: How a layer's values belong to polygon corners (the file's MappingInformationType).
-- `MeshLayer` struct, line 254: One layer element of a mesh (normals, UVs, colours or material ids) as the file stores it.
-- `Polygons` struct, line 264: A mesh's polygons as the file stores them: what the reader produces. BuildParts() turns them into Mesh::parts
-- `Part` struct, line 279: The triangles of one material slot, indexed: corner i of the triangle list is vertices[indices[i]]. Corners that
-- `Influence` struct, line 297
-- `Cluster` struct, line 299
-- `BlendChannel` struct, line 304
-- `Mesh` struct, line 312
-- `SceneNode` struct, line 333
-- `Key3` struct, line 344
-- `Key4` struct, line 345
-- `NodeAnim` struct, line 347
-- `BlendAnim` struct, line 352
-- `Clip` struct, line 356
-- `ClipSource` struct, line 365: What the clips' keys are made from, kept by the reader until BuildClips (an internal type of FbxScene.cpp).
-- `Settings` struct, line 367
-- `Scene` struct, line 373
-- `KeyTolerance` struct, line 390: How close the clip's linear playback must stay to the file's curves when animation keys are made from the file's
-- `FileKeysDefault` function, line 406: Whether BuildOptions::fileKeys is on by default: yes, unless the environment variable OKAY_FBX_BAKE30 is "1"
-- `BuildOptions` struct, line 408
-- `Build` function, line 419
-- `BuildParts` function, line 424: The import step that turns a mesh's polygons into 'parts': polygons triangulated (ear clipping; missing normals made
-- `BuildClips` function, line 431: The import step that makes the clips' keys (Clip::nodes and Clip::blends) from the curves the reader kept: keys at
-- `LoadMemory` function, line 434: Parse + Build. The meshes come back as polygons (Mesh::polygons): call BuildParts for triangles; the clips come back
-- `LoadFile` function, line 435
+- `Corner` struct, line 235: One corner of one triangle, in the mesh's geometry space (axes/unit converted).
+- `KeptArray` struct, line 248: A numeric array the scene keeps after the Document is gone: 'a' reads it, 'keep' owns the bytes 'a.data' points into
+- `LayerMapping` enum, line 258: How a layer's values belong to polygon corners (the file's MappingInformationType).
+- `MeshLayer` struct, line 261: One layer element of a mesh (normals, UVs, colours or material ids) as the file stores it.
+- `Polygons` struct, line 271: A mesh's polygons as the file stores them: what the reader produces. BuildParts() turns them into Mesh::parts
+- `Part` struct, line 286: The triangles of one material slot, indexed: corner i of the triangle list is vertices[indices[i]]. Corners that
+- `Influence` struct, line 304
+- `Cluster` struct, line 306
+- `BlendChannel` struct, line 311
+- `Mesh` struct, line 319
+- `SceneNode` struct, line 340
+- `Key3` struct, line 351
+- `Key4` struct, line 352
+- `NodeAnim` struct, line 354
+- `BlendAnim` struct, line 359
+- `Clip` struct, line 363
+- `ClipSource` struct, line 372: What the clips' keys are made from, kept by the reader until BuildClips (an internal type of FbxScene.cpp).
+- `Settings` struct, line 374
+- `Scene` struct, line 380
+- `KeyTolerance` struct, line 397: How close the clip's linear playback must stay to the file's curves when animation keys are made from the file's
+- `FileKeysDefault` function, line 413: Whether BuildOptions::fileKeys is on by default: yes, unless the environment variable OKAY_FBX_BAKE30 is "1"
+- `BuildOptions` struct, line 415
+- `Build` function, line 426
+- `BuildParts` function, line 431: The import step that turns a mesh's polygons into 'parts': polygons triangulated (ear clipping; missing normals made
+- `BuildClips` function, line 438: The import step that makes the clips' keys (Clip::nodes and Clip::blends) from the curves the reader kept: keys at
+- `LoadMemory` function, line 441: Parse + Build. The meshes come back as polygons (Mesh::polygons): call BuildParts for triangles; the clips come back
+- `LoadFile` function, line 442
 
 ## `engine/include/okay/Render/GLFunctions.hpp`
 
@@ -229,7 +229,8 @@ Back to the [code index](../code_index.md). 82 headers, 817 names.
 
 - `LightingPresetInfo` struct, line 26
 - `LightingPresetList` function, line 28
-- `ApplyLightingPreset` function, line 95: Apply the preset called 'name' (one of LightingPresetList). Returns false for an unknown name and changes nothing.
+- `ApplyDefaultSceneLighting` function, line 100: The sun, sky and look a new 3D scene starts with (the editor's File > New 3D Scene; the renderer tests draw the same).
+- `ApplyLightingPreset` function, line 134: Apply the preset called 'name' (one of LightingPresetList). Returns false for an unknown name and changes nothing.
 
 ## `engine/include/okay/Render/LocalShadowMath.hpp`
 
@@ -452,17 +453,17 @@ Back to the [code index](../code_index.md). 82 headers, 817 names.
 - `RenderState` struct, line 210: Fixed-function state of one draw.
 - `ViewTiming` struct, line 231: The time one view took in a frame (Device::SetProfiling): CPU time to submit it, GPU time from the API's timer queries.
 - `FrameStats` struct, line 238: Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
-- `DeviceOptions` struct, line 261: How a device starts (CreateBgfxDevice). Everything off by default: headless, its own API device.
-- `ComputeBufferHandle` struct, line 284: ---- Compute and indirect draws (GPU-driven rendering, docs/rendering/okay_renderer.md "Stage 5") -------------------
-- `IndirectBufferHandle` struct, line 285
-- `BufferAccess` enum, line 286
-- `ComputeCaps` struct, line 288: What the device can do here (bgfx's BGFX_CAPS_COMPUTE, BGFX_CAPS_DRAW_INDIRECT).
-- `ComputeBinary` struct, line 293: One compute stage in one language: a bgfx compute container (ShaderBinary.hpp, kind 'C').
-- `ComputeProgramDesc` struct, line 297
-- `Device` class, line 306: The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
-- `BackendName` function, line 430
-- `ParseBackend` function, line 432: "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
-- `ShaderLanguageName` function, line 433
+- `DeviceOptions` struct, line 262: How a device starts (CreateBgfxDevice). Everything off by default: headless, its own API device.
+- `ComputeBufferHandle` struct, line 285: ---- Compute and indirect draws (GPU-driven rendering, docs/rendering/okay_renderer.md "Stage 5") -------------------
+- `IndirectBufferHandle` struct, line 286
+- `BufferAccess` enum, line 287
+- `ComputeCaps` struct, line 289: What the device can do here (bgfx's BGFX_CAPS_COMPUTE, BGFX_CAPS_DRAW_INDIRECT).
+- `ComputeBinary` struct, line 294: One compute stage in one language: a bgfx compute container (ShaderBinary.hpp, kind 'C').
+- `ComputeProgramDesc` struct, line 298
+- `Device` class, line 307: The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
+- `BackendName` function, line 448
+- `ParseBackend` function, line 450: "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
+- `ShaderLanguageName` function, line 451
 
 ## `engine/include/okay/Render/OkayRenderer/EngineShaders.hpp`
 
@@ -497,12 +498,12 @@ Back to the [code index](../code_index.md). 82 headers, 817 names.
 - `Choice` struct, line 73: What Create decided and why.
 - `CreateBgfxDevice` function, line 85: Makes the bgfx device for one backend (engine/src/Render/OkayRenderer/bgfx/). Null with 'why' when it cannot start.
 - `OkayRenderer` class, line 87
-- `OnByDefault` function, line 154: Whether OkayRenderer draws when nobody asked (OKAY_RENDERER not set). See RendererWanted.
-- `LegacyRequested` function, line 158: OKAY_RENDERER=legacy (also "old", "off", "0"): the old renderers (GLRenderer, D3D11Renderer, D3D12Renderer) were asked
-- `RendererWanted` function, line 161: Whether the editor and the player draw through OkayRenderer: always, except OKAY_RENDERER=legacy (a warning is logged
-- `EnvironmentConfig` function, line 164: The settings FromEnvironment makes its renderer with: the software backend is always allowed, so a GPU backend that
-- `FromEnvironment` function, line 169: The renderer the editor and player share when RendererWanted() (made on first use, on the calling thread, which must
-- `ShutdownShared` function, line 171: Drop the shared renderer (program exit; tests).
+- `OnByDefault` function, line 158: Whether OkayRenderer draws when nobody asked (OKAY_RENDERER not set). See RendererWanted.
+- `LegacyRequested` function, line 162: OKAY_RENDERER=legacy (also "old", "off", "0"): the old renderers (GLRenderer, D3D11Renderer, D3D12Renderer) were asked
+- `RendererWanted` function, line 165: Whether the editor and the player draw through OkayRenderer: always, except OKAY_RENDERER=legacy (a warning is logged
+- `EnvironmentConfig` function, line 168: The settings FromEnvironment makes its renderer with: the software backend is always allowed, so a GPU backend that
+- `FromEnvironment` function, line 173: The renderer the editor and player share when RendererWanted() (made on first use, on the calling thread, which must
+- `ShutdownShared` function, line 175: Drop the shared renderer (program exit; tests).
 
 ## `engine/include/okay/Render/OkayRenderer/Pbr.hpp`
 
@@ -910,48 +911,48 @@ Back to the [code index](../code_index.md). 82 headers, 817 names.
 - `ShadowCascades` function, line 1042: Number of cascades (1..ShadowMap::kMaxCascades). More = sharper falloff across
 - `RenderShadowMap` function, line 1060: Render the scene depth from the directional light into the cascaded shadow
 - `SceneAmbientColors` function, line 1082: Up-facing ("sky") and down-facing ("ground") ambient colours for the scene's
-- `ShadowSoftness` function, line 1099: Shadow softness in shadow-map texels (the Poisson disk's radius). Larger =
-- `ShadowFactorClassic` function, line 1102: The shadow lookup as it was before the lighting upgrade (see ClassicLighting()).
-- `LocalShadowMapSW` struct, line 1232: ---- Spot / point / area light shadows -------------------------------------
-- `LocalShadowSet` struct, line 1237
-- `LocalShadows` function, line 1245
-- `LocalShadowResolution` function, line 1247: Texels per local shadow tile edge (software). 256 keeps 16 tiles near 4 MB.
-- `RenderLocalShadowMaps` function, line 1260: Build this frame's spot / point / area shadow maps. Called by RenderMeshes
-- `LocalShadowFactor` function, line 1266: 0 = fully shadowed, 1 = fully lit, for light 'li' at world point 'wpos' with
-- `SSAOEnabled` function, line 1312: ---- Screen-space ambient occlusion ----------------------------------------
-- `SSAORadius` function, line 1313
-- `SSAOStrength` function, line 1314
-- `SSAOPower` function, line 1315
-- `ApplySSAO` function, line 1320: Darken creases/contacts using the per-pixel world position + normal G-buffer:
-- `BloomEnabled` function, line 1323: ---- Bloom -----------------------------------------------------------------
-- `BloomThreshold` function, line 1324
-- `BloomIntensity` function, line 1325
-- `ApplyBloom` function, line 1334: Glow on bright/emissive areas: extract pixels above a brightness threshold,
-- `ToneMapEnabled` function, line 1337: ---- Tone mapping (filmic) -------------------------------------------------
-- `Exposure` function, line 1338
-- `ApplyToneMap` function, line 1347: Filmic tone mapping (ACES approximation, Narkowicz 2015). The renderer shades
-- `ColorGradeEnabled` function, line 1353: ---- Color grading (brightness / contrast / saturation / vignette / gamma) --
-- `Brightness` function, line 1354
-- `Contrast` function, line 1355
-- `Saturation` function, line 1356
-- `Vignette` function, line 1357
-- `Gamma` function, line 1358
-- `ApplyColorGrade` function, line 1360
-- `ScenePostPlan` struct, line 1370: ---- The scene's Post-processing section, on the CPU -------------------------
-- `PlanScenePost` function, line 1381: Fold the scene's settings and the process-wide switches into one plan. The process-wide tonemap
-- `ScenePostColor` function, line 1394: Apply a plan to one 0..1 colour (exposure, curve, grade). Exposed so tests can check single values.
-- `ScenePostVignette` function, line 1412: The vignette darkening (0..0.8) at a pixel, the same formula as the GPU uber pass.
-- `ApplyScenePost` function, line 1420
-- `DofPerspective` function, line 1437: True when 'vp' is a perspective projection (clip w depends on the position), so the
-- `DofPixelDistance` function, line 1442: World distance the depth of field uses for one W-buffer value (1 / view depth; 0 = nothing drawn).
-- `DofRays` struct, line 1450: The ray through a point of the screen (NDC x, y, y up) as an affine function of x and y, for
-- `DofRaysFor` function, line 1454
-- `DofRayScale` function, line 1465: Eye distance per unit of view depth along the ray at NDC (x, y): 1 / cos(angle off the view axis).
-- `ApplySceneDof` function, line 1472: Blur the frame where it is out of focus. 'focus' and 'range' are post.dofFocus / post.dofRange;
-- `FXAAEnabled` function, line 1475: ---- Anti-aliasing (FXAA-lite) ---------------------------------------------
-- `RenderCullingMask` function, line 1480: Active camera's layer culling mask (Camera.cullingMask). RenderMeshes draws a
-- `ApplyFXAA` function, line 1485: Cheap post-process anti-aliasing: where local contrast is high (a geometry
-- `ReducedRenderScope` class, line 1514: While alive, the software renderer makes a cheaper picture: the process-wide passes that cost the most and add little to a
+- `ShadowSoftness` function, line 1100: Shadow softness in shadow-map texels (the Poisson disk's radius). Larger =
+- `ShadowFactorClassic` function, line 1103: The shadow lookup as it was before the lighting upgrade (see ClassicLighting()).
+- `LocalShadowMapSW` struct, line 1233: ---- Spot / point / area light shadows -------------------------------------
+- `LocalShadowSet` struct, line 1238
+- `LocalShadows` function, line 1246
+- `LocalShadowResolution` function, line 1248: Texels per local shadow tile edge (software). 256 keeps 16 tiles near 4 MB.
+- `RenderLocalShadowMaps` function, line 1261: Build this frame's spot / point / area shadow maps. Called by RenderMeshes
+- `LocalShadowFactor` function, line 1267: 0 = fully shadowed, 1 = fully lit, for light 'li' at world point 'wpos' with
+- `SSAOEnabled` function, line 1313: ---- Screen-space ambient occlusion ----------------------------------------
+- `SSAORadius` function, line 1314
+- `SSAOStrength` function, line 1315
+- `SSAOPower` function, line 1316
+- `ApplySSAO` function, line 1321: Darken creases/contacts using the per-pixel world position + normal G-buffer:
+- `BloomEnabled` function, line 1324: ---- Bloom -----------------------------------------------------------------
+- `BloomThreshold` function, line 1325
+- `BloomIntensity` function, line 1326
+- `ApplyBloom` function, line 1335: Glow on bright/emissive areas: extract pixels above a brightness threshold,
+- `ToneMapEnabled` function, line 1338: ---- Tone mapping (filmic) -------------------------------------------------
+- `Exposure` function, line 1339
+- `ApplyToneMap` function, line 1348: Filmic tone mapping (ACES approximation, Narkowicz 2015). The renderer shades
+- `ColorGradeEnabled` function, line 1354: ---- Color grading (brightness / contrast / saturation / vignette / gamma) --
+- `Brightness` function, line 1355
+- `Contrast` function, line 1356
+- `Saturation` function, line 1357
+- `Vignette` function, line 1358
+- `Gamma` function, line 1359
+- `ApplyColorGrade` function, line 1361
+- `ScenePostPlan` struct, line 1371: ---- The scene's Post-processing section, on the CPU -------------------------
+- `PlanScenePost` function, line 1382: Fold the scene's settings and the process-wide switches into one plan. The process-wide tonemap
+- `ScenePostColor` function, line 1395: Apply a plan to one 0..1 colour (exposure, curve, grade). Exposed so tests can check single values.
+- `ScenePostVignette` function, line 1413: The vignette darkening (0..0.8) at a pixel, the same formula as the GPU uber pass.
+- `ApplyScenePost` function, line 1421
+- `DofPerspective` function, line 1438: True when 'vp' is a perspective projection (clip w depends on the position), so the
+- `DofPixelDistance` function, line 1443: World distance the depth of field uses for one W-buffer value (1 / view depth; 0 = nothing drawn).
+- `DofRays` struct, line 1451: The ray through a point of the screen (NDC x, y, y up) as an affine function of x and y, for
+- `DofRaysFor` function, line 1455
+- `DofRayScale` function, line 1466: Eye distance per unit of view depth along the ray at NDC (x, y): 1 / cos(angle off the view axis).
+- `ApplySceneDof` function, line 1473: Blur the frame where it is out of focus. 'focus' and 'range' are post.dofFocus / post.dofRange;
+- `FXAAEnabled` function, line 1476: ---- Anti-aliasing (FXAA-lite) ---------------------------------------------
+- `RenderCullingMask` function, line 1481: Active camera's layer culling mask (Camera.cullingMask). RenderMeshes draws a
+- `ApplyFXAA` function, line 1486: Cheap post-process anti-aliasing: where local contrast is high (a geometry
+- `ReducedRenderScope` class, line 1515: While alive, the software renderer makes a cheaper picture: the process-wide passes that cost the most and add little to a
 
 ## `engine/include/okay/Render/Spirv.hpp`
 

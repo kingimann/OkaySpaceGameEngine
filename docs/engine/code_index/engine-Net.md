@@ -138,7 +138,7 @@ Back to the [code index](../code_index.md). 28 headers, 125 names.
 
 ## `engine/include/okay/Net/NetworkManager.hpp`
 
-- `NetworkManager` class, line 41: Authoritative-relay multiplayer over UDP. One peer runs as the server; the
+- `NetworkManager` class, line 43: Authoritative-relay multiplayer over UDP. One peer runs as the server; the
 
 ## `engine/include/okay/Net/Packet.hpp`
 

@@ -2,28 +2,65 @@
 
 # Code index: engine-AntiCheat
 
-Back to the [code index](../code_index.md). 19 headers, 259 names.
+Back to the [code index](../code_index.md). 22 headers, 310 names.
+
+## `engine/include/okay/AntiCheat/ActionGuard.hpp`
+
+- `ActionRule` struct, line 88: ---- Actions -----------------------------------------------------------------------------------------------------
+- `Refusal` enum, line 145: Why a request was refused (or Ok). The names are stable: they appear in the JSON contract and the evidence.
+- `RefusalName` function, line 150
+- `ActionGate` class, line 159: Cooldowns, rate limits (adaptive) and flows per player and action. The player's state is bounded: kMaxSubjects players
+- `SignedRequest` struct, line 258: ---- Request validation and replay prevention ---------------------------------------------------------------------
+- `RequestSignedText` function, line 264
+- `HmacHex` function, line 267
+- `SignRequest` function, line 272: Sign a request with a session key (hex, as OpenSession gave it). For clients and tests.
+- `RequestGuard` class, line 278
+- `TxLedger` class, line 370: ---- Transactions: each carries an idempotency id ----
+- `AssetRule` struct, line 422: ---- Currencies and unique items -------------------------------------------------------------------------------
+- `ValueFlow` struct, line 456: One value movement between two players (for coordinated-account detection and the admin tools).
+- `AssetLedger` class, line 462
+- `ProgressRule` struct, line 615: ---- Progression ------------------------------------------------------------------------------------------------
+- `ProgressGuard` class, line 659: What the server allows a counter to rise by. A player's online time is counted from SessionStart to SessionEnd; between
+
+## `engine/include/okay/AntiCheat/AntiBot.hpp`
+
+- `BotStep` enum, line 51
+- `BotStepName` function, line 52
+- `AntiBotConfig` struct, line 58: Per-game settings: the ".okayac" lines "bot.<key> <value>".
+- `BotVerdict` struct, line 172: What Act and the other checks answer.
+- `BotDecision` struct, line 181: One decision the host carries out (warn the player, ban) and records (the evidence log). AntiBot already applied its
+- `AntiBot` class, line 192
+- `Has` function, line 856
+- `Err` function, line 866
+- `Ref` function, line 867
 
 ## `engine/include/okay/AntiCheat/AntiCheat.hpp`
 
 - `SpawnMessage` struct, line 37: The "__spawn" message, "<path>/x/y/z[/<netId>]", read exactly the way a
 - `ParseSpawnMessage` function, line 38
 - `AntiCheatSettings` struct, line 41: What the server enforces (set in code or parsed from .okayac text).
-- `CheatKind` enum, line 185
-- `CheatKindName` function, line 199
-- `HitClaim` struct, line 203: A client's claim that its shot hit a networked object (NetworkManager::ClaimHit),
-- `CheatReport` struct, line 213
-- `AntiCheat` class, line 219
+- `CheatKind` enum, line 190
+- `CheatKindName` function, line 204
+- `HitClaim` struct, line 208: A client's claim that its shot hit a networked object (NetworkManager::ClaimHit),
+- `CheatReport` struct, line 218
+- `AntiCheat` class, line 224
 
 ## `engine/include/okay/AntiCheat/AntiCheatAdminTools.hpp`
 
-- `LinkedAccount` struct, line 15: Another account that shared a machine with the one looked up. A lead, not proof:
-- `LinkedAccounts` function, line 22
-- `ParseLinkedAccounts` function, line 32: The rows of ac_linked_accounts. False for anything that isn't a row list (an error object).
-- `LinkedSummary` function, line 51: "2 shared machines, last seen ..., banned" for the list line (the launcher adds the time).
-- `ParseBanCount` function, line 73: ac_ban_with_devices answers with a bare number: how many ban rows it made (the account's, plus one per machine).
-- `ReportEvidence` function, line 83: Evidence bundle of one report (admins only; the list request leaves it out to stay small).
-- `ParseReportEvidence` function, line 90: The bundle's JSON text out of that answer ("" = none attached, or not an array / not an object).
+- `LinkedAccount` struct, line 21: Another account that shared a machine with the one looked up. A lead, not proof:
+- `LinkedAccounts` function, line 28
+- `ParseLinkedAccounts` function, line 38: The rows of ac_linked_accounts. False for anything that isn't a row list (an error object).
+- `LinkedSummary` function, line 57: "2 shared machines, last seen ..., banned" for the list line (the launcher adds the time).
+- `ParseBanCount` function, line 79: ac_ban_with_devices answers with a bare number: how many ban rows it made (the account's, plus one per machine).
+- `ReportEvidence` function, line 89: Evidence bundle of one report (admins only; the list request leaves it out to stay small).
+- `ParseReportEvidence` function, line 96: The bundle's JSON text out of that answer ("" = none attached, or not an array / not an object).
+- `BotCase` struct, line 185
+- `ListBotCases` function, line 193: The case list (no evidence: it is fetched for the one case opened). status "" = all.
+- `ParseBotCases` function, line 200
+- `BotCaseEvidence` function, line 232
+- `ParseBotCaseEvidence` function, line 239: The evidence text of that answer ("" = none). Stored as text, so it comes back as a JSON string.
+- `BotEvidence` struct, line 260: The evidence record (AntiBot::EvidenceJson) read back for the admin view.
+- `ParseBotEvidence` function, line 277
 
 ## `engine/include/okay/AntiCheat/AntiCheatBackend.hpp`
 
@@ -106,6 +143,9 @@ Back to the [code index](../code_index.md). 19 headers, 259 names.
 - `PublicKeyFromSeed` function, line 128
 - `Sign` function, line 142
 - `Verify` function, line 161
+- `HmacSha256` function, line 183
+- `Random` function, line 204: Fill with bytes from the OS random source.
+- `Equal` function, line 212: Equal without an early exit (for MACs).
 
 ## `engine/include/okay/AntiCheat/AntiCheatHardware.hpp`
 
@@ -172,6 +212,20 @@ Back to the [code index](../code_index.md). 19 headers, 259 names.
 - `ValidDevice` function, line 174
 - `DeviceMatch` function, line 177: Same machine: the machine part matches, or at least two of the three parts do. A missing part ("-") never counts.
 
+## `engine/include/okay/AntiCheat/BotSignals.hpp`
+
+- `Family` enum, line 55
+- `FamilyName` function, line 56
+- `FamilyFromName` function, line 60
+- `Signal` struct, line 67
+- `SignalSettings` struct, line 79: Thresholds. ".okayac": "bot.<key> <number>" (e.g. bot.cvHuman 0.12). Defaults are deliberately cautious; docs/status
+- `BehaviourProfile` class, line 209: ---- One player's behaviour --------------------------------------------------------------------------------------
+- `AccountLinks` class, line 489: ---- Links between accounts ---------------------------------------------------------------------------------------
+- `RiskWeights` struct, line 588: ---- Risk ------------------------------------------------------------------------------------------------------
+- `RiskResult` struct, line 601
+- `StrongFamily` function, line 613: Families whose strong signals are strong evidence of automation: reaction times no person makes, signed-request abuse,
+- `CombineRisk` function, line 619: Combine one signal per family. 'assist': the player declared an accessibility tool: timing, repetition and rate count
+
 ## `engine/include/okay/AntiCheat/CheatDetect.hpp`
 
 - `DetectKind` enum, line 43
@@ -194,12 +248,16 @@ Back to the [code index](../code_index.md). 19 headers, 259 names.
 
 ## `engine/include/okay/AntiCheat/CheatSim.hpp`
 
-- `CheatSimOptions` struct, line 31
-- `CheatSimResult` struct, line 44
-- `CheatSimReport` struct, line 52
-- `RunCheatSim` function, line 62
-- `CheatSimFlipCodeByte` function, line 66: The simulator's memory patch: flips one byte of a function in this program's own code (a function nothing calls), or
-- `CheatSimDefaultRules` function, line 69: The built-in rules the simulator's servers use.
+- `CheatSimOptions` struct, line 32
+- `CheatSimResult` struct, line 45
+- `CheatSimReport` struct, line 53
+- `RunCheatSim` function, line 63
+- `CheatSimFlipCodeByte` function, line 67: The simulator's memory patch: flips one byte of a function in this program's own code (a function nothing calls), or
+- `CheatSimDefaultRules` function, line 70: The built-in rules the simulator's servers use.
+- `BotSimOptions` struct, line 80: ---- The bot simulator (anti-bot, okay/AntiCheat/AntiBot.hpp; docs/status/anti_bot.md part D) ----------------------
+- `BotSimRow` struct, line 87
+- `BotSimReport` struct, line 98
+- `RunBotSim` function, line 105
 
 ## `engine/include/okay/AntiCheat/ClientDetectors.hpp`
 
@@ -252,12 +310,14 @@ Back to the [code index](../code_index.md). 19 headers, 259 names.
 
 ## `engine/include/okay/AntiCheat/Enforcement.hpp`
 
-- `Source` enum, line 38
-- `SourceName` function, line 39
-- `EnforcementConfig` struct, line 42: Per-game settings (the .okayac "enforce.*" keys, AntiCheatSettings::enforcement; editor Build Settings > Anti-cheat).
-- `RuleFinding` struct, line 106
-- `Decision` struct, line 115
-- `EnforcementPolicy` class, line 133
+- `Source` enum, line 41
+- `SourceName` function, line 42
+- `EnforcementConfig` struct, line 45: Per-game settings (the .okayac "enforce.*" keys, AntiCheatSettings::enforcement; editor Build Settings > Anti-cheat).
+- `RuleFinding` struct, line 109
+- `Decision` struct, line 118
+- `EnforcementPolicy` class, line 136
+- `ReviewCase` struct, line 250: ---- Manual review and appeals (anti-bot, docs/status/anti_bot.md part C) --------------------------------------------
+- `ReviewQueue` class, line 265
 
 ## `engine/include/okay/AntiCheat/IncidentLog.hpp`
 
@@ -290,9 +350,9 @@ Back to the [code index](../code_index.md). 19 headers, 259 names.
 - `RuleKeys` function, line 435
 - `LoadRulesSigningKey` function, line 452: The private key for the build tool: OKAY_AC_RULES_SIGNING_KEY_FILE (a file with the hex seed) or OKAY_AC_RULES_SIGNING_KEY
 - `BuiltInRules` function, line 465: ---- The built-in rules ------------------------------------------------------------------------
-- `WithBuiltIns` function, line 533: A pack merged over the built-in rules: the built-in rule with the same id is replaced, the rest are added.
-- `RulePackStore` class, line 551: ---- The store: last good pack, rollback guard, fail safe ---------------------------------------
-- `RulePackObjectPath` function, line 650
+- `WithBuiltIns` function, line 554: A pack merged over the built-in rules: the built-in rule with the same id is replaced, the rest are added.
+- `RulePackStore` class, line 572: ---- The store: last good pack, rollback guard, fail safe ---------------------------------------
+- `RulePackObjectPath` function, line 671
 
 ## `engine/include/okay/AntiCheat/TicketClient.hpp`
 

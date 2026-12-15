@@ -90,11 +90,12 @@ std::string EditorSources() {
 int main() {
     RUN_SUITE("menu_bar_model");
 
-    {   // The bar: File Edit GameObject View Plugins Help. The old Engine menu and the old Window menu (one duplicate item) are gone.
+    {   // The bar: File Edit Add View Plugins Help ("Add" is the owner's word for the old GameObject menu; its id stays "gameobject"). The old Engine menu and the old Window menu (one duplicate item) are gone.
         const auto& tops = TopMenus();
         std::vector<std::string> labels;
         for (const Top& t : tops) labels.push_back(t.label);
-        CHECK((labels == std::vector<std::string>{"File", "Edit", "GameObject", "View", "Plugins", "Help"}));
+        CHECK((labels == std::vector<std::string>{"File", "Edit", "Add", "View", "Plugins", "Help"}));
+        CHECK(tops[2].id == "gameobject");
         for (const Top& t : tops) {
             if (t.hostDrawn) CHECK(BuildMenu(t.id, State{}).empty());   // Plugins is drawn by the host
             else CHECK(!BuildMenu(t.id, State{}).empty());

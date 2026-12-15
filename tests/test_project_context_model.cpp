@@ -98,7 +98,7 @@ int main() {
     {
         State pf = File(Kind::Prefab);
         std::vector<Item> m = ItemMenu(pf);
-        CHECK(Label(m, "open") == "Open Prefab");
+        CHECK(Label(m, "open") == "Open Object Template");
         CHECK(On(m, "prefab:place") && On(m, "prefab:variant") && On(m, "prefab:validate"));
         CHECK(Off(m, "prefab:child") && Contains(Why(m, "prefab:child"), "Hierarchy"));
         pf.hierarchySelection = true;
@@ -285,9 +285,9 @@ int main() {
         std::vector<std::string> want = {"create:folder", "create:script", "create:csharp", "create:visualscript", "create:scene", "create:prefab", "create:dialogue", "create:quest",
                                          "create:behaviortree", "create:sequence", "create:material", "create:data", "create:item", "create:loot", "create:recipe", "create:stdfolders"};
         CHECK(Ids(c) == want);
-        CHECK(Label(c, "create:prefab") == "Prefab");
+        CHECK(Label(c, "create:prefab") == "Object Template");
         s.hierarchySelection = true;
-        CHECK(Label(CreateItems(s), "create:prefab") == "Prefab from Selection");
+        CHECK(Label(CreateItems(s), "create:prefab") == "Object Template from Selection");
         s.readOnly = true;
         for (const std::string& id : Ids(CreateItems(s))) { CHECK(Off(CreateItems(s), id)); CHECK(Why(CreateItems(s), id) == "Open a project first."); }
         CHECK(Tidy(CreateItems(State())));

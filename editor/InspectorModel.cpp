@@ -507,7 +507,7 @@ const TipRow kTips[] = {
     {"MeshRenderer.transmission", "How much light passes through: glass, water. 0 solid, 1 clear."},
     {"MeshRenderer.ior", "Index of refraction: how much light bends through it (glass 1.5, water 1.33)."},
     {"MeshRenderer.emissiveNits", "The glow in nits (candela per square metre), on the same scale as lights in lux and lumens. 0: off."},
-    {"MeshRenderer.roughness", "0 is a mirror, 1 is fully rough. -1 takes it from the highlight size (shininess)."},
+    {"MeshRenderer.roughness", "0 is a mirror, 1 is fully rough. Auto takes it from the highlight size (shininess)."},
     {"MeshRenderer.reflectivity", "How much the surface mirrors its surroundings."},
     {"MeshRenderer.texture", "The picture on the surface. Drop an image from the Project panel."},
     {"MeshRenderer.tiling", "How many times the picture repeats across the surface."},

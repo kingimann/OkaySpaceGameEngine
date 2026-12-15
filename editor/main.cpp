@@ -4130,7 +4130,7 @@ bool RunUIMenuItem(EditorState& ed, const std::string& id, const std::string& la
         ConsoleLog("Added UI: " + label + " (more layouts: UI Gallery)");
         return true;
     }
-    if (id == "ui.looks") { okay::editor::OpenUIGalleryWindow(); ConsoleLog("UI Gallery: pick a Screen, then its Look and Style; screens added from GameObject > UI use them."); return true; }
+    if (id == "ui.looks") { okay::editor::OpenUIGalleryWindow(); ConsoleLog("UI Gallery: pick a Screen, then its Look and Style; screens added from Add > UI use them."); return true; }
     if (id == "ui.browse") {
         okay::editor::SetUIGalleryAdder([](EditorState& e, const std::string& wid) { bool c = false; return RunUIMenuItem(e, wid, wid, c); });
         okay::editor::OpenUIGalleryWindow();
@@ -5856,7 +5856,7 @@ static bool AssetSlot(const char* id, std::string& field, const char* kind,
     ImGui::PushID(id);
     if (ImGui::SmallButton("x") && !field.empty()) { field.clear(); changed = true; }
     ImGui::PopID();
-    if (hovered) ImGui::SetTooltip("Drag a %s from the Project panel here", kind);
+    if (hovered) ImGui::SetTooltip("Drag a file (%s) from the Project panel here", kind);
     return changed;
 }
 
@@ -7050,7 +7050,7 @@ void DrawQuitPrompt(EditorState& ed, bool& running) {
         ImGui::TextDisabled("Save writes everything listed here, then closes the editor.");
         {
             std::vector<std::string> names;
-            if (ed.InPrefabMode()) { for (const auto& c : ed.PrefabCrumbs()) if (c.unsaved) names.push_back((c.path.empty() ? "Scene: " : "Prefab: ") + (c.path.empty() ? c.label : c.path)); }
+            if (ed.InPrefabMode()) { for (const auto& c : ed.PrefabCrumbs()) if (c.unsaved) names.push_back((c.path.empty() ? "Scene: " : "Object Template: ") + (c.path.empty() ? c.label : c.path)); }
             else if (ed.dirty) names.push_back("Scene: " + (ed.path().empty() ? ed.scene().Name() : ed.path()));
             for (const std::string& n : ScriptEditorUnsavedTitles()) names.push_back(n);
             okay::editor::vsed::VsDirtyTitles(names);
@@ -7559,23 +7559,23 @@ void DrawFileDialogs(EditorState& ed) {
         ImGui::EndPopup();
     }
 
-    if (g_showInstPrefab) { ImGui::OpenPopup("Instantiate Prefab"); g_showInstPrefab = false; }
+    if (g_showInstPrefab) { ImGui::OpenPopup("Place Object Template"); g_showInstPrefab = false; }
     ImGui::SetNextWindowPos(c, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    if (ImGui::BeginPopupModal("Instantiate Prefab", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (ImGui::BeginPopupModal("Place Object Template", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::SetNextItemWidth(UiPx(320));
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         bool prefabGo = ImGui::InputText("##prefabpath", g_prefabBuf, sizeof(g_prefabBuf),
                                          ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::SameLine(0, 4);
         if (oked::TipButton("Browse...", "...##prefabbrowse")) {
-            PickOpenInto("Instantiate prefab", "", okay::filedialog::Filters("OkaySpace prefab", {"*.okayprefab"}), g_prefabBuf, sizeof(g_prefabBuf));
+            PickOpenInto("Place Object Template", "", okay::filedialog::Filters("Object Template", {"*.okayprefab"}), g_prefabBuf, sizeof(g_prefabBuf));
         }
-        if (ImGui::Button("Instantiate", ImVec2(UiPx(120), 0)) || prefabGo) {
+        if (ImGui::Button("Place", ImVec2(UiPx(120), 0)) || prefabGo) {
             ed.PushUndo();
             std::string err;
             GameObject* r = SceneSerializer::InstantiateFromFile(ed.scene(), g_prefabBuf, &err);
-            if (r) { ed.Select(r); ed.dirty = true; ConsoleLog("Instantiated " + std::string(g_prefabBuf)); }
-            else ConsoleLog("Prefab load failed: " + err);
+            if (r) { ed.Select(r); ed.dirty = true; ConsoleLog("Placed " + std::string(g_prefabBuf)); }
+            else ConsoleLog("Could not place the Object Template: " + err);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
@@ -8714,7 +8714,7 @@ static std::string OpenSceneLabel(EditorState& ed) {
 void RunAfterSavePrompt(EditorState& ed, const std::string& doing, std::function<void()> action, std::function<void()> onCancel) {
     if (!action) return;
     if (ed.InPrefabMode()) {   // a prefab is open: the scene is put aside, and replacing it would lose it
-        ShowErrorPopup("Go back to the scene first", "A prefab is open, so the scene is put aside. Use Back in the bar above the Scene view (or its Scene crumb), then try again (" + doing + ").");
+        ShowErrorPopup("Go back to the scene first", "An Object Template is open, so the scene is put aside. Use Back in the bar above the Scene view (or its Scene crumb), then try again (" + doing + ").");
         if (onCancel) onCancel();
         return;
     }
@@ -9700,7 +9700,7 @@ static void HierPrefabBadge(GameObject* go, ImVec2 pos, float sz, ImDrawList* dl
         if (oked::DescribePrefabInstance(*go, info)) {
             const int n = oked::PrefabOverrideCount(*go);
             ImGui::SetTooltip("%s: %s%s%s", oked::PrefabKindLabel(info).c_str(), info.name.c_str(),
-                              n ? ("\n" + std::to_string(n) + " change" + (n == 1 ? "" : "s") + " from the prefab (select it to see them)").c_str() : "", "");
+                              n ? ("\n" + std::to_string(n) + " change" + (n == 1 ? "" : "s") + " from the Object Template (select it to see them)").c_str() : "", "");
         }
     }
 }
@@ -9715,7 +9715,7 @@ static GameObject* HierInstantiateAsset(EditorState& ed, const std::string& path
         ed.PushUndo();
         std::string err;
         placed = SceneSerializer::InstantiateFromFile(ed.scene(), path, &err);
-        if (!placed) ConsoleLog("Prefab load failed: " + err, 2);
+        if (!placed) ConsoleLog("Could not load the Object Template: " + err, 2);
     } else if (const char* k = ImportKindLabel(ext); k && std::strcmp(k, "model") == 0) {
         ed.PushUndo();
         bool ok = false;
@@ -10049,7 +10049,7 @@ void DrawHierarchy(EditorState& ed) {
     for (const auto& up : objs)
         if (up->transform->Parent() == nullptr) roots.push_back(up.get());
     if (roots.empty()) {
-        oked::EmptyState("Empty scene", "Add objects from the GameObject menu, or right-click here.", nullptr, kEmptyPanel);
+        oked::EmptyState("Empty scene", "Add objects from the Add menu, or right-click here.", nullptr, kEmptyPanel);
         // Right-click the empty area still offers the usual create menu below.
     }
     if (g_hierSort)
@@ -10507,9 +10507,9 @@ void DrawHierarchy(EditorState& ed) {
     GameObject* prefabGo = g_prefabSaveTarget.Get(ed.scene());   // by GUID, as the rename above
     if (!prefabGo) g_prefabSaveTarget.Clear();
     if (prefabGo) {
-        if (!ImGui::IsPopupOpen("Save As Prefab")) ImGui::OpenPopup("Save As Prefab");   // open once
+        if (!ImGui::IsPopupOpen("Save as Object Template")) ImGui::OpenPopup("Save as Object Template");   // open once
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        if (ImGui::BeginPopupModal("Save As Prefab", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (ImGui::BeginPopupModal("Save as Object Template", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
             namespace fs = std::filesystem;
             std::error_code ec;
             fs::path dir = ed.projectDir().empty() ? fs::absolute(".", ec)
@@ -10523,8 +10523,8 @@ void DrawHierarchy(EditorState& ed) {
                     fs::create_directories(dir, ec);
                     fs::path out = dir / (std::string(g_prefabNameBuf) + ".okayprefab");
                     if (oked::SaveAsPrefabFile(*prefabGo, out.string()))
-                        ConsoleLog("Saved prefab " + out.string());
-                    else ConsoleLog("Prefab save failed");
+                        ConsoleLog("Saved Object Template " + out.string());
+                    else ConsoleLog("Could not save the Object Template " + out.string(), 2);
                 }
                 g_prefabSaveTarget.Clear(); ImGui::CloseCurrentPopup();
             }
@@ -10763,7 +10763,7 @@ static void DrawSimpleRules(EditorState& ed, ActionList* al, GameObject* go) {
         char vh[48]; std::snprintf(vh, sizeof(vh), "Variables (%d)###vars", (int)al->variables.size());
         if (ImGui::CollapsingHeader(vh)) {
             static const char* kVarTypes[] = {"Number","Text","True/False","Vector2","Vector3",
-                                              "Int","Float","Double","GameObject","Color"};
+                                              "Int","Float","Double","Object","Color"};
             int delVar = -1;
             for (std::size_t vi = 0; vi < al->variables.size(); ++vi) {
                 ImGui::PushID((int)(vi + 5000));
@@ -11080,13 +11080,13 @@ void DrawInspector(EditorState& ed) {
     char nameBuf[128];
     std::strncpy(nameBuf, go->name.c_str(), sizeof(nameBuf) - 1);
     nameBuf[sizeof(nameBuf) - 1] = '\0';
-    // The name fills the row. Static and Lock come after Tag and Layer (Save as Prefab at the right of Lock's row), each on a row of its own with its label in the Inspector's label
+    // The name fills the row. Static and Lock come after Tag and Layer (Save as Template at the right of Lock's row), each on a row of its own with its label in the Inspector's label
     // column (round 7: they sat after the name with their labels on the right of their boxes).
     ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::InputText("##name", nameBuf, sizeof(nameBuf))) { go->name = nameBuf; ed.dirty = true; }
     oked::FieldTip("##name");
 
-    // Row 2: Tag dropdown + Save-as-Prefab.
+    // Row 2: Tag dropdown + Save as Template.
     // The project's tag list (okay::Tags: the built-ins, then the custom tags saved in project.okayproj),
     // then an "Add Tag" field that creates a new tag AND applies it in one step.
     std::string curTag = go->tag.empty() ? "Untagged" : go->tag;
@@ -11166,16 +11166,24 @@ void DrawInspector(EditorState& ed) {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Lock this object in the Scene view: it (and its children) can't be click-selected there");
     }
-    float btnW = ImGui::CalcTextSize("Save as Prefab").x + ImGui::GetStyle().FramePadding.x * 2;
-    {   // right-aligned, on the Lock row when it fits, else on its own row
-        const bool same = SameLineOrWrap(btnW);
-        float avail = ImGui::GetContentRegionAvail().x;
-        if (avail > btnW) {
-            if (same) ImGui::SameLine(ImGui::GetCursorPosX() + (avail - btnW));
-            else ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - btnW));
-        }
+    // "Save as Template" (the owner's word for Prefab is Object Template, 2026-11-29; the short form fits the row). Right-aligned, on
+    // the Lock row when it fits, else on its own row (EditorLayoutMath.hpp PlaceRightButton). Measured at the width the button is drawn
+    // at (oked::ButtonWidth): text + 2 x FramePadding.x was 12 px short, so at 1280x800 it ran past the Inspector's right edge.
+    static const char* const kSaveTemplate = "Save as Template";
+    {
+        const float btnW = oked::ButtonWidth(kSaveTemplate);
+        const ImVec2 lineStart = ImGui::GetCursorScreenPos();   // the next row's left (nothing is on it yet)
+        const float rowRight = lineStart.x + ImGui::GetContentRegionAvail().x;
+        const okay::edlayout::RightButtonSpot spot =
+            okay::edlayout::PlaceRightButton(ImGui::GetItemRectMax().x, ImGui::GetStyle().ItemSpacing.x, btnW, lineStart.x, rowRight);
+        if (spot.sameLine) ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (spot.x - ImGui::GetCursorScreenPos().x));
     }
-    if (ImGui::Button("Save as Prefab")) {
+    const bool saveTemplate = ImGui::Button(kSaveTemplate);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Save as Object Template: keeps this object (and its children) in your files as a .okayprefab,\n"
+                          "so you can place copies of it anywhere. This object becomes a copy of it.");
+    if (saveTemplate) {
         std::string p = go->name + ".okayprefab";
         if (!ed.projectDir().empty()) {   // into the project's Assets folder, where the Project panel shows it
             std::error_code pe;
@@ -11183,10 +11191,10 @@ void DrawInspector(EditorState& ed) {
             p = (std::filesystem::path(ed.projectDir()) / "Assets" / p).string();
         }
         if (oked::SaveAsPrefabFile(*go, p)) {
-            ConsoleLog("Saved prefab " + p);
+            ConsoleLog("Saved Object Template " + p);
             go->prefabSource = p;   // link the live object so it becomes an instance
             ed.dirty = true;
-        } else ConsoleLog("Prefab save failed");
+        } else ConsoleLog("Could not save the Object Template " + p, 2);
     }
     ImGui::EndChild();
     // Drop a Project asset onto the object header to attach it: a .okay script
@@ -11558,16 +11566,16 @@ void DrawInspector(EditorState& ed) {
             ImGui::Dummy(ImVec2(0, std::round(2.0f * g_uiScaleAll)));
             const int nb = isCam ? 2 : 3;
             const float gap = ImGui::GetStyle().ItemSpacing.x;
-            const float uniW = isCam ? 0.0f : ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize("Uniform").x + gap;
+            // The toggle measured as it is drawn (box, 8 px, its word): GetFrameHeight + ItemInnerSpacing was short, so Uniform was cut
+            // off at the Inspector's right edge at 1280x800.
+            const float uniW = isCam ? 0.0f : ImGui::CheckboxAutoWidth("Uniform##scl");
             // A narrow Inspector (150%): Uniform goes to the next line before the buttons get narrower than "Reset Scale" needs; if even
-            // that does not fit, each button takes its own width and the row wraps (before, Uniform ran past the panel's edge).
-            const float needW = ImGui::CalcTextSize(isCam ? "Reset Pos" : "Reset Scale").x + UiPx(16.0f);   // the name and 8 px each side
-            const float availW = ImGui::GetContentRegionAvail().x;
-            float bw = std::floor((availW - uniW - gap * (float)(nb - 1)) / (float)nb);
-            const bool uniOwnLine = !isCam && bw < needW;
-            if (uniOwnLine) bw = std::floor((availW - gap * (float)(nb - 1)) / (float)nb);
-            const bool natural = bw < needW;
-            const ImVec2 bsz(natural ? 0.0f : std::max(1.0f, bw), 0.0f);
+            // that does not fit, each button takes its own width and the row wraps (EditorLayoutMath.hpp PlanResetRow).
+            // The name and 8 px each side at least: a sized button narrower than its name + 16 px grows (OkayUI), past the row.
+            const float needW = ImGui::CalcTextSize(isCam ? "Reset Pos" : "Reset Scale").x + std::max(16.0f, UiPx(16.0f));
+            const okay::edlayout::ResetRowPlan plan = okay::edlayout::PlanResetRow(ImGui::GetContentRegionAvail().x, nb, needW, uniW, gap);
+            const bool uniOwnLine = plan.toggleOwnLine, natural = plan.natural;
+            const ImVec2 bsz(natural ? 0.0f : std::max(1.0f, plan.buttonW), 0.0f);
             auto nextOnRow = [&](const char* label) { if (natural) oked::SameLineIfFits(oked::ButtonWidth(label)); else ImGui::SameLine(0, gap); };
             const ImVec4 ink = ImGui::GetStyleColorVec4(ImGuiCol_Text);
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(ink.x, ink.y, ink.z, 0.045f));
@@ -11578,7 +11586,7 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::Button("Reset Rot", bsz)) { ed.PushUndo(); g_euler[go] = {0, 0, 0}; t->localRotation = Quat::Euler({0, 0, 0}); ed.dirty = true; }
             if (!isCam) {
                 nextOnRow("Reset Scale"); if (ImGui::Button("Reset Scale", bsz)) { ed.PushUndo(); t->localScale = {1, 1, 1}; ed.dirty = true; }
-                if (natural) oked::SameLineIfFits(uniW - gap);   // the wrapped row: Uniform beside Reset Scale when it fits
+                if (natural) oked::SameLineIfFits(uniW);   // the wrapped row: Uniform beside Reset Scale when it fits
                 else if (!uniOwnLine) ImGui::SameLine(0, gap);
                 ImGui::Checkbox("Uniform##scl", &s_uniformScale);
                 if (ImGui::IsItemHovered())
@@ -12075,8 +12083,26 @@ void DrawInspector(EditorState& ed) {
             oked::FieldTip("Reflectivity##mesh");
             if (ImGui::SliderFloat("Metallic##mesh", &mr->metallic, 0.0f, 1.0f)) ed.dirty = true;
             oked::FieldTip("Metallic##mesh");
-            if (ImGui::SliderFloat("Roughness##mesh", &mr->roughness, -1.0f, 1.0f, mr->roughness < 0.0f ? "from shininess" : "%.2f")) ed.dirty = true;
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 is a mirror, 1 is fully rough. -1 takes it from the highlight size (shininess).");
+            {   // -1 (every older material) = worked out from the shininess: shown as "Auto", not "-1.000" (okaypanels::AutoNumberFor, the
+                // same rule as the property drawer's). A drag or a typed number sets a real value; the Auto button goes back. The file keeps -1.
+                const okaypanels::AutoNumberView av = okaypanels::AutoNumberFor(mr->roughness, false, -1.0f, 1.0f);
+                const float gap = ImGui::GetStyle().ItemInnerSpacing.x, btnW = oked::ButtonWidth("Auto", true);
+                if (!av.isAuto)
+                    ImGui::SetNextItemWidth(std::max(UiPx(40.0f), ImGui::CalcItemWidth() - OkayUI::LabelColumnWidth() - btnW - gap));
+                float shown = av.shown;
+                if (ImGui::SliderFloat("Roughness##mesh", &shown, av.min, av.max, av.isAuto ? "Auto" : "%.2f")) {
+                    mr->roughness = okaypanels::AutoNumberWrite(shown, av); ed.dirty = true;
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip(av.isAuto ? "Auto: worked out from Shininess (the highlight size); a Metal / Rough picture, when set, still multiplies it.\n"
+                                                  "Drag, or Ctrl+click and type a number, to set it yourself: 0 is a mirror, 1 is fully rough."
+                                                : "0 is a mirror, 1 is fully rough. The Auto button works it out from Shininess again.");
+                if (!av.isAuto) {
+                    ImGui::SameLine(0, gap);
+                    if (ImGui::SmallButton("Auto##roughness")) { mr->roughness = -1.0f; ed.dirty = true; }
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Back to Auto: Roughness is worked out from Shininess (the highlight size) again.");
+                }
+            }
             char smap[260];
             std::strncpy(smap, mr->specularMap.c_str(), sizeof(smap) - 1);
             smap[sizeof(smap) - 1] = '\0';
@@ -13394,7 +13420,7 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::InputText("Template object##nps", tn, sizeof(tn))) { ps->playerTemplate = tn; ed.dirty = true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Name of an INACTIVE object in the scene to clone for each player.");
             char pf[128]; std::snprintf(pf, sizeof(pf), "%s", ps->prefabFile.c_str());
-            if (ImGui::InputText("Prefab file##nps", pf, sizeof(pf))) { ps->prefabFile = pf; ed.dirty = true; }
+            if (ImGui::InputText("Object Template file##nps", pf, sizeof(pf))) { ps->prefabFile = pf; ed.dirty = true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Optional .okayprefab to spawn instead of the template (takes priority).");
             float sp[3] = { ps->spawnPoint.x, ps->spawnPoint.y, ps->spawnPoint.z };
             if (ImGui::DragFloat3("Spawn point##nps", sp, 0.1f)) { ps->spawnPoint = { sp[0], sp[1], sp[2] }; ed.dirty = true; }
@@ -13441,7 +13467,7 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Only encrypted clients may join, and their packets are numbered (no replays). A client with encryption off turns it on when this server asks.");
             if (ImGui::Checkbox("Allow runtime toggle##ac", &ac->allowRuntimeToggle)) ed.dirty = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Let disabling or removing this component take the rules off a running server. Off: they stay until the server stops.");
-            ImGui::TextUnformatted("Prefabs clients may spawn:");
+            ImGui::TextUnformatted("Object Templates clients may spawn:");
             int del = -1;
             for (int i = 0; i < (int)s.spawnAllowlist.size(); ++i) {
                 ImGui::PushID(i);
@@ -13453,7 +13479,7 @@ void DrawInspector(EditorState& ed) {
                 ImGui::PopID();
             }
             if (del >= 0) { s.spawnAllowlist.erase(s.spawnAllowlist.begin() + del); ed.dirty = true; }
-            if (ImGui::SmallButton("Add prefab##ac")) { s.spawnAllowlist.push_back("prefabs/"); ed.dirty = true; }
+            if (ImGui::SmallButton("Add Object Template##ac")) { s.spawnAllowlist.push_back("prefabs/"); ed.dirty = true; }
             ImGui::TextUnformatted("SyncVars only the server may write:");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Key prefixes (score, money, match.). A client writing one is refused and gets the server's value back. srv. keys always are.");
             int delVar = -1;
@@ -13590,12 +13616,12 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("This object's script globals and its visual scripts' variables.");
             if (ImGui::Checkbox("Scene-wide variables (once per save)##sv", &sv->saveSceneVariables)) ed.dirty = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Action List numbers and text, and the visual scripts' scene and global variables. Tick this on one manager object.");
-            if (ImGui::Checkbox("Made while playing (spawned from a prefab)##sv", &sv->dynamic)) ed.dirty = true;
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Respawned from the prefab below on load; an object that did not exist at the save is removed.");
+            if (ImGui::Checkbox("Made while playing (spawned from an Object Template)##sv", &sv->dynamic)) ed.dirty = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Respawned from the Object Template below on load; an object that did not exist at the save is removed.");
             if (sv->dynamic) {
                 char pb[256]; std::snprintf(pb, sizeof(pb), "%s", sv->prefab.c_str());
-                if (ImGui::InputText("Prefab##sv", pb, sizeof(pb))) { sv->prefab = pb; ed.dirty = true; }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("A .okayprefab path. Empty = the object's own prefab.");
+                if (ImGui::InputText("Object Template##sv", pb, sizeof(pb))) { sv->prefab = pb; ed.dirty = true; }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("A .okayprefab path. Empty = the object's own Object Template.");
             }
             ImGui::TextDisabled("Also save these properties:");
             int removeAt = -1;
@@ -13717,7 +13743,7 @@ void DrawInspector(EditorState& ed) {
     }
     if (auto* ws = dynamic_cast<WorldStreamer*>(curComp)) {
         if (CompHeader("World Streamer", ws, &toRemove)) {
-            ImGui::TextDisabled("Streams cell prefabs in/out around the target (World Partition).");
+            ImGui::TextDisabled("Streams cell Object Templates in/out around the target (World Partition).");
             if (ImGui::DragFloat("Cell Size##ws", &ws->cellSize, 1.0f, 1.0f, 5000.0f)) ed.dirty = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("World units per chunk edge (XZ).");
             if (ImGui::DragInt("Load Radius##ws", &ws->loadRadius, 0.1f, 0, 32)) ed.dirty = true;
@@ -15885,7 +15911,7 @@ void DrawInspector(EditorState& ed) {
                             : sv;
                         ImGui::Button((label + "##objslot").c_str(), ImVec2(-28, 0));
                         if (ImGui::IsItemHovered())
-                            ImGui::SetTooltip("Drag a GameObject from the Hierarchy here to assign");
+                            ImGui::SetTooltip("Drag an object from the Hierarchy here to assign");
                         if (ImGui::BeginDragDropTarget()) {
                             if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("GO_PTR")) {
                                 if (GameObject* g = *(GameObject**)p->Data) { cur = std::string("\"") + g->name + "\""; changed = true; }
@@ -16213,10 +16239,10 @@ void DrawInspector(EditorState& ed) {
     if (auto* bm = dynamic_cast<BuilderMode*>(curComp)) {
         if (CompHeader("Builder Mode (in-game)", bm, &toRemove)) {
             ImGui::TextDisabled("Walk + aim: click places the brush, right-click removes it.");
-            ImGui::TextDisabled("R rotate, +/- scale, G grab a piece, P save the model as a prefab.");
+            ImGui::TextDisabled("R rotate, +/- scale, G grab a piece, P save the model as an Object Template.");
             ImGui::TextDisabled("Attach to the Player (or its camera) — it ignores your own body.");
             const char* brushes[] = {"Cube", "Sphere", "Cylinder", "Cone", "Wedge",
-                                     "Pyramid", "Plane", "Capsule", "Torus", "Prefab"};
+                                     "Pyramid", "Plane", "Capsule", "Torus", "Object Template"};
             int br = (int)bm->brush;
             if (ImGui::Combo("Brush##bm", &br, brushes, BuilderMode::kBrushCount)) { bm->brush = (BuilderMode::Brush)br; ed.dirty = true; }
             oked::FieldTip("Brush##bm");
@@ -16242,15 +16268,15 @@ void DrawInspector(EditorState& ed) {
             char tagbuf[64]; std::snprintf(tagbuf, sizeof(tagbuf), "%s", bm->buildTag.c_str());
             if (ImGui::InputText("Build Tag##bm", tagbuf, sizeof(tagbuf))) { bm->buildTag = tagbuf; ed.dirty = true; }
             oked::FieldTip("Build Tag##bm");
-            if (ImGui::TreeNodeEx("Model / Prefab##bm", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::TreeNodeEx("Model / Object Template##bm", ImGuiTreeNodeFlags_DefaultOpen)) {
                 if (ImGui::Checkbox("Parent parts under one model root##bm", &bm->parentToModel)) ed.dirty = true;
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("On: pieces hang under one root so Save (P) writes them as a single prefab.\nOff: pieces drop straight into the world (map building).");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("On: pieces hang under one root so Save (P) writes them as a single Object Template.\nOff: pieces drop straight into the world (map building).");
                 char mn[96]; std::snprintf(mn, sizeof(mn), "%s", bm->modelName.c_str());
                 if (ImGui::InputText("Model Name##bm", mn, sizeof(mn))) { bm->modelName = mn; ed.dirty = true; }
                 oked::FieldTip("Model Name##bm");
-                ImGui::Text("Prefab"); ImGui::SameLine(UiPx(120));
-                if (AssetSlot("bmprefab", bm->prefabPath, "Prefab", {".okayprefab"})) ed.dirty = true;
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("The Prefab brush stamps this file; Save (P) writes the model here if set.");
+                ImGui::Text("Object Template"); ImGui::SameLine(UiPx(120));
+                if (AssetSlot("bmprefab", bm->prefabPath, "Object Template", {".okayprefab"})) ed.dirty = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("The Object Template brush stamps this file; Save (P) writes the model here if set.");
                 char mp[160]; std::snprintf(mp, sizeof(mp), "%s", bm->mapPath.c_str());
                 if (ImGui::InputTextWithHint("Map file##bm", "built_map.okayscene", mp, sizeof(mp))) { bm->mapPath = mp; ed.dirty = true; }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Save Map (O key, also in Play) writes the WHOLE scene here so a map you build in-game persists.");
@@ -16311,7 +16337,7 @@ void DrawInspector(EditorState& ed) {
     };
     if (auto* bm = dynamic_cast<BuildMode*>(curComp)) {
         if (CompHeader("Build Mode (players build)", bm, &toRemove)) {
-            ImGui::TextDisabled("In Play, B enters build mode: place palette prefabs, move, rotate, copy,");
+            ImGui::TextDisabled("In Play, B enters build mode: place palette Object Templates, move, rotate, copy,");
             ImGui::TextDisabled("delete and wire them (L). Only objects with an editable Buildable change.");
             if (ImGui::TreeNodeEx("Palette##bmd", ImGuiTreeNodeFlags_DefaultOpen)) {
                 int del = -1;
@@ -16324,8 +16350,8 @@ void DrawInspector(EditorState& ed) {
                     oked::FieldTip("##name");
                     ImGui::SameLine();
                     if (oked::TipSmallButton("Remove", "x")) del = (int)i;
-                    ImGui::Text("Prefab"); ImGui::SameLine(UiPx(120));
-                    if (AssetSlot("bmdpf", it.prefab, "Prefab", {".okayprefab"})) ed.dirty = true;
+                    ImGui::Text("Object Template"); ImGui::SameLine(UiPx(120));
+                    if (AssetSlot("bmdpf", it.prefab, "Object Template", {".okayprefab"})) ed.dirty = true;
                     ImGui::Text("Icon"); ImGui::SameLine(UiPx(120));
                     if (AssetSlot("bmdic", it.icon, "Texture", {".png", ".jpg", ".jpeg"})) ed.dirty = true;
                     ImGui::Separator();
@@ -16397,7 +16423,7 @@ void DrawInspector(EditorState& ed) {
     }
     if (auto* bl = dynamic_cast<Buildable*>(curComp)) {
         if (CompHeader("Buildable", bl, &toRemove)) {
-            ImGui::TextDisabled("Players may edit this in build mode. Put one on every palette prefab");
+            ImGui::TextDisabled("Players may edit this in build mode. Put one on every palette Object Template");
             ImGui::TextDisabled("and on level props players are allowed to rearrange.");
             if (ImGui::Checkbox("Players can edit##bl", &bl->editable)) ed.dirty = true;
             oked::FieldTip("Players can edit##bl");
@@ -16563,8 +16589,8 @@ void DrawInspector(EditorState& ed) {
                 if (ImGui::ColorEdit4("Glow When On##lt", g)) { lt->onEmissive = {g[0], g[1], g[2], g[3]}; ed.dirty = true; }
                 oked::FieldTip("Glow When On##lt");
             } else if (lt->kind == LogicTarget::Kind::Spawner) {
-                ImGui::Text("Prefab"); ImGui::SameLine(UiPx(120));
-                if (AssetSlot("ltpf", lt->spawnPrefab, "Prefab", {".okayprefab"})) ed.dirty = true;
+                ImGui::Text("Object Template"); ImGui::SameLine(UiPx(120));
+                if (AssetSlot("ltpf", lt->spawnPrefab, "Object Template", {".okayprefab"})) ed.dirty = true;
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Empty: uses a Spawner component on this object.");
                 float o[3] = {lt->spawnOffset.x, lt->spawnOffset.y, lt->spawnOffset.z};
                 if (ImGui::DragFloat3("Spawn Offset##lt", o, 0.05f)) { lt->spawnOffset = {o[0], o[1], o[2]}; ed.dirty = true; }
@@ -18222,7 +18248,7 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::InputText("Template##spwn", tn, sizeof(tn))) { c->templateName = tn; ed.dirty = true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Name of a scene object to clone (hidden at play as the blueprint).");
             { char pf[128]; std::strncpy(pf, c->prefabPath.c_str(), sizeof(pf) - 1); pf[sizeof(pf) - 1] = '\0';
-              if (ImGui::InputText("Prefab File##spwn", pf, sizeof(pf))) { c->prefabPath = pf; ed.dirty = true; }
+              if (ImGui::InputText("Object Template File##spwn", pf, sizeof(pf))) { c->prefabPath = pf; ed.dirty = true; }
               if (ImGui::IsItemHovered()) ImGui::SetTooltip("A .okayprefab to spawn when no Template object is set."); }
             if (ImGui::DragFloat("Interval##spwn", &c->interval, 0.1f, 0.05f, 600.0f, "%.2f s")) ed.dirty = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Seconds between spawns (within a wave).");
@@ -19071,12 +19097,12 @@ void DrawInspector(EditorState& ed) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = face the aim instantly.");
 
             SectionHeader("Weapon");
-            const char* modes[] = {"Bullets (built in)", "Projectile prefab", "Hitscan (instant ray)"};
+            const char* modes[] = {"Bullets (built in)", "Projectile Object Template", "Hitscan (instant ray)"};
             if (ImGui::Combo("Shoots##tds", &sh->fireMode, modes, 3)) ed.dirty = true;
             oked::FieldTip("Shoots##tds");
             if (sh->fireMode == (int)TopDownShooterController::FireMode::Prefab) {
-                if (AssetSlot("tdsproj", sh->projectile, "Prefab", {".okayprefab", ".prefab"})) ed.dirty = true;
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Drop a prefab. A Projectile 3D on it gets the speed; else its Rigidbody 3D.");
+                if (AssetSlot("tdsproj", sh->projectile, "Object Template", {".okayprefab", ".prefab"})) ed.dirty = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Drop an Object Template. A Projectile 3D on it gets the speed; else its Rigidbody 3D.");
             }
             const char* btns[] = {"Left mouse", "Right mouse", "Middle mouse", "None"};
             int fb = sh->fireButton < 0 || sh->fireButton > 2 ? 3 : sh->fireButton;
@@ -19410,7 +19436,7 @@ void DrawInspector(EditorState& ed) {
                 if (ImGui::InputTextWithHint("Projectile##t2", "examples/node_playground/shot.okayprefab", pb, sizeof(pb))) { t2->projectile = pb; ed.dirty = true; }
                 oked::FieldTip("Projectile##t2");
                 if (AcceptAssetPathField(t2->projectile)) ed.dirty = true;   // drop a prefab from Project
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Prefab spawned as a bullet — give it a Rigidbody2D (+ Lifetime).");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Object Template spawned as a bullet — give it a Rigidbody2D (+ Lifetime).");
             }
             if (t2->fireKey || t2->fireButton >= 0) {
                 if (ImGui::DragFloat("Bullet Speed##t2", &t2->projectileSpeed, 0.2f, 0.0f, 100.0f)) ed.dirty = true;
@@ -20127,7 +20153,7 @@ void DrawInspector(EditorState& ed) {
             if (DragVec3Axis("Offset##cf", off, 0.05f)) { cf->offset = {off[0], off[1], off[2]}; ed.dirty = true; }
             if (ImGui::DragFloat("Smoothing##cf", &cf->smoothing, 0.1f, 0.0f, 50.0f)) ed.dirty = true;
             oked::FieldTip("Smoothing##cf");
-            ImGui::TextDisabled("follows the named GameObject (0 = instant snap)");
+            ImGui::TextDisabled("follows the named object (0 = instant snap)");
         }
     }
     if (auto* vc = dynamic_cast<VirtualCamera*>(curComp)) {
@@ -20138,7 +20164,7 @@ void DrawInspector(EditorState& ed) {
             char fb[128];
             std::strncpy(fb, vc->follow.c_str(), sizeof(fb) - 1); fb[sizeof(fb) - 1] = '\0';
             if (ImGui::InputText("Follow##vc", fb, sizeof(fb))) { vc->follow = fb; ed.dirty = true; }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("GameObject to position relative to (the body).");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The object to position relative to (the body).");
             float off[3] = {vc->followOffset.x, vc->followOffset.y, vc->followOffset.z};
             if (DragVec3Axis("Follow Offset##vc", off, 0.05f)) { vc->followOffset = {off[0], off[1], off[2]}; ed.dirty = true; }
             int bm = (int)vc->bindingMode;
@@ -20176,7 +20202,7 @@ void DrawInspector(EditorState& ed) {
                 char db[128];
                 std::strncpy(db, vc->dollyPath.c_str(), sizeof(db) - 1); db[sizeof(db) - 1] = '\0';
                 if (ImGui::InputText("Path##vcd", db, sizeof(db))) { vc->dollyPath = db; ed.dirty = true; }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("GameObject holding a Dolly Path component.");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("The object holding a Dolly Path component.");
                 if (ImGui::Checkbox("Auto Dolly##vcd", &vc->autoDolly)) ed.dirty = true;
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Slide to the path point nearest the Follow target.");
                 if (!vc->autoDolly) {
@@ -20188,7 +20214,7 @@ void DrawInspector(EditorState& ed) {
             char lb[128];
             std::strncpy(lb, vc->lookAt.c_str(), sizeof(lb) - 1); lb[sizeof(lb) - 1] = '\0';
             if (ImGui::InputText("Look At##vc", lb, sizeof(lb))) { vc->lookAt = lb; ed.dirty = true; }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("GameObject to aim at (the aim).");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The object to aim at (the aim).");
             float lo[3] = {vc->lookAtOffset.x, vc->lookAtOffset.y, vc->lookAtOffset.z};
             if (DragVec3Axis("Look Offset##vc", lo, 0.05f)) { vc->lookAtOffset = {lo[0], lo[1], lo[2]}; ed.dirty = true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Added to the LookAt target before aiming (e.g. aim at the head).");
@@ -20837,8 +20863,8 @@ void DrawInspector(EditorState& ed) {
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("A correction bigger than this (a respawn, a wall the client went through) snaps instead of easing, and the camera jumps with it.");
             }
 
-            ImGui::TextUnformatted("Spawnable prefabs");
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The prefabs players may spawn on this host (net_spawn, Spawn Networked, a player that spawns its own pawn), relative to the game folder. The Player Spawner's prefab counts too. With an Anti-Cheat Config, its spawn allowlist decides instead.");
+            ImGui::TextUnformatted("Spawnable Object Templates");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The Object Templates players may spawn on this host (net_spawn, Spawn Networked, a player that spawns its own pawn), relative to the game folder. The Player Spawner's Object Template counts too. With an Anti-Cheat Config, its spawn allowlist decides instead.");
             int removePf = -1;
             for (int i = 0; i < (int)nm->spawnablePrefabs.size(); ++i) {
                 ImGui::PushID(i);
@@ -23733,7 +23759,7 @@ void DrawInspector(EditorState& ed) {
         ImGui::EndPopup();
     }
 
-    // Delete GameObject: a dangerous action, so a quiet one, well apart from Add Component: red text on an outline, the same width and a
+    // Delete Object (was "Delete GameObject"; the owner's word is Object, 2026-11-29): a dangerous action, so a quiet one, well apart from Add Component: red text on an outline, the same width and a
     // normal height, and it asks first (Ctrl+Z also brings the object back).
     // UI round 5 (owner: "Delete GameObject is quieter, not a loud red box"): no outline, soft red text, red only under the pointer.
     ImGui::Dummy(ImVec2(0, std::round(24.0f * g_uiScaleAll)));
@@ -23742,7 +23768,7 @@ void DrawInspector(EditorState& ed) {
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.93f, 0.42f, 0.40f, 0.12f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.93f, 0.42f, 0.40f, 0.22f));
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.90f, 0.50f, 0.48f, 0.80f));
-        if (ImGui::Button("Delete GameObject", ImVec2(-1, 0))) ImGui::OpenPopup("##deletego");
+        if (ImGui::Button("Delete Object", ImVec2(-1, 0))) ImGui::OpenPopup("##deletego");
         ImGui::PopStyleColor(4);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Delete this object and its children (asks first; Ctrl+Z brings it back).");
         if (ImGui::BeginPopup("##deletego")) {
@@ -24453,7 +24479,7 @@ void DrawViewport(EditorState& ed, bool uiPanel = false) {
                 ed.PushUndo();
                 std::string err;
                 placed = SceneSerializer::InstantiateFromFile(ed.scene(), path, &err);
-                if (!placed) ConsoleLog("Prefab load failed: " + err);
+                if (!placed) ConsoleLog("Could not load the Object Template: " + err);
             } else if (ext == ".okayscene") {
                 RequestLoad(ed, path);
             } else if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp") {
@@ -25704,7 +25730,7 @@ static bool AnyUnsavedWork(EditorState& ed) {
 // Opening, leaving and reverting rebuild every object in the scene, so they are queued from the panels (which hold
 // object pointers while they draw) and run between frames (ApplyPrefabModeQueue, just before NewFrame).
 static struct { std::string open; int leave = -1; bool leaveSave = false; bool revert = false; } g_pmQueue;
-static int g_prefabLeaveDepth = -1;        // >= 0: the "Save prefab changes?" question is open for going back to this depth
+static int g_prefabLeaveDepth = -1;        // >= 0: the "Save Object Template changes?" question is open for going back to this depth
 static std::string g_prefabLeaveError;
 static void StopEditorPreviews(EditorState& ed) {
     StopLivePreview(ed); StopAnimPreview(); StopModelScenePreview(ed); StopTimelinePreview();   // previews hold pointers into the scene that is about to be put aside
@@ -25712,25 +25738,25 @@ static void StopEditorPreviews(EditorState& ed) {
 }
 void OpenPrefabMode(EditorState&, const std::string& path) { g_pmQueue.open = path; }
 static void OpenPrefabModeNow(EditorState& ed, const std::string& path) {
-    if (ed.isPlaying()) { ShowErrorPopup("Stop Play first", "Prefab mode edits the prefab, not the running game. Press Stop, then open the prefab."); return; }
+    if (ed.isPlaying()) { ShowErrorPopup("Stop Play first", "Object Template mode edits the Object Template, not the running game. Press Stop, then open the Object Template."); return; }
     std::string why;
-    if (!ed.CanOpenPrefab(path, &why)) { ShowErrorPopup("Couldn't open the prefab", why); return; }
+    if (!ed.CanOpenPrefab(path, &why)) { ShowErrorPopup("Couldn't open the Object Template", why); return; }
     StopEditorPreviews(ed);
-    if (!ed.OpenPrefab(path, &why)) { ShowErrorPopup("Couldn't open the prefab", why); return; }
+    if (!ed.OpenPrefab(path, &why)) { ShowErrorPopup("Couldn't open the Object Template", why); return; }
     g_showHierarchy = true;
-    ConsoleLog("Prefab mode: editing " + std::filesystem::path(path).filename().string() + ". Save writes it; Back returns to " + ed.PrefabCrumbs()[(size_t)ed.PrefabDepth() - 1].label + ".");
+    ConsoleLog("Object Template mode: editing " + std::filesystem::path(path).filename().string() + ". Save writes it; Back returns to " + ed.PrefabCrumbs()[(size_t)ed.PrefabDepth() - 1].label + ".");
 }
 static void OpenPrefabModeOf(EditorState& ed, GameObject* go) {
     GameObject* r = go ? PrefabTools::NearestPrefabRoot(*go) : nullptr;
-    if (!r) { ShowErrorPopup("Couldn't open the prefab", "That object is not a prefab instance."); return; }
+    if (!r) { ShowErrorPopup("Couldn't open the Object Template", "That object is not an Object Template copy."); return; }
     OpenPrefabMode(ed, r->prefabSource);
 }
 static void SavePrefabCmd(EditorState& ed) {
     std::string err, warn;
-    if (!ed.SavePrefab(&err, &warn)) { g_lastSaveError = err; ConsoleLog(err, 2); ShowErrorPopup("Couldn't save the prefab", err + "\n\nNothing was lost: your edits are still open."); return; }
+    if (!ed.SavePrefab(&err, &warn)) { g_lastSaveError = err; ConsoleLog(err, 2); ShowErrorPopup("Couldn't save the Object Template", err + "\n\nNothing was lost: your edits are still open."); return; }
     g_lastSaveError.clear();
     g_lastSavedAt = okay::platform::TicksMs();
-    ConsoleLog("Saved prefab " + std::filesystem::path(ed.PrefabPath()).filename().string() + ". Instances in the scene update when you go Back.");
+    ConsoleLog("Saved Object Template " + std::filesystem::path(ed.PrefabPath()).filename().string() + ". Copies in the scene update when you go Back.");
     if (!warn.empty()) ConsoleLog(warn, 1);
 }
 static void LeavePrefabNow(EditorState& ed, int depth, bool save) {
@@ -25739,7 +25765,7 @@ static void LeavePrefabNow(EditorState& ed, int depth, bool save) {
 static void LeavePrefabReally(EditorState& ed, int depth, bool save) {
     std::string err;
     StopEditorPreviews(ed);
-    if (!ed.ClosePrefabTo(depth, save, &err)) { ShowErrorPopup("Couldn't leave the prefab", err + "\n\nYou are still in prefab mode and nothing was lost."); return; }
+    if (!ed.ClosePrefabTo(depth, save, &err)) { ShowErrorPopup("Couldn't leave the Object Template", err + "\n\nYou are still in Object Template mode and nothing was lost."); return; }
     ConsoleLog(depth == 0 ? std::string("Back in the scene.") : "Back in " + ed.PrefabCrumbs().back().label + ".");
     if (!ed.PrefabNote().empty()) ConsoleLog(ed.PrefabNote());
 }
@@ -25756,21 +25782,21 @@ static void ApplyPrefabModeQueue(EditorState& ed) {
         std::string err;
         if (!ed.InPrefabMode()) {}
         else if (ed.RevertPrefab(&err)) ConsoleLog("Reverted " + std::filesystem::path(ed.PrefabPath()).filename().string() + " to the saved file (Undo brings your edits back).");
-        else ShowErrorPopup("Couldn't revert the prefab", err);
+        else ShowErrorPopup("Couldn't revert the Object Template", err);
     }
     if (g_pmQueue.leave >= 0) { const int d = g_pmQueue.leave; const bool sv = g_pmQueue.leaveSave; g_pmQueue.leave = -1; if (ed.InPrefabMode() && d < ed.PrefabDepth()) LeavePrefabReally(ed, d, sv); }
 }
 static void DrawPrefabLeavePrompt(EditorState& ed) {
     if (g_prefabLeaveDepth >= 0 && !ed.InPrefabMode()) g_prefabLeaveDepth = -1;
-    if (g_prefabLeaveDepth >= 0) okayed::modalguard::OpenModalWhenFree("Save prefab changes?");
+    if (g_prefabLeaveDepth >= 0) okayed::modalguard::OpenModalWhenFree("Save Object Template changes?");
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(UiPx(480), 0), ImGuiCond_Always);
-    if (!ImGui::BeginPopupModal("Save prefab changes?", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    if (!ImGui::BeginPopupModal("Save Object Template changes?", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) return;
     const auto crumbs = ed.PrefabCrumbs();
     ImGui::TextWrapped("Save your changes before going back to %s?", g_prefabLeaveDepth >= 0 && g_prefabLeaveDepth < (int)crumbs.size() ? crumbs[(size_t)g_prefabLeaveDepth].label.c_str() : "the scene");
     for (size_t i = (size_t)std::max(g_prefabLeaveDepth + 1, 0); i < crumbs.size(); ++i)
         if (crumbs[i].unsaved) ImGui::BulletText("%s", crumbs[i].label.c_str());
-    ImGui::TextDisabled("If you don't save, the changes you made to the prefab are lost.");
+    ImGui::TextDisabled("If you don't save, the changes you made to the Object Template are lost.");
     if (!g_prefabLeaveError.empty()) { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.55f, 0.50f, 1.0f)); ImGui::TextWrapped("Couldn't save: %s", g_prefabLeaveError.c_str()); ImGui::PopStyleColor(); }
     ImGui::Dummy(ImVec2(0, oked::UiPx(8.0f)));
     const int depth = g_prefabLeaveDepth;
@@ -25799,9 +25825,9 @@ static void DrawPrefabModeBar(EditorState& ed) {
     ImGui::BeginChild("##prefabbar", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Borders);
     const std::string backTo = crumbs.size() >= 2 ? crumbs[crumbs.size() - 2].label : std::string("the scene");
     if (ImGui::Button("< Back")) RequestLeavePrefab(ed, ed.PrefabDepth() - 1);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Leave the prefab and return to %s, with its selection and view as you left them.", backTo.c_str());
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Leave the Object Template and return to %s, with its selection and view as you left them.", backTo.c_str());
     ImGui::SameLine();
-    ImGui::TextColored(ImVec4(0.55f, 0.90f, 1.0f, 1.0f), "PREFAB MODE");
+    ImGui::TextColored(ImVec4(0.55f, 0.90f, 1.0f, 1.0f), "OBJECT TEMPLATE");
     for (size_t i = 0; i < crumbs.size(); ++i) {
         ImGui::SameLine();
         ImGui::TextDisabled(">");
@@ -25821,7 +25847,7 @@ static void DrawPrefabModeBar(EditorState& ed) {
     ImGui::BeginDisabled(!unsaved);
     if (ImGui::SmallButton("Save")) SavePrefabCmd(ed);
     ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip(unsaved ? "Write %s (Ctrl+S). Instances in the scene update when you go Back." : "Nothing to save: the file is what you see.", std::filesystem::path(ed.PrefabPath()).filename().string().c_str());
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip(unsaved ? "Write %s (Ctrl+S). Copies in the scene update when you go Back." : "Nothing to save: the file is what you see.", std::filesystem::path(ed.PrefabPath()).filename().string().c_str());
     ImGui::SameLine();
     ImGui::BeginDisabled(!unsaved);
     if (ImGui::SmallButton("Revert")) {
@@ -25829,7 +25855,7 @@ static void DrawPrefabModeBar(EditorState& ed) {
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip(unsaved ? "Throw away the changes since the last save and read the file again. Undo brings them back." : "Nothing to revert.");
-    ImGui::TextDisabled("Editing %s on its own. Play is off here. Save, then Back: every instance of it in the scene is rebuilt.", std::filesystem::path(ed.PrefabPath()).filename().string().c_str());
+    ImGui::TextDisabled("Editing %s on its own. Play is off here. Save, then Back: every copy of it in the scene is rebuilt.", std::filesystem::path(ed.PrefabPath()).filename().string().c_str());
     ImGui::EndChild();
     ImGui::PopStyleColor();
 }
@@ -26033,7 +26059,7 @@ static bool SaveProject(EditorState& ed, bool interactive) {
     }
     if (!sceneSkipped && ed.InPrefabMode()) {   // the open prefab, the prefabs it was opened from, and the scene put aside
         std::string why;
-        if (ed.SaveAllPrefabLevels(&why)) saved.push_back("prefab and scene");
+        if (ed.SaveAllPrefabLevels(&why)) saved.push_back("Object Template and scene");
         else { ok = false; g_lastSaveError = why; ConsoleLog("Couldn't save: " + why, 2); }
     } else if (!sceneSkipped) {   // always written: "Save Project" means everything is on disk
         const std::string p = ed.path().empty() ? DefaultScenePath(ed) : ed.path();

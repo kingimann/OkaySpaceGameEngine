@@ -2,6 +2,7 @@
 #include "test_framework.hpp"
 #include "EditorLayoutMath.hpp"
 #include "HierarchyPanelModel.hpp"   // shared/: the Hierarchy row marks and their sizes at a UI scale
+#include "InspectorPanelModel.hpp"   // shared/: AutoNumberFor, a number shown as "Auto" below 0
 #include "okay/UI/OkayUITabFit.hpp"    // okayui/include: dock tabs that show their icon only when the title does not fit
 #include "okay/UI/OkayUIWindowFit.hpp" // okayui/include: a window that opens is held inside the editor window (audit item 27)
 #include "okay/UI/OkayUIPopupFit.hpp"  // okayui/include: right-click menu rows and a popup taller than the display (audit item 29)
@@ -999,6 +1000,65 @@ int main() {
         CHECK(FitsOnRow(100.0f, 8.0f, 92.4f, 200.0f));             // half a pixel of slack
         CHECK(!FitsOnRow(100.0f, 8.0f, 93.0f, 200.0f));            // past it: a new row
         CHECK(FitsOnRow(std::nanf(""), 8.0f, 10.0f, 20.0f) && FitsOnRow(10.0f, -50.0f, 10.0f, 20.0f));
+    }
+    {   // The Inspector's "Save as Template" at the right of the Lock row (PlaceRightButton): at 1280x800 it was measured 12 px narrower
+        // than it is drawn and ran past the panel's edge. At every row width it ends at the row's right edge, never left of what is
+        // before it, and goes under when the row is full.
+        using namespace okay::edlayout;
+        const RightButtonSpot a = PlaceRightButton(120.0f, 8.0f, 130.0f, 10.0f, 400.0f);   // room on the Lock row: right-aligned there
+        CHECK(a.sameLine && a.x == 270.0f);
+        const RightButtonSpot b = PlaceRightButton(300.0f, 8.0f, 130.0f, 10.0f, 400.0f);   // no room: its own row, still right-aligned
+        CHECK(!b.sameLine && b.x == 270.0f);
+        const RightButtonSpot c = PlaceRightButton(0.0f, 8.0f, 130.0f, 10.0f, 400.0f);     // nothing before it
+        CHECK(!c.sameLine && c.x == 270.0f);
+        const RightButtonSpot d = PlaceRightButton(60.0f, 8.0f, 130.0f, 10.0f, 100.0f);    // wider than the row: starts at its left
+        CHECK(!d.sameLine && d.x == 10.0f);
+        const RightButtonSpot e = PlaceRightButton(std::nanf(""), 8.0f, 130.0f, 10.0f, 400.0f);
+        CHECK(!e.sameLine && e.x == 10.0f);
+        bool allIn = true;
+        for (float row = 40.0f; row <= 900.0f; row += 1.0f) {        // every Inspector width, the Lock box ending a third of the way in
+            const float left = 6.0f, right = left + row, used = left + row / 3.0f, w = 124.0f;
+            const RightButtonSpot s = PlaceRightButton(used, 8.0f, w, left, right);
+            if (s.sameLine && (s.x < used + 8.0f || s.x + w > right + 0.5f)) allIn = false;                  // on the row: inside it
+            if (!s.sameLine && w <= row && (s.x < left || s.x + w > right + 0.5f)) allIn = false;            // own row: inside when it can be
+            if (!s.sameLine && w > row && s.x != left) allIn = false;
+        }
+        CHECK(allIn);
+    }
+    {   // The quick-reset row and Uniform (PlanResetRow): Uniform was measured narrower than drawn and was cut off at the edge.
+        using namespace okay::edlayout;
+        const ResetRowPlan wide = PlanResetRow(400.0f, 3, 80.0f, 70.0f, 8.0f);   // all on one row: (400 - 16 - 78) / 3
+        CHECK(!wide.toggleOwnLine && !wide.natural && wide.buttonW == 102.0f);
+        const ResetRowPlan mid = PlanResetRow(300.0f, 3, 80.0f, 70.0f, 8.0f);    // (300 - 94) / 3 = 68 < 80: Uniform under them
+        CHECK(mid.toggleOwnLine && !mid.natural && mid.buttonW == 94.0f);
+        const ResetRowPlan narrow = PlanResetRow(200.0f, 3, 80.0f, 70.0f, 8.0f); // 61 < 80 even alone: each its own width, the row wraps
+        CHECK(narrow.toggleOwnLine && narrow.natural);
+        const ResetRowPlan cam = PlanResetRow(200.0f, 2, 80.0f, 0.0f, 8.0f);     // a camera: two buttons, no toggle
+        CHECK(!cam.toggleOwnLine && !cam.natural && cam.buttonW == 96.0f);
+        CHECK(PlanResetRow(std::nanf(""), 3, 80.0f, 70.0f, 8.0f).natural);
+        bool fits = true;
+        for (float avail = 60.0f; avail <= 900.0f; avail += 1.0f) {   // a sized row never runs past the panel
+            const ResetRowPlan p = PlanResetRow(avail, 3, 80.0f, 70.0f, 8.0f);
+            if (p.natural) continue;   // each button its own width, wrapping (SameLineIfFits)
+            const float rowW = 3.0f * p.buttonW + 2.0f * 8.0f + (p.toggleOwnLine ? 0.0f : 8.0f + 70.0f);
+            if (rowW > avail + 0.5f || p.buttonW < 80.0f) fits = false;
+        }
+        CHECK(fits);
+    }
+    {   // A number where below 0 means "worked out for you" (a Mesh Renderer's Roughness, -1): "Auto" instead of "-1.000"
+        // (shared/InspectorPanelModel.hpp AutoNumberFor / AutoNumberWrite).
+        const okaypanels::AutoNumberView a = okaypanels::AutoNumberFor(-1.0f, false, -1.0f, 1.0f);
+        CHECK(a.isAuto && a.shown == 0.0f && a.min == 0.0f && a.max == 1.0f);   // the field starts at 0, so a drag gives a real value at once
+        CHECK(okaypanels::AutoNumberWrite(0.05f, a) == 0.05f);
+        CHECK(okaypanels::AutoNumberWrite(-0.5f, a) == 0.0f && okaypanels::AutoNumberWrite(3.0f, a) == 1.0f);   // never back to Auto by dragging
+        CHECK(okaypanels::AutoNumberWrite(std::nanf(""), a) == 0.0f);
+        const okaypanels::AutoNumberView r = okaypanels::AutoNumberFor(0.4f, false, -1.0f, 1.0f);
+        CHECK(!r.isAuto && r.shown == 0.4f);
+        CHECK(okaypanels::AutoNumberFor(0.0f, false, -1.0f, 1.0f).isAuto == false);   // 0 is a real value (a mirror)
+        CHECK(okaypanels::AutoNumberFor(std::nanf(""), false, -1.0f, 1.0f).isAuto);
+        CHECK(!okaypanels::AutoNumberFor(-1.0f, true, -1.0f, 1.0f).isAuto);            // a mixed selection shows "-", not Auto
+        const okaypanels::AutoNumberView open = okaypanels::AutoNumberFor(-1.0f, false, 0.0f, 0.0f);   // no range: no upper limit
+        CHECK(open.isAuto && open.min == 0.0f && open.max == 0.0f && okaypanels::AutoNumberWrite(25.0f, open) == 25.0f);
     }
     {   // UI round 13, audit item 48: the Animator's canvas and side panel at a UI scale (editor/EditorLayoutMath.hpp)
         using namespace okay::edlayout;

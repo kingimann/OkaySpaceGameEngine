@@ -36,7 +36,7 @@ inline bool DrawCreateItems(okay::editor::EditorState& ed) {
         if (car) { ed.Select(car); ed.view3D = true; ed.dirty = true; made = true;
                    ConsoleLog(std::string("Created ") + sh.name + " (press Play, walk to it with WASD and press E to get in)"); }
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Each vehicle has a driver seat: add a player (GameObject > Player), press Play, walk up and press E.");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Each vehicle has a driver seat: add a player (Add > Player), press Play, walk up and press E.");
     return made;
 }
 

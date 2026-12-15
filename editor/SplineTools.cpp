@@ -757,8 +757,8 @@ void DrawSplineInspector(EditorState& ed, GameObject* go, Component* comp, Compo
             ObjectCombo<Spline>(ed, "Spline##si", si->spline, "(this object)");
             ImGui::SeparatorText("What");
             ObjectCombo<Transform>(ed, "Copy Object##si", si->templateName, "(none)");
-            Tip("Place copies of this object (a lamp post you built). Wins over the prefab and mesh below.");
-            TextField(ed, "Prefab##si", si->prefabPath);
+            Tip("Place copies of this object (a lamp post you built). Wins over the Object Template and mesh below.");
+            TextField(ed, "Object Template##si", si->prefabPath);
             Tip("Or a .okayprefab file.");
             static const char* kItems[] = {"Tree", "Pine", "PalmTree", "Bush", "Rock", "StreetLamp", "Lantern", "Barrel", "Crate", "Signpost", "Crystal", "Cube", "Sphere", "Cylinder"};
             if (ImGui::BeginCombo("Mesh##si", si->meshName.c_str())) {

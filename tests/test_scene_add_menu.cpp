@@ -357,7 +357,7 @@ void SearchBox() {
         if (!r.empty()) {
             CHECK(r[0].label == "Goblin");
             CHECK(r[0].id == std::string(kIdPrefabPrefix) + "Enemies/Goblin.okayprefab");
-            CHECK(r[0].group == "Prefabs");
+            CHECK(r[0].group == "Object Templates");
         }
     }
     // Every catalog item has a unique id, a label, a group and (for a mesh) a real mesh name.

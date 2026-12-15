@@ -767,7 +767,7 @@ void DrawCheck(const LocWindowModel& model) {
                           "blue is the same as the source, purple is extra text.");
     ImGui::SameLine();
     if (ImGui::SmallButton(s_haveScan ? "Rescan" : "Scan project")) s_rescan = true;
-    Tip("Read scripts, scenes, prefabs, dialogue and quests. Unused keys can be filtered,\n"
+    Tip("Read scripts, scenes, Object Templates, dialogue and quests. Unused keys can be filtered,\n"
         "and keys the project uses that the table lacks are added to this report.");
     if (issues.empty()) s_showReport = false;
     else {

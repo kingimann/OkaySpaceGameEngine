@@ -213,7 +213,7 @@ PrefabOpResult Fail(const std::string& m) { PrefabOpResult r; r.message = m; ret
 // Runs `edit` (which writes prefab files through PrefabTools) as one undo step, with the other instances updated.
 template <class Fn>
 PrefabOpResult SourceEdit(EditorState& ed, GameObject& root, const std::string& doneText, Fn edit) {
-    if (root.prefabSource.empty()) return Fail("This object is not a prefab instance.");
+    if (root.prefabSource.empty()) return Fail("This object is not an Object Template copy.");
     const std::vector<std::string> reach = Reach(root.prefabSource);
     const std::vector<Snap> before = TakeFiles(reach);
     ed.PushUndo(doneText);   // first: capturing the other instances' overrides below edits the scene and belongs to this one step
@@ -237,7 +237,7 @@ PrefabOpResult SourceEdit(EditorState& ed, GameObject& root, const std::string& 
     ed.AttachUndoFiles(std::move(files));
     ed.dirty = true;
     r.ok = true;
-    r.message = doneText + (r.updatedInstances ? " (" + std::to_string(r.updatedInstances) + " other instance" + (r.updatedInstances == 1 ? "" : "s") + " updated)" : "");
+    r.message = doneText + (r.updatedInstances ? " (" + std::to_string(r.updatedInstances) + (r.updatedInstances == 1 ? " other copy" : " other copies") + " updated)" : "");
     if (!rebuildErr.empty()) r.message += "; could not update " + rebuildErr;
     return r;
 }
@@ -304,9 +304,9 @@ bool SaveAsPrefabFile(const GameObject& root, const std::string& path, std::stri
 std::string PrefabKindLabel(const PrefabInstanceInfo& i) {
     std::string s;
     switch (i.kind) {
-        case PrefabKind::Variant: s = "Prefab Variant" + (i.baseName.empty() ? std::string() : " of " + i.baseName); break;
-        case PrefabKind::Nested:  s = "Prefab with nested prefabs"; break;
-        default:                  s = "Prefab"; break;
+        case PrefabKind::Variant: s = "Object Template Variant" + (i.baseName.empty() ? std::string() : " of " + i.baseName); break;
+        case PrefabKind::Nested:  s = "Object Template with nested Object Templates"; break;
+        default:                  s = "Object Template"; break;
     }
     if (i.isNestedInstance) s += " (nested in " + i.outerName + ")";
     return s;
@@ -386,9 +386,9 @@ PrefabTarget TargetOf(const PrefabChange& ch, const std::string& field) {
 // ---- Actions ----------------------------------------------------------------------------------------
 
 PrefabOpResult PrefabRevert(EditorState& ed, GameObject& root, const std::vector<PrefabTarget>& targets) {
-    if (root.prefabSource.empty()) return Fail("This object is not a prefab instance.");
+    if (root.prefabSource.empty()) return Fail("This object is not an Object Template copy.");
     if (targets.empty()) return Fail("Nothing to revert.");
-    ed.PushUndo("Revert Prefab Overrides");
+    ed.PushUndo("Revert Object Template Overrides");
     const RootSlot slot = CaptureRootSlot(ed.scene(), root);
     GameObject* cur = &root;
     std::string err;
@@ -410,8 +410,8 @@ PrefabOpResult PrefabRevert(EditorState& ed, GameObject& root, const std::vector
 }
 
 PrefabOpResult PrefabRevertAll(EditorState& ed, GameObject& root) {
-    if (root.prefabSource.empty()) return Fail("This object is not a prefab instance.");
-    ed.PushUndo("Revert Prefab");
+    if (root.prefabSource.empty()) return Fail("This object is not an Object Template copy.");
+    ed.PushUndo("Revert Object Template");
     const RootSlot slot = CaptureRootSlot(ed.scene(), root);
     std::string err;
     GameObject* fresh = PrefabTools::RevertAll(ed.scene(), root, &err);
@@ -439,7 +439,7 @@ std::string ApplyObjectBlockedReason(const PrefabInstanceInfo& info) {
     if (info.kind == PrefabKind::Variant)
         return "This is a variant: an added or removed object is kept by Create Variant, not written into the base.";
     if (info.isNestedInstance)
-        return "This instance is a part of " + info.outerName + ": apply the object through the outer prefab.";
+        return "This copy is a part of " + info.outerName + ": apply the object through the outer Object Template.";
     return "";
 }
 
@@ -483,14 +483,14 @@ GameObject* LiveCounterpart(GameObject& liveRoot, const GameObject* g, const Gam
 
 PrefabOpResult PrefabApplyObject(EditorState& ed, GameObject& root, const PrefabObjectChange& ch) {
     PrefabInstanceInfo info;
-    if (!DescribePrefabInstance(root, info) || info.root != &root) return Fail("This object is not a prefab instance root.");
+    if (!DescribePrefabInstance(root, info) || info.root != &root) return Fail("This object is not the top object of an Object Template copy.");
     if (const std::string why = ApplyObjectBlockedReason(info); !why.empty()) return Fail(why);
     if (ch.added && (!ch.live || ch.live->IsDestroyed())) return Fail("The object is gone.");
     return SourceEdit(ed, root, std::string(ch.added ? "Added " : "Removed ") + ch.name + (ch.added ? " to " : " from ") + info.name, [&](std::string& err) {
         Scratch sc;
         if (!sc.Load(root.prefabSource, err)) return false;
         if (ch.added) {
-            if (ch.parentObject < 0 || ch.parentObject >= (int)sc.objs.size()) { err = "Cannot find where the object belongs in the prefab."; return false; }
+            if (ch.parentObject < 0 || ch.parentObject >= (int)sc.objs.size()) { err = "Cannot find where the object belongs in the Object Template."; return false; }
             const std::string text = SceneSerializer::SerializeObject(*ch.live);
             GameObject* c = SceneSerializer::InstantiateFromText(sc.scene, text, &err);
             if (!c) return false;
@@ -498,7 +498,7 @@ PrefabOpResult PrefabApplyObject(EditorState& ed, GameObject& root, const Prefab
             if (!ch.live->prefabSource.empty()) c->prefabSource = ch.live->prefabSource;
             c->transform->SetParent(sc.objs[(std::size_t)ch.parentObject]->transform, false);
         } else {
-            if (ch.prefabObject <= 0 || ch.prefabObject >= (int)sc.objs.size()) { err = "Cannot find the object in the prefab."; return false; }
+            if (ch.prefabObject <= 0 || ch.prefabObject >= (int)sc.objs.size()) { err = "Cannot find the object in the Object Template."; return false; }
             sc.scene.Destroy(sc.objs[(std::size_t)ch.prefabObject]);
             sc.scene.FlushDestroyed();
         }
@@ -509,7 +509,7 @@ PrefabOpResult PrefabApplyObject(EditorState& ed, GameObject& root, const Prefab
 
 PrefabOpResult PrefabApplyAll(EditorState& ed, GameObject& root) {
     PrefabInstanceInfo info;
-    if (!DescribePrefabInstance(root, info) || info.root != &root) return Fail("This object is not a prefab instance root.");
+    if (!DescribePrefabInstance(root, info) || info.root != &root) return Fail("This object is not the top object of an Object Template copy.");
     const bool objectsOk = ApplyObjectBlockedReason(info).empty();
     return SourceEdit(ed, root, "Applied all changes to " + info.name, [&](std::string& err) {
         if (!PrefabTools::ApplyAllToSource(root, &err)) return false;
@@ -521,12 +521,12 @@ PrefabOpResult PrefabApplyAll(EditorState& ed, GameObject& root) {
             Scratch sc;
             if (!sc.Load(root.prefabSource, err)) return false;
             if (c.added) {
-                if (c.parentObject < 0 || c.parentObject >= (int)sc.objs.size() || !c.live) { err = "Cannot find where " + c.name + " belongs in the prefab."; return false; }
+                if (c.parentObject < 0 || c.parentObject >= (int)sc.objs.size() || !c.live) { err = "Cannot find where " + c.name + " belongs in the Object Template."; return false; }
                 GameObject* n = SceneSerializer::InstantiateFromText(sc.scene, SceneSerializer::SerializeObject(*c.live), &err);
                 if (!n) return false;
                 n->transform->SetParent(sc.objs[(std::size_t)c.parentObject]->transform, false);
             } else {
-                if (c.prefabObject <= 0 || c.prefabObject >= (int)sc.objs.size()) { err = "Cannot find " + c.name + " in the prefab."; return false; }
+                if (c.prefabObject <= 0 || c.prefabObject >= (int)sc.objs.size()) { err = "Cannot find " + c.name + " in the Object Template."; return false; }
                 sc.scene.Destroy(sc.objs[(std::size_t)c.prefabObject]);
                 sc.scene.FlushDestroyed();
             }
@@ -538,26 +538,26 @@ PrefabOpResult PrefabApplyAll(EditorState& ed, GameObject& root) {
 }
 
 PrefabOpResult PrefabRevertObject(EditorState& ed, GameObject& root, const PrefabObjectChange& ch) {
-    if (root.prefabSource.empty()) return Fail("This object is not a prefab instance.");
+    if (root.prefabSource.empty()) return Fail("This object is not an Object Template copy.");
     if (ch.added) {
         if (!ch.live || ch.live->IsDestroyed() || !Inside(&root, ch.live) || ch.live == &root) return Fail("The object is gone.");
-        ed.PushUndo("Revert Prefab Object");
+        ed.PushUndo("Revert Object");
         ed.Deselect(ch.live);
         ed.scene().Destroy(ch.live);
         ed.scene().FlushDestroyed();
         ed.dirty = true;
         ClearPrefabInfoCache();
-        PrefabOpResult r; r.ok = true; r.root = &root; r.message = "Removed " + ch.name + " (it was added to the instance)";
+        PrefabOpResult r; r.ok = true; r.root = &root; r.message = "Removed " + ch.name + " (it was added to the copy)";
         return r;
     }
     Scratch sc;
     std::string err;
     if (!sc.Load(root.prefabSource, err)) return Fail(err);
-    if (ch.prefabObject <= 0 || ch.prefabObject >= (int)sc.objs.size()) return Fail("Cannot find " + ch.name + " in the prefab.");
+    if (ch.prefabObject <= 0 || ch.prefabObject >= (int)sc.objs.size()) return Fail("Cannot find " + ch.name + " in the Object Template.");
     GameObject* proto = sc.objs[(std::size_t)ch.prefabObject];
     GameObject* parent = proto->transform->Parent() ? LiveCounterpart(root, proto->transform->Parent()->gameObject, sc.root) : nullptr;
     if (!parent) return Fail("The parent of " + ch.name + " is gone too: use Revert All.");
-    ed.PushUndo("Restore Prefab Object");
+    ed.PushUndo("Restore Object");
     GameObject* back = SceneSerializer::InstantiateFromText(ed.scene(), SceneSerializer::SerializeObject(*proto), &err);
     if (!back) { ed.DiscardLastUndo(); return Fail(err); }
     back->transform->SetParent(parent->transform, false);
@@ -577,10 +577,10 @@ std::string DefaultVariantPath(const std::string& source) {
 }
 
 PrefabOpResult PrefabCreateVariant(EditorState& ed, GameObject& root, const std::string& variantPath) {
-    if (root.prefabSource.empty()) return Fail("This object is not a prefab instance.");
+    if (root.prefabSource.empty()) return Fail("This object is not an Object Template copy.");
     std::error_code ec;
     if (fs::exists(variantPath, ec)) return Fail(FileName(variantPath) + " already exists.");
-    ed.PushUndo("Create Prefab Variant");
+    ed.PushUndo("Create Object Template Variant");
     std::string err;
     if (!PrefabTools::SaveVariant(root, variantPath, &err)) { ed.DiscardLastUndo(); return Fail("Create Variant failed: " + err); }
     EditorState::FileEdit fe;
@@ -598,7 +598,7 @@ PrefabOpResult PrefabCreateVariant(EditorState& ed, GameObject& root, const std:
     ClearPrefabInfoCache();
     ed.dirty = true;
     PrefabOpResult r; r.ok = true; r.root = &root;
-    r.message = "Created variant " + FileName(variantPath) + " of " + baseName + "; this object is now an instance of it";
+    r.message = "Created variant " + FileName(variantPath) + " of " + baseName + "; this object is now a copy of it";
     return r;
 }
 
@@ -611,7 +611,7 @@ PrefabOpResult PrefabNewVariantFile(EditorState& ed, const std::string& basePath
     if (!sc.Load(basePath, err)) return Fail("Cannot read " + FileName(basePath) + ": " + err);
     sc.root->prefabSource = basePath;
     if (!PrefabTools::SaveVariant(*sc.root, variantPath, &err)) return Fail("Create Variant failed: " + err);
-    ed.PushUndo("Create Prefab Variant");   // the scene does not change; the step carries the new file so Undo deletes it
+    ed.PushUndo("Create Object Template Variant");   // the scene does not change; the step carries the new file so Undo deletes it
     EditorState::FileEdit fe;
     fe.path = Norm(variantPath); fe.hadBefore = false; fe.hasAfter = true;
     if (!EditorState::ReadTextFile(variantPath, fe.after)) { ed.DiscardLastUndo(); return Fail("Create Variant failed: cannot read back " + FileName(variantPath)); }
@@ -622,23 +622,23 @@ PrefabOpResult PrefabNewVariantFile(EditorState& ed, const std::string& basePath
 }
 
 PrefabOpResult PrefabUnpack(EditorState& ed, GameObject& go, bool completely) {
-    if (!PrefabTools::IsPrefabInstance(go)) return Fail("This object is not a prefab instance.");
-    ed.PushUndo(completely ? "Unpack Prefab Completely" : "Unpack Prefab");
+    if (!PrefabTools::IsPrefabInstance(go)) return Fail("This object is not an Object Template copy.");
+    ed.PushUndo(completely ? "Unpack Object Template Completely" : "Unpack Object Template");
     const int n = PrefabTools::Unpack(go, completely);
     if (n == 0) { ed.DiscardLastUndo(); return Fail("Nothing to unpack."); }
     ed.dirty = true;
     ClearPrefabInfoCache();
     PrefabOpResult r; r.ok = true; r.root = &go;
-    r.message = "Unpacked " + std::to_string(n) + " prefab link" + (n == 1 ? "" : "s");
+    r.message = "Unpacked " + std::to_string(n) + " Object Template link" + (n == 1 ? "" : "s");
     return r;
 }
 
 PrefabOpResult PrefabUpdateInstances(EditorState& ed, const std::string& sourcePath) {
-    if (sourcePath.empty()) return Fail("No prefab.");
+    if (sourcePath.empty()) return Fail("No Object Template.");
     const std::vector<std::string> files{Norm(sourcePath)};
-    ed.PushUndo("Update Prefab Instances");   // before the capture: it edits the scene and belongs to the same step
+    ed.PushUndo("Update Object Template Copies");   // before the capture: it edits the scene and belongs to the same step
     std::vector<Dependent> deps = CaptureDependents(ed.scene(), nullptr, files);   // keep what each one changed
-    if (deps.empty()) { ed.DiscardLastUndo(); return Fail("No instance of " + FileName(sourcePath) + " in the scene."); }
+    if (deps.empty()) { ed.DiscardLastUndo(); return Fail("No copy of " + FileName(sourcePath) + " in the scene."); }
     SceneSerializer::ClearPrefabCache();
     std::string err;
     PrefabOpResult r;
@@ -648,7 +648,7 @@ PrefabOpResult PrefabUpdateInstances(EditorState& ed, const std::string& sourceP
     ed.dirty = true;
     ClearPrefabInfoCache();
     r.ok = true;
-    r.message = "Updated " + std::to_string(r.updatedInstances) + " instance" + (r.updatedInstances == 1 ? "" : "s") + " of " + FileName(sourcePath);
+    r.message = "Updated " + std::to_string(r.updatedInstances) + (r.updatedInstances == 1 ? " copy" : " copies") + " of " + FileName(sourcePath);
     return r;
 }
 

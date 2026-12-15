@@ -270,10 +270,10 @@ bool EditorState::ReadTextFile(const std::string& path, std::string& out) {
 bool EditorState::AttachUndoFiles(std::vector<FileEdit> edits) {
     if (m_suppressUndo || m_playing || edits.empty()) return false;
     if (m_pending.open) {
-        m_pending.extras.push_back(MakeFileUndo(std::move(edits), m_pending.name.empty() ? "Edit Prefab" : m_pending.name));
+        m_pending.extras.push_back(MakeFileUndo(std::move(edits), m_pending.name.empty() ? "Edit Object Template" : m_pending.name));
         return true;
     }
-    PushUndo("Edit Prefab", MakeFileUndo(std::move(edits)));
+    PushUndo("Edit Object Template", MakeFileUndo(std::move(edits)));
     return true;
 }
 
@@ -1009,7 +1009,7 @@ bool EditorState::Save(const std::string& path, std::string* error) {
         return false;
     }
     if (!m_levels.empty()) {
-        if (error) *error = "A prefab is open: use Save Prefab, or leave prefab mode first (the scene is saved from there).";
+        if (error) *error = "An Object Template is open: use Save in the bar above the Scene view, or leave Object Template mode first (the scene is saved from there).";
         return false;
     }
     SaveEditedMeshAssets();
@@ -1054,7 +1054,7 @@ bool EditorState::Load(const std::string& path, std::string* error) {
         if (!beforeLoad(path, &why)) { if (error) *error = why.empty() ? "This project can't be opened yet." : why; return false; }
     }
     if (!m_levels.empty()) {
-        if (error) *error = "A prefab is open. Leave prefab mode (Back) before opening another scene.";
+        if (error) *error = "An Object Template is open. Leave Object Template mode (Back) before opening another scene.";
         return false;
     }
     if (finishFrozenTick) finishFrozenTick();   // never rebuild a scene frozen mid-frame
@@ -1093,7 +1093,7 @@ EditorState::NewProjectResult EditorState::CreateProject(const std::string& root
     namespace fs = std::filesystem;
     NewProjectResult r;
     if (m_playing) { r.error = "Stop Play first."; return r; }
-    if (!m_levels.empty()) { r.error = "A prefab is open. Leave prefab mode (Back) first."; return r; }
+    if (!m_levels.empty()) { r.error = "An Object Template is open. Leave Object Template mode (Back) first."; return r; }
     if (finishFrozenTick) finishFrozenTick();
     okayproj::Made made;
     std::string err;
@@ -1421,7 +1421,7 @@ std::vector<EditorState::PrefabCrumb> EditorState::PrefabCrumbs() const {
 
 std::string EditorState::PlayBlockedReason() const {
     if (m_levels.empty()) return "";
-    return "Play is off while a prefab is open. Go Back to the scene to play it.";
+    return "Play is off while an Object Template is open. Go Back to the scene to play it.";
 }
 
 bool EditorState::PrefabOuterUnsaved() const {
@@ -1454,11 +1454,11 @@ bool EditorState::CanOpenPrefab(const std::string& path, std::string* why) const
     auto no = [&](const std::string& m) { if (why) *why = m; return false; };
     if (m_playing) return no("Stop Play first.");
     std::error_code ec;
-    if (path.empty() || !fs::is_regular_file(path, ec)) return no("The prefab file doesn't exist: " + path);
-    if (fs::path(path).extension() != ".okayprefab") return no(fs::path(path).filename().string() + " is not a prefab (.okayprefab).");
-    if (IsVariantFile(path)) return no(fs::path(path).filename().string() + " is a variant. Variants keep a link to their base prefab, so they are changed by their overrides (Inspector) or by opening the base prefab.");
+    if (path.empty() || !fs::is_regular_file(path, ec)) return no("The Object Template file doesn't exist: " + path);
+    if (fs::path(path).extension() != ".okayprefab") return no(fs::path(path).filename().string() + " is not an Object Template (.okayprefab).");
+    if (IsVariantFile(path)) return no(fs::path(path).filename().string() + " is a variant. Variants keep a link to their base Object Template, so they are changed by their overrides (Inspector) or by opening the base Object Template.");
     if (!m_levels.empty()) {
-        if (SameFile(path, m_ses.path)) return no(fs::path(path).filename().string() + " is the prefab you are editing.");
+        if (SameFile(path, m_ses.path)) return no(fs::path(path).filename().string() + " is the Object Template you are editing.");
         for (const Level& lv : m_levels)
             if (!lv.ses.path.empty() && SameFile(path, lv.ses.path)) return no(fs::path(path).filename().string() + " is already open further out (see the bar at the top of the Scene view).");
     }
@@ -1492,7 +1492,7 @@ void EditorState::CaptureInstanceOverrides() {
     for (GameObject* g : inst) PrefabTools::CaptureOverrides(*g);
     const std::string after = SceneSerializer::Serialize(m_scene);
     if (after == before) return;
-    RecordStep(before, after, "Record Prefab Overrides", CaptureSelection(), 0);
+    RecordStep(before, after, "Record Object Template Overrides", CaptureSelection(), 0);
     m_known = after;
     if (wasClean) MarkClean(); else dirty = true;
 }
@@ -1520,7 +1520,7 @@ bool EditorState::OpenPrefab(const std::string& pathIn, std::string* error) {
     lv.unsaved = dirty || Fingerprint(lv.text) != m_savedPrint;
     StopNetwork();
     if (!SceneSerializer::Deserialize(m_scene, text)) {
-        if (error) *error = "Couldn't open " + fs::path(path).filename().string() + ": the prefab did not load into the editor.";
+        if (error) *error = "Couldn't open " + fs::path(path).filename().string() + ": the Object Template did not load into the editor.";
         return false;
     }
     ++m_undoSerial;   // a widget session that was open across this swap (the menu item that opened the prefab) must not record it as an edit
@@ -1550,7 +1550,7 @@ bool EditorState::OpenPrefab(const std::string& pathIn, std::string* error) {
 
 bool EditorState::OpenPrefabOf(GameObject* go, std::string* error) {
     GameObject* r = go ? PrefabTools::NearestPrefabRoot(*go) : nullptr;
-    if (!r) { if (error) *error = "That object is not a prefab instance."; return false; }
+    if (!r) { if (error) *error = "That object is not an Object Template copy."; return false; }
     return OpenPrefab(r->prefabSource, error);
 }
 
@@ -1565,9 +1565,9 @@ bool EditorState::PrefabChangedOnDisk() const { return !m_levels.empty() && Pref
 
 bool EditorState::SavePrefab(std::string* error, std::string* warning) {
     auto fail = [&](const std::string& m) { if (error) *error = m; return false; };
-    if (m_levels.empty()) return fail("No prefab is open.");
+    if (m_levels.empty()) return fail("No Object Template is open.");
     GameObject* root = PrefabRootObject();
-    if (!root) return fail("The prefab's root object was deleted, so there is nothing to save. Undo the delete, or go Back and discard.");
+    if (!root) return fail("The Object Template's root object was deleted, so there is nothing to save. Undo the delete, or go Back and discard.");
     if (PrefabChangedOnDisk() && !m_ses.overwriteArmed) {   // never replace someone else's change without saying so
         m_ses.overwriteArmed = true;
         return fail(fs::path(m_ses.path).filename().string() + " was changed outside the editor since you opened it, so saving would replace that change. Nothing was written. Save again to overwrite the file with your version, or Revert to load the file as it is now.");
@@ -1582,23 +1582,23 @@ bool EditorState::SavePrefab(std::string* error, std::string* warning) {
     m_ses.overwriteArmed = false;
     MarkClean();
     if (warning && outside)
-        *warning = std::to_string(outside) + (outside == 1 ? " object sits" : " objects sit") + " outside the prefab's root and was not saved. Drag it under the root to include it.";
+        *warning = std::to_string(outside) + (outside == 1 ? " object sits" : " objects sit") + " outside the Object Template's root and was not saved. Drag it under the root to include it.";
     return true;
 }
 
 bool EditorState::RevertPrefab(std::string* error) {
     auto fail = [&](const std::string& m) { if (error) *error = m; return false; };
-    if (m_levels.empty()) return fail("No prefab is open.");
+    if (m_levels.empty()) return fail("No Object Template is open.");
     std::string text, guid, err;
     if (!BuildPrefabText(m_ses.path, text, guid, &err)) return fail("Couldn't read " + fs::path(m_ses.path).filename().string() + ": " + err);
     if (finishFrozenTick) finishFrozenTick();
-    PushUndo("Revert Prefab");   // closes the step before it; the reload below is one step of its own
+    PushUndo("Revert Object Template");   // closes the step before it; the reload below is one step of its own
     StopNetwork();
     if (!SceneSerializer::Deserialize(m_scene, text)) return fail("The file did not load.");
     if (GameObject* nr = m_scene.FindByGuid(guid)) nr->SetGuid(m_ses.rootGuid);   // the root keeps its id, so Undo of the revert finds it again
     m_scene.SetName(StemOf(m_ses.path));
     Select(PrefabRootObject());
-    SyncHistory();                                  // records "Revert Prefab" (nothing when there was nothing to revert)
+    SyncHistory();                                  // records "Revert Object Template" (nothing when there was nothing to revert)
     m_ses.disk = PrefabDiskPrint(m_ses.path);       // the file as it is now is what was read
     m_ses.overwriteArmed = false;
     m_savedPrint = Fingerprint(m_known);            // what is on screen is the file
@@ -1609,7 +1609,7 @@ bool EditorState::RevertPrefab(std::string* error) {
 
 bool EditorState::ClosePrefab(bool save, std::string* error) {
     auto fail = [&](const std::string& m) { if (error) *error = m; return false; };
-    if (m_levels.empty()) return fail("No prefab is open.");
+    if (m_levels.empty()) return fail("No Object Template is open.");
     SyncHistory();
     if (save && !SavePrefab(error)) return false;
     const std::vector<std::string> saved = m_ses.saved;   // what was written here, and in the levels opened from here
@@ -1666,7 +1666,7 @@ int EditorState::RefreshInstancesOf(const std::vector<std::string>& paths, std::
     m_scene.FlushDestroyed();   // the old instances are gone now, so the text below does not hold two
     const std::string after = SceneSerializer::Serialize(m_scene);
     if (after != before) {
-        RecordStep(before, after, "Update Prefab Instances", sel, 0);
+        RecordStep(before, after, "Update Object Template Copies", sel, 0);
         m_known = after;
         dirty = true;
     }
@@ -1674,7 +1674,7 @@ int EditorState::RefreshInstancesOf(const std::vector<std::string>& paths, std::
     if (report) {
         std::string names;
         for (const std::string& p : paths) names += (names.empty() ? "" : ", ") + StemOf(p);
-        *report = "Updated " + std::to_string(rebuilt) + (rebuilt == 1 ? " instance" : " instances") + " of " + names;
+        *report = "Updated " + std::to_string(rebuilt) + (rebuilt == 1 ? " copy" : " copies") + " of " + names;
         if (failed) *report += "; " + std::to_string(failed) + " could not be rebuilt (" + firstError + ")";
         else if (!warnings.empty()) *report += " (" + warnings.front() + (warnings.size() > 1 ? ", +" + std::to_string(warnings.size() - 1) + " more" : std::string()) + ")";
     }

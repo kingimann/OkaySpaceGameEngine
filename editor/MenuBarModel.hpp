@@ -230,7 +230,7 @@ struct Top { std::string id, label; bool hostDrawn = false; };   // hostDrawn: t
 /// The menu bar, left to right.
 inline const std::vector<Top>& TopMenus() {
     static const std::vector<Top> t = {
-        {"file", "File", false}, {"edit", "Edit", false}, {"gameobject", "GameObject", false}, {"view", "View", false},
+        {"file", "File", false}, {"edit", "Edit", false}, {"gameobject", "Add", false}, {"view", "View", false},
         {"plugins", "Plugins", true}, {"help", "Help", false}};
     return t;
 }
@@ -329,7 +329,7 @@ inline std::vector<Entry> GameObjectMenu(const State& s) {
     m.push_back(Sep());
     for (Entry& c : CreateCategories()) m.push_back(std::move(c));
     m.push_back(Sep());
-    m.push_back(Item("go.instantiate", "Instantiate Prefab...", "", "Put a copy of a prefab from the project into the scene."));
+    m.push_back(Item("go.instantiate", "Object Template...", "", "Place a copy of an Object Template (a saved object from your files) into the scene."));
     m.push_back(Sep());
     m.push_back(OnlyIf(Item("go.arraydup", "Array Duplicate...", "", "Make a row, grid or ring of copies of the selected object."), sel, kNeedSelection));
     m.push_back(OnlyIf(Item("go.snap", "Snap Position to Grid", "", "Round the selected object's position to the snap size."), sel, kNeedSelection));

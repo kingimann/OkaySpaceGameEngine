@@ -367,11 +367,11 @@ Back to the [code index](../code_index.md). 88 headers, 600 names.
 - `TextureImportSampling` function, line 77
 - `ImportFlagOn` function, line 95
 - `ModelImportOptions` struct, line 98: What a model's sidecar asks for when it is brought into a scene.
-- `ReadModelImportOptions` function, line 110
-- `AudioImportOptions` struct, line 130: What an audio file's sidecar asks for when the file is loaded.
-- `ImportLower` function, line 135
-- `ReadAudioImportOptions` function, line 145
-- `ApplyTextureImportSettings` function, line 155: Apply the texture's 'maxSize' to a freshly loaded image (never enlarges).
+- `ReadModelImportOptions` function, line 113
+- `AudioImportOptions` struct, line 135: What an audio file's sidecar asks for when the file is loaded.
+- `ImportLower` function, line 140
+- `ReadAudioImportOptions` function, line 150
+- `ApplyTextureImportSettings` function, line 160: Apply the texture's 'maxSize' to a freshly loaded image (never enlarges).
 
 ## `engine/include/okay/Core/Inflate.hpp`
 

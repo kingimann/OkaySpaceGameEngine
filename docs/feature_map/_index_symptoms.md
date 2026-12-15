@@ -478,6 +478,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | blocks vanish instead of breaking | [6.6](06-physics.md#66-destructibles-and-projectiles) Destructibles and projectiles |
 | bloom or occlusion missing on one renderer | [2.5](02-rendering-world.md#25-post-processing) Post-processing |
 | body twitches on a hit | [5.8](05-animation-ik.md#58-ragdolls-and-hit-reactions) Ragdolls and hit reactions |
+| bot.<family>` rules in the evidence log and audit log | [39.16](39-security-anticheat.md#3916-anti-bot-server-side-rules-behaviour-signals-risk-ladder-reviews) Anti-bot: server-side rules, behaviour signals, risk ladder, reviews |
 | boxes or question marks instead of Japanese, Chinese or Korean text | [37.4](37-platform-windowing.md#374-system-fonts) System fonts |
 | brush does nothing on a coarse mesh | [3.8](03-modeling-import.md#38-sculpt-and-paint-brushes) Sculpt and paint brushes |
 | Build Settings > Android says the tools are missing | [18.19](18-build-export-release.md#1819-android-export-apk-build-and-run-debug) Android export (APK, Build and Run, Debug) |
@@ -924,6 +925,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | players kicked for speed | [39.1](39-security-anticheat.md#391-server-authority-checks-and-gameplay-validation) Server authority checks and gameplay validation |
 | players on Linux or Mac cannot get a build | [56.1](43-proposals.md#561-desktop-packaging) Desktop packaging |
 | playtime stays zero | [17.7](17-launcher-platform.md#177-profiles-badges-achievements) Profiles, badges, achievements |
+| Please confirm you are playing: type the number N." on `__ac/challenge | [39.16](39-security-anticheat.md#3916-anti-bot-server-side-rules-behaviour-signals-risk-ladder-reviews) Anti-bot: server-side rules, behaviour signals, risk ladder, reviews |
 | plugin built for an older editor breaks | [24.4](20-35-planned.md#244-plugin-sdk) Plugin SDK |
 | plugin shows "(error) | [24.2](20-35-planned.md#242-editor-extensions) Editor extensions |
 | points cannot be picked in the Scene view | [2.11](02-rendering-world.md#211-splines-and-spline-tools) Splines and spline tools |
@@ -951,6 +953,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | Recently played with" missing people | [16.9](16-networking.md#169-match-results-stats-and-leaderboards) Match results, stats and leaderboards |
 | red and green indicators look the same | [32.3](20-35-planned.md#323-colorblind-options) Colorblind options |
 | red squiggles are wrong or missing | [13.5](13-scripting.md#135-script-editor-autocomplete-errors-rename-format) Script editor: autocomplete, errors, rename, format |
+| refusal":"rate_limit"` (and the other refusal names) in JSON answers | [39.16](39-security-anticheat.md#3916-anti-bot-server-side-rules-behaviour-signals-risk-ladder-reviews) Anti-bot: server-side rules, behaviour signals, risk ladder, reviews |
 | relay refused | [39.8](39-security-anticheat.md#398-relay-hardening) Relay hardening |
 | relay refused" or the code is hosted by someone else | [16.14](16-networking.md#1614-relay-server-nat-traversal) Relay server (NAT traversal) |
 | reload on save does nothing | [15.8](15-editor.md#158-plugin-system-and-plugins-menu) Plugin system and Plugins menu |

@@ -114,11 +114,11 @@ void TestRefusals() {
     CHECK(PrefabTools::SaveVariant(*inst, var, &err));
     CHECK(!ed.CanOpenPrefab(var, &why) && Has(why, "variant"));
     CHECK(!ed.OpenPrefab(var, &why) && !ed.InPrefabMode());
-    CHECK(!ed.ClosePrefab(false, &why) && Has(why, "No prefab is open"));
+    CHECK(!ed.ClosePrefab(false, &why) && Has(why, "No Object Template is open"));
     CHECK(!ed.SavePrefab(&why) && !ed.RevertPrefab(&why));
     CHECK(ed.CanOpenPrefab(f.enemy));
     CHECK(ed.OpenPrefab(f.enemy));
-    CHECK(!ed.CanOpenPrefab(f.enemy, &why) && Has(why, "prefab you are editing"));   // not itself
+    CHECK(!ed.CanOpenPrefab(f.enemy, &why) && Has(why, "Object Template you are editing"));   // not itself
     CHECK(ed.PlayBlockedReason().find("Play is off") == 0);
 }
 
@@ -161,8 +161,8 @@ void TestOpenSaveClose() {
     // Play is off; saving or opening a scene is refused (the scene is put aside)
     ed.Play();
     CHECK(!ed.isPlaying());
-    CHECK(!ed.Save(f.scene, &err) && Has(err, "prefab is open"));
-    CHECK(!ed.Load(f.scene, &err) && Has(err, "prefab is open"));
+    CHECK(!ed.Save(f.scene, &err) && Has(err, "Object Template is open"));
+    CHECK(!ed.Load(f.scene, &err) && Has(err, "Object Template is open"));
     CHECK(ed.InPrefabMode());
 
     // ---- dirty tracking and undo in this level
@@ -201,17 +201,17 @@ void TestOpenSaveClose() {
     CHECK(Find(ed, "EnemyB")->GetComponent<SpriteRenderer>()->color.r == 1 && Find(ed, "EnemyB")->GetComponent<SpriteRenderer>()->color.g == 0);   // overrides kept
     CHECK(Find(ed, "SquadA")->transform->localPosition.x == -3);
     CHECK(TopLevel(ed) == order0);                                                      // top-level order unchanged
-    CHECK(Has(ed.PrefabNote(), "Updated 3 instances of enemy"));
+    CHECK(Has(ed.PrefabNote(), "Updated 3 copies of enemy"));
     // the Squad instance holds an Enemy too: it was rebuilt as well (3 Hats would mean the nested one too)
     int hatsUnderSquad = 0;
     for (const auto& u : ed.scene().Objects()) if (u->name == "Hat" && u->transform->Parent() && u->transform->Parent()->gameObject->name == "Lead") ++hatsUnderSquad;
     CHECK(hatsUnderSquad == 1);
     // the scene has its own history back, plus two steps made by going into and out of prefab mode:
     // the overrides of its instances were recorded (EnemyB was moved and recoloured), and the refresh
-    CHECK(ed.dirty && ed.UndoDepth() == sceneUndo0 + 2 && ed.UndoName() == "Update Prefab Instances");
+    CHECK(ed.dirty && ed.UndoDepth() == sceneUndo0 + 2 && ed.UndoName() == "Update Object Template Copies");
     CHECK(ed.Undo());
     CHECK(Count(ed, "Hat") == 0 && Find(ed, "EnemyB")->Guid() == selGuid && Find(ed, "EnemyB")->transform->localPosition.x == 5);
-    CHECK(ed.UndoName() == "Record Prefab Overrides");
+    CHECK(ed.UndoName() == "Record Object Template Overrides");
     CHECK(ed.Undo());
     CHECK(ed.UndoName() == "Move Pre");
     CHECK(ed.Redo() && ed.Redo());
@@ -235,7 +235,7 @@ void TestDiscardAndRevert() {
     // Revert reads the file again: one undo step, the level counts as saved
     CHECK(ed.RevertPrefab(&err));
     CHECK(Count(ed, "Hat") == 0 && !ed.dirty && !ed.HasUnsavedChanges() && ed.PrefabRootObject() && ed.selected() == ed.PrefabRootObject());
-    CHECK(ed.UndoName() == "Revert Prefab");
+    CHECK(ed.UndoName() == "Revert Object Template");
     CHECK(ed.Undo());                       // Undo brings the edits back, and they count as unsaved again
     CHECK(Count(ed, "Hat") == 1 && ed.HasUnsavedChanges() && ed.PrefabRootObject());
     CHECK(ed.Redo());
@@ -308,8 +308,8 @@ void TestNested() {
     CHECK(ed.PrefabDepth() == 1 && ed.PrefabPath() == f.squad);
     CHECK(ed.PrefabRootObject() && ed.PrefabRootObject()->name == "Squad");
     CHECK(Count(ed, "Hat") == 1 && ed.scene().Find("Lead") && !ed.scene().Find("Lead")->prefabSource.empty());
-    CHECK(ed.dirty && Has(ed.PrefabNote(), "Updated 1 instance of enemy"));
-    CHECK(ed.UndoName() == "Update Prefab Instances");
+    CHECK(ed.dirty && Has(ed.PrefabNote(), "Updated 1 copy of enemy"));
+    CHECK(ed.UndoName() == "Update Object Template Copies");
     // save the Squad: the nested prefab stays a link in the file, not a copy
     CHECK(ed.SavePrefab(&err));
     CHECK(Has(ReadAll(f.squad), "nestedprefab"));
@@ -320,7 +320,7 @@ void TestNested() {
     CHECK(sq && sq->name == "SquadA" && sq->transform->localPosition.x == -3);
     CHECK(Count(ed, "Hat") == 3);                           // EnemyA and EnemyB (instances of the Enemy saved in the inner level) and the one inside the Squad
     CHECK(Find(ed, "EnemyB")->transform->localPosition.x == 5 && Find(ed, "EnemyB")->GetComponent<SpriteRenderer>()->color.g == 0);   // their overrides survived
-    CHECK(Has(ed.PrefabNote(), "Updated 3 instances"));
+    CHECK(Has(ed.PrefabNote(), "Updated 3 copies"));
     bool hatInLead = false;
     for (const auto& u : ed.scene().Objects()) if (u->name == "Hat" && u->transform->Parent() && u->transform->Parent()->gameObject->name == "Lead") hatInLead = true;
     CHECK(hatInLead);

@@ -985,6 +985,39 @@ inline bool FitsOnRow(float usedRight, float gap, float w, float rightEdge) {
 }
 inline float CentredX(float availW, float w) { return std::max(0.0f, (availW - w) * 0.5f); }
 
+/// A button kept at a row's right end (the Inspector's "Save as Template" after Lock): on the row of the item before it when it fits
+/// there (FitsOnRow), else on a row of its own; either way its right edge is the row's right edge, and it never starts left of the
+/// item before it or of the row. x is the button's left, in the same coordinates as the other three. usedRight <= 0: nothing before it.
+struct RightButtonSpot { bool sameLine = false; float x = 0.0f; };
+inline RightButtonSpot PlaceRightButton(float usedRight, float gap, float w, float rowLeft, float rowRight) {
+    RightButtonSpot s;
+    if (!std::isfinite(usedRight) || !std::isfinite(gap) || !std::isfinite(w) || !std::isfinite(rowLeft) || !std::isfinite(rowRight)) {
+        s.x = std::isfinite(rowLeft) ? rowLeft : 0.0f;
+        return s;
+    }
+    s.sameLine = usedRight > 0.0f && FitsOnRow(usedRight, gap, w, rowRight);
+    const float least = s.sameLine ? usedRight + std::max(0.0f, gap) : rowLeft;
+    s.x = std::max(least, rowRight - std::max(0.0f, w));
+    return s;
+}
+
+/// The Inspector's quick-reset row (Reset Pos, Reset Rot, Reset Scale, then the Uniform toggle): `buttons` equal buttons and the toggle
+/// on one row, `gap` apart, when each button keeps at least `needW`; else the toggle goes under them and the buttons share the row;
+/// if even that leaves a button under `needW`, each takes its own width and the row wraps (natural). toggleW is the toggle's full width
+/// (box, gap and its word), 0 when there is none. buttonW is the width each button gets (unused when natural).
+struct ResetRowPlan { float buttonW = 0.0f; bool toggleOwnLine = false; bool natural = false; };
+inline ResetRowPlan PlanResetRow(float availW, int buttons, float needW, float toggleW, float gap) {
+    ResetRowPlan p;
+    const int n = std::max(1, buttons);
+    gap = std::isfinite(gap) ? std::max(0.0f, gap) : 0.0f;
+    if (!std::isfinite(availW) || !std::isfinite(needW) || !std::isfinite(toggleW)) { p.natural = true; p.toggleOwnLine = toggleW > 0.0f; return p; }
+    const float shared = availW - gap * (float)(n - 1);
+    p.buttonW = std::floor((shared - (toggleW > 0.0f ? toggleW + gap : 0.0f)) / (float)n);
+    if (toggleW > 0.0f && p.buttonW < needW) { p.toggleOwnLine = true; p.buttonW = std::floor(shared / (float)n); }
+    p.natural = p.buttonW < needW;
+    return p;
+}
+
 // ---- Maximize the viewport ------------------------------------------------------------------------
 
 /// Shift+Space: the Scene fills the editor; pressing it again brings the previous panels back. This holds what

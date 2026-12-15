@@ -481,7 +481,7 @@ void SceneAddRun(EditorState& ed, const std::string& id, const std::string& labe
         ed.PushUndo();
         std::string err;
         made = SceneSerializer::InstantiateFromFile(ed.scene(), path, &err);
-        if (!made) ConsoleLog("Prefab load failed: " + err, 2);
+        if (!made) ConsoleLog("Could not load the Object Template: " + err, 2);
         else { SceneAddPlace(ed, made, st.place); ed.Select(made); ed.dirty = true; ConsoleLog("Placed " + made->name); }
         return;
     }

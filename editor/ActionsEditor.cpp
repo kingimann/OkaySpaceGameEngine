@@ -47,7 +47,7 @@ static void ActionObjectPicker(ActionList::Item& it, std::size_t idx, const char
             for (ActionList* al : scene->FindObjectsOfType<ActionList>())
                 for (const auto& vd : al->variables) {
                     if (vd.type != 8 || vd.name.empty()) continue;
-                    if (!header) { ImGui::Separator(); ImGui::TextDisabled("From a GameObject variable:"); header = true; }
+                    if (!header) { ImGui::Separator(); ImGui::TextDisabled("From an Object variable:"); header = true; }
                     std::string ref = "$" + vd.name;
                     if (ImGui::Selectable(ref.c_str(), ref == cur)) {
                         while (it.args.size() <= idx) it.args.push_back("");
@@ -228,7 +228,7 @@ bool ObjNamePicker(const char* id, std::string& value, Scene* scene, bool prefab
     // A real dropdown (not a text box): the preview shows the current pick, the list
     // shows every scene object / project prefab, and a "type a name..." field at the top
     // still allows a literal name or "$var" (the For-Each current object).
-    const char* preview = value.empty() ? (prefab ? "(pick a prefab)" : "(pick an object)")
+    const char* preview = value.empty() ? (prefab ? "(pick an Object Template)" : "(pick an object)")
                                         : value.c_str();
     ImGui::SetNextItemWidth(prefab ? 170 : 150);
     if (ImGui::BeginCombo("##on", preview)) {
@@ -237,7 +237,7 @@ bool ObjNamePicker(const char* id, std::string& value, Scene* scene, bool prefab
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         ImGui::SetNextItemWidth(-1);
         if (ImGui::InputTextWithHint("##oncustom",
-                prefab ? "type a prefab path" : "type a name or $var", cbuf, sizeof(cbuf))) {
+                prefab ? "type an Object Template path" : "type a name or $var", cbuf, sizeof(cbuf))) {
             value = cbuf; changed = true;
         }
         ImGui::Separator();
@@ -255,7 +255,7 @@ bool ObjNamePicker(const char* id, std::string& value, Scene* scene, bool prefab
         ImGui::EndCombo();
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(prefab ? "Pick a prefab from the project (or type a path)"
+        ImGui::SetTooltip(prefab ? "Pick an Object Template from the project (or type a path)"
                                  : "Pick an object from the scene (or type a name / $var)");
     ImGui::PopID();
     return changed;
@@ -1024,7 +1024,7 @@ bool SameLineOrWrap(float nextW) {
     return true;
 }
 float ButtonW(const char* label) {
-    return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    return oked::ButtonWidth(label);   // the width the button is drawn at (EditorWidgets.hpp), not text + 2 x FramePadding.x
 }
 // A field `w` wide with its label after it (the inner spacing and the label's visible text), for SameLineOrWrap.
 static float FieldW(float w, const char* label) {
@@ -1499,7 +1499,7 @@ bool CompHeader(const char* label, okay::Component* comp, okay::Component** toRe
                                 ImGui::GetColorU32(hov ? ImGuiCol_Text : ImGuiCol_TextDisabled), 8);
         if (hov) ImGui::SetTooltip("Component options (or right-click the header)");
     }
-    if (oked::PrefabChangedFor(comp) && ImGui::IsMouseHoveringRect(hmn, hmx) && ImGui::IsWindowHovered()) ImGui::SetTooltip("Changed from the prefab");
+    if (oked::PrefabChangedFor(comp) && ImGui::IsMouseHoveringRect(hmn, hmx) && ImGui::IsWindowHovered()) ImGui::SetTooltip("Changed from the Object Template");
     if (hdrRightClick) ImGui::OpenPopup("##compctx");
     if (ImGui::BeginPopup("##compctx")) {
         if (ImGui::MenuItem("Move Up"))   { sMoveComp = comp; sMoveDelta = -1; }

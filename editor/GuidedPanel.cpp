@@ -829,7 +829,7 @@ void DrawCustomise(Host& h, GameObject* go, MeshRenderer* mr) {
         if (ImGui::Button("Use as the player's character")) {
             GameObject* player = nullptr;
             for (const auto& up : h.ed->scene().Objects()) if (up && up.get() != go && up->GetComponent<okay::Character>() && !up->GetComponent<okay::MeshRenderer>()) { player = up.get(); break; }
-            if (!player) Log(h, "No player found in the scene. Add one first (GameObject > 3D > Third Person Player).", 1);
+            if (!player) Log(h, "No player found in the scene. Add one first (Add > 3D > Third Person Player).", 1);
             else {
                 std::string why, log;
                 h.ed->PushUndo();

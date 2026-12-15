@@ -150,6 +150,11 @@ struct PropertyDesc {
     /// String properties may hold line breaks and other control characters only
     /// when this is set (a record in the scene file is one line).
     bool multiline = false;
+    /// A Float whose negative values mean "worked out for you" (MeshRenderer roughness: -1 takes it from the shininess). An
+    /// Inspector shows this word (for example "Auto") instead of the number and offers a way back to it, which writes
+    /// `autoValue`. Empty = a plain number. Only what is shown changes: the stored value and the file stay as they are.
+    std::string autoText;
+    double autoValue = -1.0;
 
     unsigned flags = 0;               ///< PropertyFlag bits
     /// The value of a freshly made component, when known (else invalid).

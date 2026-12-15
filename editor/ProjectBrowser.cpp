@@ -208,7 +208,7 @@ std::string TypeLabel(const std::string& e, bool isDir) {
     if (e == ".okay" || e == ".lua" || e == ".cs") return "Script";
     if (e == ".okayvs") return "Visual script";
     if (e == ".okayscene") return "Scene";
-    if (e == ".okayprefab") return "Prefab";
+    if (e == ".okayprefab") return "Object Template";
     if (e == ".okaymat") return "Material";
     if (e == ".okaydata") return "Data";
     if (e == ".okayanim" || e == ".okayclip") return "Animation";

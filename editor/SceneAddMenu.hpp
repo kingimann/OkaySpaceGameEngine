@@ -179,8 +179,8 @@ inline std::vector<Entry> BuildMenu(const MenuState& s) {
     {
         std::vector<Entry> kids;
         if (s.prefabs.empty()) {
-            kids.push_back(Off(Item("scene.prefabs.none", "No prefabs in this project yet"),
-                               "Right-click an object in the Hierarchy and pick Save As Prefab, then it shows up here."));
+            kids.push_back(Off(Item("scene.prefabs.none", "No Object Templates in this project yet"),
+                               "Right-click an object in the Hierarchy and pick Save as Object Template, then it shows up here."));
         } else {
             int n = 0;
             for (const std::string& p : s.prefabs) {
@@ -193,7 +193,7 @@ inline std::vector<Entry> BuildMenu(const MenuState& s) {
                                    "Type its name in the search box at the top of this menu."));
             }
         }
-        m.push_back(Sub(kIdPrefabs, "Prefabs", std::move(kids), "Objects you saved in this project. Click one to place a copy here."));
+        m.push_back(Sub(kIdPrefabs, "Object Templates", std::move(kids), "Objects you saved in this project. Click one to place a copy here."));
     }
     if (s.hasObjectUnder) {
         const std::string nm = s.underName.empty() ? std::string("Object") : s.underName;
@@ -272,7 +272,7 @@ inline std::vector<SearchItem> Search(const std::string& query, bool is2D, const
     std::string whole;
     for (std::size_t i = 0; i < words.size(); ++i) { if (i) whole += ' '; whole += words[i]; }
     std::vector<SearchItem> all = Catalog(is2D);
-    for (const std::string& p : prefabs) all.push_back({std::string(kIdPrefabPrefix) + p, PrefabLabel(p), "Prefabs", "prefab"});
+    for (const std::string& p : prefabs) all.push_back({std::string(kIdPrefabPrefix) + p, PrefabLabel(p), "Object Templates", "prefab"});
     std::vector<std::pair<int, std::size_t>> hits;   // (score, catalog index)
     for (std::size_t i = 0; i < all.size(); ++i) {
         const std::string label = detail::Lower(all[i].label);

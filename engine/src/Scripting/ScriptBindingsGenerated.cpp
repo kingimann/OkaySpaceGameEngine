@@ -1544,6 +1544,10 @@ void BindJumpPad() {
 // okay/Components/LODGroup.hpp
 void BindLODGroup() {
     ClassBinding c = MakeClass<LODGroup>("LODGroup", nullptr, 0);
+    c.methods = {
+        {"ActiveLevelFor", {ArgKind::Int}, 1, ArgKind::Int, [](Component& self, const V* a, int n) -> V { (void)n; auto& s = static_cast<LODGroup&>(self); return V{static_cast<float>(s.ActiveLevelFor(static_cast<int>(sb::ArgIntIn(a[0], 0, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()))))}; }, true},
+        {"ForgetLevels", {}, 0, ArgKind::Void, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<LODGroup&>(self); s.ForgetLevels(); return V{}; }, false},
+    };
     AddClass(std::move(c));
 }
 // okay/Components/LedgeHandsIK.hpp
@@ -1721,6 +1725,10 @@ void BindMeshModifiers() {
 // okay/Components/MeshRenderer.hpp
 void BindMeshRenderer() {
     ClassBinding c = MakeClass<MeshRenderer>("MeshRenderer", nullptr, 0);
+    c.methods = {
+        {"CutOut", {}, 0, ArgKind::Bool, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<MeshRenderer&>(self); return V{s.CutOut()}; }, true},
+        {"Blended", {}, 0, ArgKind::Bool, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<MeshRenderer&>(self); return V{s.Blended()}; }, true},
+    };
     AddClass(std::move(c));
 }
 // okay/Components/Minimap.hpp
@@ -2002,11 +2010,16 @@ void BindOxygenStat() {
 void BindParticleSystem() {
     ClassBinding c = MakeClass<ParticleSystem>("ParticleSystem", nullptr, 0);
     c.methods = {
+        {"SheetColumns", {}, 0, ArgKind::Int, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<ParticleSystem&>(self); return V{static_cast<float>(s.SheetColumns())}; }, true},
+        {"SheetRows", {}, 0, ArgKind::Int, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<ParticleSystem&>(self); return V{static_cast<float>(s.SheetRows())}; }, true},
+        {"Flipbook", {}, 0, ArgKind::Bool, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<ParticleSystem&>(self); return V{s.Flipbook()}; }, true},
         {"SafeMax", {}, 0, ArgKind::Int, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<ParticleSystem&>(self); return V{static_cast<float>(s.SafeMax())}; }, true},
         {"Play", {}, 0, ArgKind::Void, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<ParticleSystem&>(self); s.Play(); return V{}; }, false},
         {"Stop", {}, 0, ArgKind::Void, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<ParticleSystem&>(self); s.Stop(); return V{}; }, false},
         {"Restart", {}, 0, ArgKind::Void, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<ParticleSystem&>(self); s.Restart(); return V{}; }, false},
         {"ApplyPreset", {ArgKind::Enum}, 1, ArgKind::Void, [](Component& self, const V* a, int n) -> V { (void)n; auto& s = static_cast<ParticleSystem&>(self); s.ApplyPreset(static_cast<ParticleSystem::Preset>(sb::ArgIntIn(a[0], 0, 0LL, 8LL))); return V{}; }, false},
+        {"LastStep", {}, 0, ArgKind::Float, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<ParticleSystem&>(self); return V{static_cast<float>(s.LastStep())}; }, true},
+        {"SeenHits", {}, 0, ArgKind::Int, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<ParticleSystem&>(self); return V{static_cast<float>(s.SeenHits())}; }, true},
         {"AliveCount", {}, 0, ArgKind::Int, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<ParticleSystem&>(self); return V{static_cast<float>(s.AliveCount())}; }, true},
         {"Emit", {ArgKind::Int}, 1, ArgKind::Int, [](Component& self, const V* a, int n) -> V { (void)n; auto& s = static_cast<ParticleSystem&>(self); return V{static_cast<float>(s.Emit(static_cast<int>(sb::ArgCount(a[0], 0, 1048576))))}; }, false},
     };
@@ -2718,6 +2731,8 @@ void BindTemperatureStat() {
 void BindTerrain() {
     ClassBinding c = MakeClass<Terrain>("Terrain", nullptr, 0);
     c.methods = {
+        {"WeightsName", {}, 0, ArgKind::String, [](Component& self, const V* a, int n) -> V { (void)a; (void)n; auto& s = static_cast<Terrain&>(self); return V{s.WeightsName()}; }, true},
+        {"LayerAlphaHeight", {ArgKind::Int}, 1, ArgKind::Bool, [](Component& self, const V* a, int n) -> V { (void)n; auto& s = static_cast<Terrain&>(self); return V{s.LayerAlphaHeight(static_cast<int>(sb::ArgIntIn(a[0], 0, std::numeric_limits<int>::min(), std::numeric_limits<int>::max())))}; }, true},
         {"RemoveLayer", {ArgKind::Int}, 1, ArgKind::Bool, [](Component& self, const V* a, int n) -> V { (void)n; auto& s = static_cast<Terrain&>(self); return V{s.RemoveLayer(static_cast<int>(sb::ArgCount(a[0], 0, 1048576)))}; }, false},
         {"LayerWeight", {ArgKind::Int, ArgKind::Int, ArgKind::Int}, 3, ArgKind::Float, [](Component& self, const V* a, int n) -> V { (void)n; auto& s = static_cast<Terrain&>(self); return V{static_cast<float>(s.LayerWeight(static_cast<int>(sb::ArgCount(a[0], 0, 1048576)), static_cast<int>(sb::ArgIntIn(a[1], 1, std::numeric_limits<int>::min(), std::numeric_limits<int>::max())), static_cast<int>(sb::ArgIntIn(a[2], 2, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()))))}; }, true},
         {"LayerWeightAt", {ArgKind::Int, ArgKind::Float, ArgKind::Float}, 3, ArgKind::Float, [](Component& self, const V* a, int n) -> V { (void)n; auto& s = static_cast<Terrain&>(self); return V{static_cast<float>(s.LayerWeightAt(static_cast<int>(sb::ArgCount(a[0], 0, 1048576)), static_cast<float>(a[1].AsFloat()), static_cast<float>(a[2].AsFloat())))}; }, true},

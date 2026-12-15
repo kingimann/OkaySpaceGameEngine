@@ -59,7 +59,7 @@ int main() {
     {
         Scene s("abs"); s.physicsEnabled = false;
         auto* sc = s.CreateGameObject("Reader")->AddComponent<ScriptComponent>("okayscript");
-        const std::string abs = (dir / "abs_item.okaydata").string();
+        const std::string abs = (dir / "abs_item.okaydata").generic_string();   // forward slashes: a Windows path's backslashes read as escapes in the script
         sc->LoadSource(
             std::string("var hp = 0;\n") +
             "function on_start() { hp = data_num(\"" + abs + "\", \"hp\", -1); }\n");

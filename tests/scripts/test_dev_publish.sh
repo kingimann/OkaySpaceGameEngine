@@ -312,11 +312,12 @@ listed OkaySpace-Setup.exe && listed install-manifest.json || bad "an installer 
 grep -qxF "PUT /storage/v1/bucket/releases 200" "$T/requests.log" || bad "the bucket's file size limit was not raised for a big installer"
 first_up="$(grep -E '^POST /storage/v1/object/releases/' "$T/requests.log" | head -1)"
 [ "$first_up" = "POST /storage/v1/object/releases/dev/v2.876.0.35/OkaySpace-Setup.exe 200" ] || bad "the installer is not the first upload (first: $first_up)"
-# a small installer needs no bigger bucket: the bucket is left alone
+# a small installer: the bucket's limit is still set once, before any upload, so programs up to MAX_MB fit (since #1746, programs
+# may be up to 250 MB, over the bucket's old 100 MB limit); nothing else is done to the bucket
 reset_store; mkdist 2.876.0.36; mkextras 2.876.0.36
 code="$(publish)"
 [ "$code" = 0 ] || bad "a small installer: exit $code"
-grep -q '/bucket' "$T/requests.log" && bad "a small installer: the bucket was changed although nothing needed it"
+[ "$(grep '/bucket' "$T/requests.log")" = "PUT /storage/v1/bucket/releases 200" ] || bad "a small installer: the bucket was changed other than one limit raise ($(grep '/bucket' "$T/requests.log" | tr '\n' '|'))"
 # the server refuses the installer (the project's upload limit is lower: 413): the build still goes out, without it, and the list does not name it
 reset_store; mkdist 2.876.0.37; mkextras 2.876.0.37; bigsetup
 printf '{"max_upload_bytes": %d}\n' $((1024 * 1024)) > "$T/control.json"

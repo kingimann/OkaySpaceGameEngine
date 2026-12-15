@@ -29,7 +29,7 @@
 #   dev/DEV.txt              the newest test version, uploaded LAST (for people and scripts; the launcher trusts only the signed list)
 # It NEVER writes VERSION.txt, NOTES.txt, LTS.txt, NOTES-LTS.txt, versions.json, versions.json.sig or anything in v<ver>/ at the bucket root,
 # and it never creates or deletes the bucket; the one change it makes to the bucket is raising its file size limit (to the larger of MAX_MB
-# and INSTALLER_MAX_MB), and only when the build's installer is over MAX_MB. Only the newest DEV_KEEP (3) test builds stay in the bucket; older dev/v<ver>/ folders
+# and INSTALLER_MAX_MB) before the first upload, so a program up to MAX_MB fits (#1746). Only the newest DEV_KEEP (3) test builds stay in the bucket; older dev/v<ver>/ folders
 # are deleted (and listed as not in the bucket); leftovers of a publish that stopped half way go with them.
 #
 # The version of a test build has FOUR numbers (2.876.0.17 = the 17th test build on top of release 2.876.0, shared/TestBuild.hpp). It must be

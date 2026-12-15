@@ -19,6 +19,7 @@
 #include <cstring>
 #include "okay/Core/ImportSidecar.hpp"
 #include "okay/Render/Gltf.hpp"
+#include "okay/Render/TexturePath.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Transform.hpp"
@@ -369,7 +370,10 @@ static void ApplyGltfMaterial(MeshRenderer& mr, const gltf_detail::GltfMat& gm) 
 // the scene. When the imported hierarchy's largest mesh dimension is implausibly
 // big (or microscopically small), scale the ROOT transform so it lands at a usable
 // size; the mesh data itself is untouched, and the user can still adjust Scale.
-static void AutoNormalizeImportScale(Scene& scene, GameObject* root) {
+// `knownUnits`: the file states its unit and the reader already converted to metres (FBX's UnitScaleFactor), so a
+// 40 m building keeps its real size; only a size no real model has (over 10 km) is still brought to about 2 units.
+// A model under 2 cm is still scaled up as before (a millimetre export that states the wrong unit).
+static void AutoNormalizeImportScale(Scene& scene, GameObject* root, bool knownUnits = false) {
     if (!root || !root->transform) return;
     float maxDim = 0.0f;
     Vec3 wlo{0, 0, 0}, whi{0, 0, 0}; bool any = false;
@@ -400,8 +404,9 @@ static void AutoNormalizeImportScale(Scene& scene, GameObject* root) {
     }
     if (maxDim <= 0.0f) return;
     float s = 1.0f;
-    if (maxDim > 20.0f)        s = 2.0f / maxDim;      // cm-style export: bring to ~2 units
-    else if (maxDim < 0.02f)   s = 2.0f / maxDim;      // mm/tiny export: scale up
+    const float big = knownUnits ? 10000.0f : 20.0f, tiny = 0.02f;
+    if (maxDim > big)          s = 2.0f / maxDim;      // cm-style export: bring to ~2 units
+    else if (maxDim < tiny)    s = 2.0f / maxDim;      // mm/tiny export: scale up
     if (s != 1.0f)
         root->transform->localScale = root->transform->localScale * s;
 }
@@ -1348,19 +1353,14 @@ Mat4 OwnToMat4(const fbx::Mat& a) {
 std::string OwnTexturePath(const fbx::Texture* tex, const std::string& modelPath, int serial) {
     if (!tex) return {};
     namespace fs = std::filesystem;
-    std::error_code ec;
-    const fs::path dir = fs::u8path(modelPath).parent_path();
-    for (const std::string* s : {&tex->fileName, &tex->relativeFileName}) {
+    // The file names written in the FBX (absolute paths from the exporter's machine, "Textures\\x.png", "..\\Textures\\x.png"),
+    // looked up through the model-texture rules (okay/Render/TexturePath.hpp): inside the model's folder, or inside an
+    // allowed root such as the open project, with the sibling and parent "Textures" folders tried by name.
+    std::string dir = fs::u8path(modelPath).parent_path().u8string();
+    if (!dir.empty() && dir.back() != '/' && dir.back() != '\\') dir += '/';
+    for (const std::string* s : {&tex->relativeFileName, &tex->fileName}) {
         if (s->empty()) continue;
-        const fs::path p = fs::u8path(*s);
-        if (fs::exists(p, ec)) return p.u8string();
-        if (fs::exists(dir / p, ec)) return (dir / p).u8string();
-        // Windows paths in the file ("C:\art\x.png") on a POSIX host: use the part after the last separator.
-        std::string base = *s; const std::size_t sl = base.find_last_of("/\\"); if (sl != std::string::npos) base = base.substr(sl + 1);
-        if (!base.empty()) {
-            if (fs::exists(dir / fs::u8path(base), ec)) return (dir / fs::u8path(base)).u8string();
-            if (fs::exists(dir / "textures" / fs::u8path(base), ec)) return (dir / "textures" / fs::u8path(base)).u8string();
-        }
+        if (std::string p = FindModelTexture(*s, dir); !p.empty()) return p;
     }
     if (!tex->content.empty()) {
         std::string ext = fs::path(tex->fileName).extension().string();
@@ -1695,7 +1695,7 @@ static GameObject* ImportFbxSceneGraphOwn(Scene& scene, const std::string& path,
     }
 
     NormalizeImportedClips(root);
-    AutoNormalizeImportScale(scene, root);
+    AutoNormalizeImportScale(scene, root, true);   // FBX states its unit (UnitScaleFactor), converted to metres by the reader
     if (ok) *ok = true;
     return root;
 }
@@ -2155,6 +2155,12 @@ GameObject* ImportModelScene(Scene& scene, const std::string& path, bool* ok) {
     }
     if (!root) return root;
     const ModelImportOptions opt = ReadModelImportOptions(path);
+    if (opt.conventions) {
+        const ModelConventionReport cr = ApplyModelConventions(scene, root);
+        if (cr.colliders || cr.lodSets || cr.lodHidden)
+            Log::Info("naming conventions of '", path, "': ", cr.colliders, " collision part(s) made colliders and hidden, ", cr.lodSets,
+                      " LOD set(s) (", cr.lodHidden, " lower level(s) switched off), ", cr.markers, " marker(s)");
+    }
     if (opt.normals != ModelImportOptions::Import) {
         for (MeshRenderer* mr : root->GetComponentsInChildren<MeshRenderer>(true)) {
             GameObject* host = mr->gameObject;
@@ -2169,6 +2175,14 @@ GameObject* ImportModelScene(Scene& scene, const std::string& path, bool* ok) {
             GameObject* host = mr->gameObject;
             if (!host || host->GetComponent<SkinnedMesh>() || host->GetComponent<BlendShapes>() || host->GetComponent<LODGroup>()) continue;
             if (mr->mesh.TriangleCount() < opt.lodMinTriangles) continue;
+            // Not for a collision part (not drawn) or a part of an authored LOD set (the file brings its own levels).
+            if (!mr->enabled || !host->ActiveInHierarchy()) continue;
+            {
+                bool authored = false;
+                for (Transform* t = host->transform; t && t->gameObject != root; t = t->Parent())
+                    if (t->gameObject && AuthoredLodLevel(t->gameObject->name) >= 0) { authored = true; break; }
+                if (authored) continue;
+            }
             auto* lod = host->AddComponent<LODGroup>();
             lod->Generate(mr->mesh);
             lod->cullDistance = 0.0f;   // an imported object never vanishes on its own: the levels only get coarser

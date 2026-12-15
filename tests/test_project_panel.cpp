@@ -545,6 +545,61 @@ int main() {
         CHECK(okay::TextureImportMaxSize(td.at("wrong.png")) == 0);                // only a texture block counts
     }
 
+    RUN_SUITE("redo does again what undo took back");
+    {
+        Proj p;
+        Browser b(p.td.assets());
+        CHECK(b.Sync());
+        CHECK(!b.CanRedo() && !b.Redo().ok);                                      // nothing undone yet
+        const okay::Guid g = b.EnsureMeta(p.tex);
+        // rename: undo, then redo renames again and rewrites the references again
+        CHECK(b.Rename(p.tex, "Hero Main").ok && Exists(p.td.at("Art/Hero Main.png")));
+        CHECK(b.Undo().ok && Exists(p.tex) && b.CanRedo() && Has(b.RedoLabel(), "Rename"));
+        auto r = b.Redo();
+        CHECK(r.ok && Exists(p.td.at("Art/Hero Main.png")) && !Exists(p.tex) && Has(ReadFile(p.scene), "Art/Hero Main.png"));
+        CHECK(r.moved.size() == 1 && !b.CanRedo() && b.CanUndo());
+        CHECK(b.Db().PathToGuid("Art/Hero Main.png") == g);
+        CHECK(b.Undo().ok && Exists(p.tex) && b.CanRedo());                        // and the redo can be undone again
+
+        // delete: undo restores from the trash, redo moves it to the trash again, undo brings it back again
+        CHECK(b.Trash({p.tex}).ok && !Exists(p.tex) && !b.CanRedo());             // a new operation empties the redo list
+        CHECK(b.Undo().ok && Exists(p.tex) && b.CanRedo());
+        CHECK(b.Redo().ok && !Exists(p.tex) && b.TrashCount() >= 1);
+        CHECK(b.Undo().ok && ReadFile(p.tex) == "PNGDATA-hero" && b.Db().PathToGuid("Art/hero.png") == g);
+
+        // create and copy: undo puts them in the trash, redo takes the same files back out (content kept)
+        CHECK(b.MakeFile(p.td.at("Scripts"), "jump.okay", "print(1)").ok);
+        WriteFile(p.td.at("Scripts/jump.okay"), "print(2)");                     // edited after it was made
+        CHECK(b.Undo().ok && !Exists(p.td.at("Scripts/jump.okay")));
+        CHECK(b.Redo().ok && ReadFile(p.td.at("Scripts/jump.okay")) == "print(2)");
+        CHECK(b.Undo().ok && !Exists(p.td.at("Scripts/jump.okay")));             // the redone create can be undone
+        CHECK(b.Redo().ok && Exists(p.td.at("Scripts/jump.okay")));
+        CHECK(b.Duplicate(p.tex).ok && Exists(p.td.at("Art/hero copy.png")));
+        CHECK(b.Undo().ok && !Exists(p.td.at("Art/hero copy.png")));
+        CHECK(b.Redo().ok && ReadFile(p.td.at("Art/hero copy.png")) == "PNGDATA-hero");
+
+        // move: two steps undone, then redone in order
+        fs::create_directories(fs::u8path(p.td.at("Moved")));
+        CHECK(b.Move({p.tex}, p.td.at("Moved")).ok);
+        CHECK(b.CreateFolder(p.td.at("Moved"), "Sub").ok);
+        CHECK(b.Undo().ok && b.Undo().ok && Exists(p.tex) && !Exists(p.td.at("Moved/Sub")));
+        CHECK(Has(b.RedoLabel(), "Move") || Has(b.RedoLabel(), "hero"));
+        CHECK(b.Redo().ok && Exists(p.td.at("Moved/hero.png")) && Has(ReadFile(p.scene), "Moved/hero.png"));
+        CHECK(b.Redo().ok && Exists(p.td.at("Moved/Sub")) && !b.CanRedo());
+
+        // a redo that cannot run keeps its entry and changes nothing
+        CHECK(b.Undo().ok && !Exists(p.td.at("Moved/Sub")));
+        fs::create_directories(fs::u8path(p.td.at("Moved/Sub")));               // something took the place
+        auto bad = b.Redo();
+        CHECK(!bad.ok && b.CanRedo());
+        fs::remove(fs::u8path(p.td.at("Moved/Sub")));
+        CHECK(b.Redo().ok && Exists(p.td.at("Moved/Sub")));
+
+        // emptying the trash forgets redo steps that would take things out of it
+        CHECK(b.Undo().ok && b.CanRedo());
+        CHECK(b.EmptyTrash() && !b.CanRedo());
+    }
+
     RUN_SUITE("favourites");
     {
         Proj p;

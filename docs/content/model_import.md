@@ -71,6 +71,25 @@ format at a time. The plan is in `docs/status/own_code_roadmap.md`.
 
 `ImportableExtensions()` lists what the current build reads; the editor's file pickers use it.
 
+## Naming conventions (every format)
+
+`ImportModelScene` reads the role of a part from its name (`ApplyModelConventions`, `engine/src/Render/ModelImportConventions.cpp`;
+import setting `conventions`, on by default; test `model_conventions`):
+
+* `<name>_COL`, `<name>_COL_<n>` (any case) and `UCX_<name>`: a collision shape. Not drawn; the object keeps its mesh and gets
+  a Mesh Collider from it, so the shape sits exactly where the part is (a dynamic body collides with its convex hull).
+* `<base>_LOD0`, `<base>_LOD1`, ...: siblings under one parent are one authored LOD set. The most detailed level present stays
+  on; the others stay in the scene, switched off. Switching between the authored levels by distance is not done yet, and the
+  import's generated LOD levels are not added to these meshes or to collision parts.
+* Objects with no mesh (seat, hand, camera-target points): plain invisible transforms; nothing is added to them.
+* Blender's duplicate suffix (`.001`) is ignored.
+
+Textures named with another machine's path (`C:\Users\...\Art\Models\Textures\x.png`) or `Textures\x.png` are found by
+`FindModelTexture` (`okay/Render/TexturePath.hpp`): the written path's trailing parts, longest first, under the model's folder
+and up to six folders above it, then `Textures/` and `textures/` there. Every candidate goes through `ResolveModelTexturePath`,
+so only the model's folder and the allowed roots (the open project) are searched. FBX files keep the size their unit states
+(the 2-unit rescale of big models applies only past 10 km; models under 2 cm are still scaled up).
+
 ## The seam
 
 **Which reader ran.** Every `ImportModelScene` (the editor's **File > Import Model...**, a drop on the viewport, the Project

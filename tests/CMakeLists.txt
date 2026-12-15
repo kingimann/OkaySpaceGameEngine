@@ -4824,6 +4824,13 @@ target_link_libraries(test_fbx_route PRIVATE okay::engine)
 target_compile_definitions(test_fbx_route PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME fbx_route COMMAND test_fbx_route)
 
+# Model naming conventions at import (*_COL colliders, *_LOD<n> sets, markers) and textures found by name in sibling
+# Textures folders, on copies of OpenWar models (tests/assets/fbx/openwar) and, when pulled, the Git LFS set in OpenWarModels/.
+add_executable(test_model_conventions test_model_conventions.cpp)
+target_link_libraries(test_model_conventions PRIVATE okay::engine)
+target_compile_definitions(test_model_conventions PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME model_conventions COMMAND test_model_conventions)
+
 # Hostile FBX files through the importer (our reader): deep node chains, animation counts, the whole-file bake budget.
 add_executable(test_fbx_import_limits test_fbx_import_limits.cpp)
 target_link_libraries(test_fbx_import_limits PRIVATE okay::engine)

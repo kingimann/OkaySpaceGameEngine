@@ -981,6 +981,8 @@ static void ProjectCtxFill(okaypb::ctx::State& st, const std::string& full, bool
     st.clipboardCount = static_cast<int>(g_projClip.size());
     st.canUndo = g_pb && g_pb->CanUndo();
     st.undoLabel = g_pb ? g_pb->UndoLabel() : std::string();
+    st.canRedo = g_pb && g_pb->CanRedo();
+    st.redoLabel = g_pb ? g_pb->RedoLabel() : std::string();
     st.hierarchySelection = g_projEd && g_projEd->selected() != nullptr;
     st.indexed = g_pb && g_pb->Indexed();
     {
@@ -1050,16 +1052,22 @@ void DrawProject(EditorState& ed) {
     bool oneCol = oked::projectlayout::ColumnsFromInt(g_view.projectColumns) == oked::projectlayout::Columns::One;
     static std::set<std::string> s_openFolders;   // folders opened in place in the one-column list (generic paths)
     static std::uint64_t s_openVer = 0;           // bumped whenever s_openFolders changes, so the list is made again
-    // A pending "ping": jump to the asset's folder, filter to its name, select it.
-    static bool s_keepSearchOnce = false;   // the ping just SET the search — don't auto-clear it
+    // A pending "ping" (Show in Project): open the asset's folder with nothing filtered, select the asset, scroll to it and
+    // light it up for a moment (ProjectLayout.hpp PingGlow), so it is seen among its neighbours.
+    static bool s_pingScroll = false;       // scroll the pinged item into view when it is drawn
+    static std::string s_pingFlash;         // the item that glows, and since when
+    static double s_pingAt = 0.0;
     if (!g_pingAsset.empty()) {
         std::error_code pec;
         fs::path pp(g_pingAsset);
         if (fs::exists(pp, pec)) {
             std::strncpy(dirBuf, pp.parent_path().string().c_str(), sizeof(dirBuf) - 1);
-            std::snprintf(search, sizeof(search), "%s", pp.filename().string().c_str());
+            dirBuf[sizeof(dirBuf) - 1] = '\0';
+            search[0] = '\0';
+            s_smart = -1;   // (a smart view or the Favourites tab could hide it)
             selected = pp.string(); s_multi.clear();
-            s_keepSearchOnce = true;
+            s_pingScroll = true;
+            s_pingFlash = selected; s_pingAt = ImGui::GetTime();
         } else ConsoleLog("Can't find asset: " + g_pingAsset, 1);
         g_pingAsset.clear();
     }
@@ -1136,10 +1144,9 @@ void DrawProject(EditorState& ed) {
             s_smart = -1;   // browsing a folder leaves the smart view
             // Navigating clears a stale search — a leftover
             // filter made every other folder look empty ("the panel is broken").
-            if (!s_keepSearchOnce) search[0] = '\0';
+            search[0] = '\0';
         }
         s_navSuppress = false;
-        s_keepSearchOnce = false;
     }
     // The tab and folder this project was left on (once per project; the folder change above would clear the smart view).
     static std::string s_tabsLoadedFor, s_tabsSaved;
@@ -1458,7 +1465,7 @@ void DrawProject(EditorState& ed) {
     static std::vector<std::string>& s_assetClip = g_projClip;   // paths on the clipboard (empty = none; file-scope so the tree's menu sees it)
     static bool&       s_assetClipCut = g_projClipCut;           // true = move on paste, false = copy
     static std::string deleteTarget;     // pending delete, awaiting confirm
-    static bool undoReq = false;
+    static bool undoReq = false, redoReq = false;
     static bool duplicateSel = false, reimportSel = false;   // set by the menu / Ctrl+D, handled once below
     static std::string findRefsFor;                           // "Find References" asked for this asset
     static std::string showDepsFor;                           // "Show Dependencies" asked for this asset
@@ -2002,6 +2009,7 @@ void DrawProject(EditorState& ed) {
             return;
         }
         if (act == "undo") { undoReq = true; return; }
+        if (act == "redo") { redoReq = true; return; }
         // -- find --
         if (act == "refs") { findRefsFor = full; return; }
         if (act == "deps") { showDepsFor = full; return; }
@@ -2178,6 +2186,14 @@ void DrawProject(EditorState& ed) {
                 ImGui::GetWindowDrawList()->AddRect(mn, mx, ImGui::GetColorU32(AccentCol(1.0f)),
                                                     4.0f, 0, 2.5f);
             }
+            if (!s_pingFlash.empty() && full == s_pingFlash) {   // Show in Project: a glow that pulses and fades
+                const float gl = oked::projectlayout::PingGlow(ImGui::GetTime() - s_pingAt);
+                if (gl > 0.0f) {
+                    ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+                    ImGui::GetWindowDrawList()->AddRect(ImVec2(mn.x - 3.0f, mn.y - 3.0f), ImVec2(mx.x + 3.0f, mx.y + 3.0f),
+                                                        ImGui::GetColorU32(AccentCol(gl)), 6.0f, 0, 4.0f);
+                } else s_pingFlash.clear();
+            }
             if (g_fav.Has(DbPath(full))) {   // starred: a small star at the top-left of the tile
                 ImVec2 mn = ImGui::GetItemRectMin();
                 DrawStar(ImGui::GetWindowDrawList(), ImVec2(mn.x + 11.0f, mn.y + 11.0f), 7.0f, IM_COL32(255, 204, 64, 240));
@@ -2253,6 +2269,11 @@ void DrawProject(EditorState& ed) {
             if (isDir) AssetDropTarget(fs::path(full));
             ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
             ImDrawList* dl = ImGui::GetWindowDrawList();
+            if (!s_pingFlash.empty() && full == s_pingFlash) {   // Show in Project: the row glows for a moment
+                const float gl = oked::projectlayout::PingGlow(ImGui::GetTime() - s_pingAt);
+                if (gl > 0.0f) dl->AddRectFilled(mn, mx, ImGui::GetColorU32(AccentCol(gl * 0.45f)), 3.0f);
+                else s_pingFlash.clear();
+            }
             float sq = rowH - 6.0f;
             const float oneColShift = oneCol ? oked::projectlayout::RowIndent(rowDepth) + oked::projectlayout::kArrowW : 0.0f;
             if (oneCol && isDir) {   // open / close arrow: points right when closed, down when open
@@ -2300,7 +2321,7 @@ void DrawProject(EditorState& ed) {
             if (!ago.empty())         dl->AddText(ImVec2(dateX, ty), dcol, ago.c_str());
         }
 
-        if (s_scrollToSel && full == selected) { ImGui::SetScrollHereY(0.5f); s_scrollToSel = false; }
+        if ((s_scrollToSel || s_pingScroll) && full == selected) { ImGui::SetScrollHereY(0.5f); s_scrollToSel = false; s_pingScroll = false; }
         if (assetContext(full, name, ext, isDir)) dbl = true;
         if (dbl) openAsset(full, ext, isDir);
 
@@ -2653,6 +2674,15 @@ void DrawProject(EditorState& ed) {
         if (ctrl && !s_assetClip.empty() && canEdit && ImGui::IsKeyPressed(ImGuiKey_V, false)) pasteInto(dir);
         if (ctrl && !selected.empty() && canEdit && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicateSel = true;
         if (ctrl && pb.CanUndo() && !kio.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)) undoReq = true;
+        if (ctrl && pb.CanRedo() && (ImGui::IsKeyPressed(ImGuiKey_Y, false) || (kio.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)))) redoReq = true;
+        {   // Type to search: letters typed while the panel (not a text box) has the keyboard go into the search box
+            std::vector<unsigned> typed;
+            for (int i = 0; i < kio.InputQueueCharacters.Size; ++i) typed.push_back((unsigned)kio.InputQueueCharacters[i]);
+            if (oked::projectlayout::TypeStartsSearch(typed, ctrl, kio.KeyAlt, kio.KeySuper, search[0] != '\0')) {
+                s_focusSearch = true;   // the search box (drawn later this frame) takes the keyboard and these characters
+                g_treeFocused = false;
+            }
+        }
         if (ctrl && !shownPaths.empty() && ImGui::IsKeyPressed(ImGuiKey_A, false)) {
             s_multi.clear();
             for (const std::string& p : shownPaths) s_multi.insert(p);
@@ -2729,6 +2759,15 @@ void DrawProject(EditorState& ed) {
         }
         if (kio.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false)) { s_focusSearch = true; g_treeFocused = false; }
         if (ImGui::IsKeyPressed(ImGuiKey_F5, false)) runAction("refresh", dir.string(), true);
+    }
+    if (redoReq) {   // Ctrl+Y, Ctrl+Shift+Z or the menu: do again what the last Undo took back
+        redoReq = false;
+        if (pb.CanRedo()) {
+            const std::string what = pb.RedoLabel();
+            const okaypb::Result r = pb.Redo();
+            if (r.ok) { ProjectApplyMoves(r); if (!r.paths.empty()) selectPaths(r.paths); ConsoleLog("Redid: " + what); }
+            else ConsoleLog("Can't redo " + what + ": " + r.error, 2);
+        }
     }
     if (undoReq) {   // Ctrl+Z or the menu: undo the last file operation (create, rename, move, copy, delete)
         undoReq = false;

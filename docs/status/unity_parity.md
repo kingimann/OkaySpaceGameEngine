@@ -39,7 +39,7 @@ to build and which test proves it.
 
 | Row | What | PR |
 |---|---|---|
-| AS-unity-import | Unity project import: scenes, templates, materials, models through our own readers (`okay scene import-unity`) | branch `claude/tender-tesla-e2zje2`, not merged |
+| AS-unity-import | Unity project import: scenes, templates, materials, models through our own readers (`okay scene import-unity`) | merged; tested on handwritten Unity files only, not yet compared with real Unity |
 | ED-density | The editor's sizes brought to Unity's proportions (text, rows, tabs, padding) on the owner's request (2026-12-14: "less compact like unity") | branch `claude/tender-tesla-e2zje2`, not merged |
 | SP-61, SP-62 | Script settings: one engine reader (`OkayScriptSettings`, `SettingLineFor`) for OkayScript, Lua and JavaScript; every top-level variable shows; the `// setting` line gives group, label, tip, unit and range; test `okay_api` "Script settings" | branch `claude/tender-tesla-e2zje2`, not merged |
 

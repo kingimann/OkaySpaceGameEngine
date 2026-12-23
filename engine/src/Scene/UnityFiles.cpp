@@ -12,6 +12,7 @@
 #include "okay/Components/Camera.hpp"
 #include "okay/Components/Light.hpp"
 #include "okay/Components/MeshRenderer.hpp"
+#include "okay/Core/FileCopy.hpp"
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Physics/Collider3D.hpp"
 #include "okay/Physics/Rigidbody3D.hpp"
@@ -464,6 +465,8 @@ struct Material {
     std::string texture, normalMap;
     Color emissive = Color::Black;
     float metallic = 0.0f;
+    float roughness = -1.0f;   // -1 = the file does not say
+    Vec2 tiling{1.0f, 1.0f};
 };
 
 struct Ctx {
@@ -511,6 +514,18 @@ const Material& LoadMaterial(Ctx& c, const Node& ref) {
         m.texture = tex({"_BaseMap", "_MainTex", "_BaseColorMap"});
         m.normalMap = tex({"_BumpMap", "_NormalMap"});
         m.metallic = (float)Prop(floats, "_Metallic").Num(0);
+        // A material moved to a newer shader keeps the old property too, so the newer name goes first.
+        const Node& smooth = Prop(floats, "_Smoothness");
+        const Node& gloss = smooth.IsNull() ? Prop(floats, "_Glossiness") : smooth;
+        if (!gloss.IsNull()) m.roughness = std::clamp(1.0f - (float)gloss.Num(0.5), 0.0f, 1.0f);
+        for (const char* n : {"_BaseMap", "_MainTex", "_BaseColorMap"}) {
+            const Node& t = Prop(texs, n);
+            if (t["m_Texture"]["guid"].Str().empty()) continue;
+            m.tiling = {(float)t["m_Scale"]["x"].Num(1), (float)t["m_Scale"]["y"].Num(1)};
+            if (t["m_Offset"]["x"].Num(0) != 0 || t["m_Offset"]["y"].Num(0) != 0)
+                c.report.Note("a material's texture offset (the texture starts at the corner)");
+            break;
+        }
         // Emission counts only when the material turned it on (the _EMISSION keyword).
         const std::string kw = d.body["m_ShaderKeywords"].Str() + " " + [&] {
             std::string s;
@@ -599,6 +614,8 @@ void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
                 mr->normalMap = m.normalMap;
                 mr->emissive = m.emissive;
                 mr->metallic = m.metallic;
+                mr->roughness = m.roughness;
+                mr->tiling = m.tiling;
             }
             if (mats.seq.size() > 1) c.report.Note("more than one material on a mesh (the first is used)");
         }
@@ -629,8 +646,9 @@ void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
     } else if (k == "Rigidbody") {
         auto* rb = go.AddComponent<Rigidbody3D>();
         rb->mass = (float)b["m_Mass"].Num(1);
-        rb->drag = (float)b["m_Drag"].Num(0);
-        rb->angularDrag = (float)b["m_AngularDrag"].Num(0.05);
+        // Unity 6 renamed these two (m_Drag -> m_LinearDamping, m_AngularDrag -> m_AngularDamping).
+        rb->drag = (float)b["m_LinearDamping"].Num(b["m_Drag"].Num(0));
+        rb->angularDrag = (float)b["m_AngularDamping"].Num(b["m_AngularDrag"].Num(0.05));
         if (!On(b["m_UseGravity"])) rb->gravityScale = 0.0f;
         if (On(b["m_IsKinematic"], false)) rb->bodyType = Rigidbody3D::BodyType::Kinematic;
         rb->continuousCollision = b["m_CollisionDetection"].Num(0) != 0;
@@ -806,6 +824,28 @@ void ExpandInstance(Ctx& c, const Document& d, int depth, Made& made,
     instances[d.fileId] = std::move(inner);
 }
 
+// The scene's own fog and light from the sky (the RenderSettings document, which belongs to no object).
+void ConvertSceneSettings(Ctx& c, const Node& b) {
+    Scene::RenderSettings& rs = c.scene.renderSettings;
+    if (On(b["m_Fog"], false)) {
+        rs.fog = true;
+        rs.fogMatchSky = false;
+        rs.fogColor = Col(b["m_FogColor"]);
+        const int mode = (int)b["m_FogMode"].Num(3);   // 1 linear, 2 exponential, 3 exponential squared
+        rs.fogMode = mode == 1 ? Scene::RenderSettings::FogLinear : Scene::RenderSettings::FogExponential;
+        rs.fogStart = (float)b["m_LinearFogStart"].Num(0);
+        rs.fogEnd = (float)b["m_LinearFogEnd"].Num(300);
+        rs.fogDensity = (float)b["m_FogDensity"].Num(0.01);
+        if (mode == 3) c.report.Note("exponential squared fog (plain exponential fog is used: check how thick it looks)");
+    }
+    if (b.Has("m_AmbientMode")) {   // 0 the sky, 1 three colours, 3 one colour
+        if ((int)b["m_AmbientMode"].Num(0) == 0) rs.ambientMode = Scene::RenderSettings::AmbientEnvironment;
+        else c.report.Note("ambient light set by colour (our default ambient light is used)");
+    }
+    if (!IsZero(Id(b["m_SkyboxMaterial"])) && b["m_SkyboxMaterial"]["guid"].Str() != kBuiltinExtraGuid)
+        c.report.Note("the sky's material (our default sky is used)");
+}
+
 bool ImportDocs(Ctx& c, const std::vector<Document>& docs, int depth, Made& made) {
     std::unordered_map<std::string, const Document*> byId;
     for (const Document& d : docs) byId[d.fileId] = &d;
@@ -848,6 +888,7 @@ bool ImportDocs(Ctx& c, const std::vector<Document>& docs, int depth, Made& made
     std::vector<const Document*> transforms;
     for (const Document& d : docs) {
         if (d.stripped || d.className == "GameObject" || d.className == "PrefabInstance") continue;
+        if (d.className == "RenderSettings" && depth == 0) { ConvertSceneSettings(c, d.body); continue; }
         const std::string owner = Id(d.body["m_GameObject"]);
         if (IsZero(owner)) continue;   // scene settings (RenderSettings, LightmapSettings, ...) have no object
         auto it = made.byId.find(owner);
@@ -978,7 +1019,7 @@ int ImportProject(const std::string& unityRoot, const std::string& outDir, Repor
     for (const std::string& a : rep.assets) {
         const fs::path to = fs::path(outDir) / a;
         fs::create_directories(to.parent_path(), ec);
-        fs::copy_file(fs::path(unityRoot) / a, to, fs::copy_options::overwrite_existing, ec);
+        CopyFileOver(fs::path(unityRoot) / a, to, ec);   // also replaces an earlier import's copy on Windows
         if (ec) { rep.Note("a file that could not be copied: " + a); ec.clear(); }
     }
     if (written == 0 && error && error->empty()) *error = "no scene was converted";

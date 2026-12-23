@@ -91,6 +91,23 @@ inline void Lamp(Light* l, float kelvin, float intensity, float range) {
 }
 } // namespace lightingpreset_detail
 
+/// The default sky and the ambient light it gives: a new 3D scene's, and an imported Unity scene's that used its default sky.
+inline void ApplyDefaultSky(Scene::RenderSettings& rs) {
+    using RS = Scene::RenderSettings;
+    rs.skybox = true;
+    rs.skyMode = RS::SkyProcedural;                     // drawn from the sun's direction (the colours below are its fallback)
+    rs.skyTop = Color::FromBytes(74, 128, 208);
+    rs.skyHorizon = Color::FromBytes(196, 214, 232);
+    rs.skyBottom = Color::FromBytes(150, 150, 152);
+    rs.skyHorizonPos = 0.52f;
+    rs.skySun = false;                                  // (the screen-space disc of the Colour sky: the procedural sky has its own)
+    rs.ambient = 0.22f;
+    rs.ambientMode = RS::AmbientEnvironment;            // ambient light from the sky, as Unity's "Environment Lighting: Skybox"
+    rs.ambientSkyTint = 0.3f;                           // (its strength; 0.3 keeps the sun's shadow on the ground at about
+                                                        // 60% of open ground with shadow maps: at 1 the sky outshone the sun and
+                                                        // shadows almost vanished, 88%; test DefaultLook)
+}
+
 /// The sun, sky and look a new 3D scene starts with (the editor's File > New 3D Scene; the renderer tests draw the same).
 /// Unity's default 3D scene is the baseline (CLAUDE.md rule 19j): one warm directional light about 50 degrees up casting
 /// soft shadows, a sky that follows that light (the Procedural sky, so the sun disc is where the light comes from, not a
@@ -110,18 +127,7 @@ inline Light* ApplyDefaultSceneLighting(Scene& scene) {
     L->castShadows = true; L->shadowSoftness = 0.5f;
     go->transform->localRotation = Quat::Euler(48.0f, -35.0f, 0.0f);
     RS& rs = scene.renderSettings;
-    rs.skybox = true;
-    rs.skyMode = RS::SkyProcedural;                     // drawn from the sun's direction (the colours below are its fallback)
-    rs.skyTop = Color::FromBytes(74, 128, 208);
-    rs.skyHorizon = Color::FromBytes(196, 214, 232);
-    rs.skyBottom = Color::FromBytes(150, 150, 152);
-    rs.skyHorizonPos = 0.52f;
-    rs.skySun = false;                                  // (the screen-space disc of the Colour sky: the procedural sky has its own)
-    rs.ambient = 0.22f;
-    rs.ambientMode = RS::AmbientEnvironment;            // ambient light from the sky, as Unity's "Environment Lighting: Skybox"
-    rs.ambientSkyTint = 0.3f;                           // (its strength; 0.3 keeps the sun's shadow on the ground at about
-                                                        // 60% of open ground with shadow maps: at 1 the sky outshone the sun and
-                                                        // shadows almost vanished, 88%; test DefaultLook)
+    ApplyDefaultSky(rs);
     rs.fog = true;                                      // subtle depth haze (hides the far edge)
     rs.fogColor = Color::FromBytes(200, 216, 230);
     rs.fogStart = 35.0f; rs.fogEnd = 110.0f;

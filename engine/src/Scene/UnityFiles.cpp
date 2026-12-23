@@ -16,6 +16,7 @@
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Physics/Collider3D.hpp"
 #include "okay/Physics/Rigidbody3D.hpp"
+#include "okay/Render/LightingPresets.hpp"
 #include "okay/Render/ModelImport.hpp"
 #include "okay/Render/Mesh.hpp"
 #include "okay/Scene/GameObject.hpp"
@@ -475,6 +476,7 @@ struct Ctx {
     Report& report;
     std::unordered_map<std::string, Material> materials;
     std::set<std::string> assets;
+    std::vector<std::pair<GameObject*, Node>> lights;   // made last, by AddLights
 };
 
 void UseAsset(Ctx& c, const std::string& rel) {
@@ -602,6 +604,37 @@ T* AddFrom(GameObject& go, const Node& b) {
     return made;
 }
 
+// Lights go in last. Ours shine along their object's Forward (+Z) but our cameras look along -Z, and Pos and Rot mirror for
+// the camera, so a light needs a half turn about Y. An object that is only a light is turned itself; one with a shape,
+// children or other parts keeps its rotation and gets the light on a child.
+void AddLights(Ctx& c) {
+    const Quat half(0.0f, 1.0f, 0.0f, 0.0f);   // 180 degrees about Y
+    for (const auto& [owner, b] : c.lights) {
+        GameObject* go = owner;
+        const auto& parts = go->Components();
+        const bool onlyLight = go->transform->ChildCount() == 0 &&
+                               std::all_of(parts.begin(), parts.end(), [&](const auto& p) { return p.get() == go->transform; });
+        if (!onlyLight) {
+            go = c.scene.CreateGameObject(owner->name + " light");
+            go->transform->SetParent(owner->transform, false);
+            go->transform->localRotation = half;
+        } else {
+            go->transform->localRotation = (go->transform->localRotation * half).Normalized();
+        }
+        auto* l = AddFrom<Light>(*go, b);
+        switch ((int)b["m_Type"].Num(1)) {   // 0 spot, 1 directional, 2 point, 3 rectangle, 4 disc
+            case 0: l->type = Light::Type::Spot; break;
+            case 2: l->type = Light::Type::Point; break;
+            case 3: case 4: l->type = Light::Type::Area; break;
+            default: l->type = Light::Type::Directional; break;
+        }
+        l->color = Col(b["m_Color"]);
+        l->intensity = (float)b["m_Intensity"].Num(1);
+        l->range = (float)b["m_Range"].Num(10);
+        l->spotAngle = (float)b["m_SpotAngle"].Num(30);
+    }
+}
+
 void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
     const Node& b = d.body;
     const std::string& k = d.className;
@@ -640,17 +673,7 @@ void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
         cam->rectW = (float)r["width"].Num(1);
         cam->rectH = (float)r["height"].Num(1);
     } else if (k == "Light") {
-        auto* l = AddFrom<Light>(go, b);
-        switch ((int)b["m_Type"].Num(1)) {   // 0 spot, 1 directional, 2 point, 3 rectangle, 4 disc
-            case 0: l->type = Light::Type::Spot; break;
-            case 2: l->type = Light::Type::Point; break;
-            case 3: case 4: l->type = Light::Type::Area; break;
-            default: l->type = Light::Type::Directional; break;
-        }
-        l->color = Col(b["m_Color"]);
-        l->intensity = (float)b["m_Intensity"].Num(1);
-        l->range = (float)b["m_Range"].Num(10);
-        l->spotAngle = (float)b["m_SpotAngle"].Num(30);
+        c.lights.emplace_back(&go, b);   // after the scene's own changes to the object's rotation (AddLights)
     } else if (k == "Rigidbody") {
         auto* rb = AddFrom<Rigidbody3D>(go, b);
         rb->mass = (float)b["m_Mass"].Num(1);
@@ -855,7 +878,7 @@ void ConvertSceneSettings(Ctx& c, const Node& b) {
         if (mode == 3) c.report.Note("exponential squared fog (plain exponential fog is used: check how thick it looks)");
     }
     if (b.Has("m_AmbientMode")) {   // 0 the sky, 1 three colours, 3 one colour
-        if ((int)b["m_AmbientMode"].Num(0) == 0) rs.ambientMode = Scene::RenderSettings::AmbientEnvironment;
+        if ((int)b["m_AmbientMode"].Num(0) == 0) ApplyDefaultSky(rs);   // drawn from the sun, as Unity's default sky is
         else c.report.Note("ambient light set by colour (our default ambient light is used)");
     }
     if (!IsZero(Id(b["m_SkyboxMaterial"])) && b["m_SkyboxMaterial"]["guid"].Str() != kBuiltinExtraGuid)
@@ -965,9 +988,10 @@ std::vector<GameObject*> ImportText(const std::string& text, Scene& scene, const
     std::vector<Document> docs;
     if (!ReadDocuments(text, docs, error)) return {};
     Report local;
-    Ctx c{scene, index, report ? *report : local, {}, {}};
+    Ctx c{scene, index, report ? *report : local, {}, {}, {}};
     Made made;
     ImportDocs(c, docs, 0, made);
+    AddLights(c);
     return made.roots;
 }
 
@@ -1018,6 +1042,11 @@ std::string SceneTarget(const fs::path& scene, const std::string& unityRoot) {
     return fs::relative(scene, unityRoot, ec).replace_extension(".okayscene").generic_string();
 }
 
+void FullPath(const std::string& outDir, std::string& rel) {
+    std::error_code ec;
+    if (!rel.empty() && fs::path(rel).is_relative()) rel = (fs::absolute(outDir, ec) / rel).lexically_normal().generic_string();
+}
+
 }  // namespace
 
 std::vector<std::string> ScenesReplacedBy(const std::string& unityRoot, const std::string& outDir) {
@@ -1048,6 +1077,11 @@ int ImportProject(const std::string& unityRoot, const std::string& outDir, Repor
         if (ImportText(text, scene, &index, &rep, &why).empty() && !why.empty()) {
             rep.Note("a scene that is not a text file (set Asset Serialization to Force Text): " + rel);
             continue;
+        }
+        // The editor keeps full paths in its scenes (a short one only opens when the program starts in the project's folder).
+        for (const auto& go : scene.Objects()) {
+            if (auto* mr = go->GetComponent<MeshRenderer>()) { FullPath(outDir, mr->texture); FullPath(outDir, mr->normalMap); }
+            if (auto* a = go->GetComponent<AudioSource>()) FullPath(outDir, a->clipPath);
         }
         const fs::path out = fs::path(outDir) / SceneTarget(s, unityRoot);
         fs::create_directories(out.parent_path(), ec);

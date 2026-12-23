@@ -8690,7 +8690,8 @@ void ShowErrorPopup(const std::string& title, const std::string& text) {
     ConsoleLog(title + ": " + text, 2);
 }
 static void DrawErrorPopup() {
-    if (g_errOpen) okayed::modalguard::OpenModalWhenFree("Something went wrong");   // (waits for a question already on screen)
+    static bool shown = false;
+    okayed::modalguard::HoldModal("Something went wrong", g_errOpen, shown);   // (waits for a question already on screen; Escape closes it)
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(UiPx(520), 0), ImGuiCond_Always);
     if (ImGui::BeginPopupModal("Something went wrong", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) {

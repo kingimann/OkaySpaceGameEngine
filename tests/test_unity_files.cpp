@@ -204,6 +204,9 @@ static void TestScene() {
     if (sun && sun->GetComponent<Light>()) {
         CHECK(sun->GetComponent<Light>()->type == Light::Type::Directional);
         CHECK_NEAR(sun->GetComponent<Light>()->intensity, 1.5, 1e-6);
+        // It shines down and away from the camera, as in Unity (50, -30, 0): our lights shine along Forward, our cameras look
+        // the other way, so the camera's mirror alone left every sun shining up from under the floor.
+        CHECK(Near(sun->transform->Forward(), Vec3{-0.3214f, -0.7660f, -0.5567f}, 1e-3f));
     }
 
     GameObject* cube = scene.Find("Cube");
@@ -340,6 +343,14 @@ static void TestProject() {
     Scene back("Back");
     CHECK(SceneSerializer::LoadFromFile(back, (out / "Assets/Scenes/Level1.okayscene").string(), &err));
     CHECK(back.Find("Big Crate") != nullptr);
+    // Its files open whatever folder the program was started in (the editor starts in its own).
+    int textured = 0;
+    for (const auto& go : back.Objects())
+        if (auto* mr = go->GetComponent<MeshRenderer>(); mr && !mr->texture.empty()) {
+            ++textured;
+            CHECK(fs::path(mr->texture).is_absolute() && fs::exists(mr->texture));
+        }
+    CHECK(textured > 0);
 
     // A single file finds its project upward.
     Scene one("One");
@@ -460,7 +471,8 @@ static void TestSwitchedOff() {
         GameObject* go = sc->Find("Thing");
         CHECK(go != nullptr);
         if (!go) continue;
-        auto* light = go->GetComponent<Light>();
+        GameObject* lamp = sc->Find("Thing light");   // on a child: the object has other parts
+        auto* light = lamp ? lamp->GetComponent<Light>() : nullptr;
         auto* box = go->GetComponent<BoxCollider3D>();
         auto* cam = go->GetComponent<Camera>();
         auto* body = go->GetComponent<Rigidbody3D>();
@@ -474,12 +486,31 @@ static void TestSwitchedOff() {
     CHECK(rep.Summary().find("character controllers") != std::string::npos);
 }
 
+// A light on an object that also has a shape or children: the object keeps its own rotation and the light still shines the right way.
+static void TestLamp() {
+    RUN_SUITE("a lamp: light on an object with a shape");
+    const std::string scene = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" + PlainObject(10, "Lamp") +
+        "--- !u!33 &12\nMeshFilter:\n  m_GameObject: {fileID: 10}\n  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}\n"
+        "--- !u!108 &13\nLight:\n  m_GameObject: {fileID: 10}\n  m_Enabled: 1\n  m_Type: 0\n  m_SpotAngle: 40\n";
+    Scene s("Lamp");
+    CHECK(!uf::ImportText(scene, s, nullptr, nullptr).empty());
+    GameObject* lamp = s.Find("Lamp");
+    CHECK(lamp && Near(lamp->transform->Forward(), Vec3{0, 0, 1}));
+    Light* light = nullptr;
+    for (const auto& go : s.Objects()) if (auto* l = go->GetComponent<Light>()) light = l;
+    CHECK(light && light->spotAngle == 40.0f);
+    // Unity's spot shines along its +Z, which is our -Z.
+    if (light) CHECK(Near(light->gameObject->transform->Forward(), Vec3{0, 0, -1}));
+    if (light) CHECK(light->gameObject->transform->Parent() == lamp->transform);
+}
+
 int main() {
     TestYaml();
     TestScene();
     TestMissing();
     TestSettings();
     TestSwitchedOff();
+    TestLamp();
     TestProject();
     TEST_MAIN_RESULT();
 }

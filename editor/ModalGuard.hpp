@@ -44,6 +44,14 @@ inline bool OpenModalWhenFree(const char* name) {
     return true;
 }
 
+/// Keep modal `name` on screen while `open`. OkayUI closes a modal on Escape by itself, so once it was `shown` and is gone the person
+/// closed it and `open` goes false (without this the caller's flag opened it again on the next frame).
+inline void HoldModal(const char* name, bool& open, bool& shown) {
+    if (open && shown && !ImGui::IsPopupOpen(name)) open = false;
+    if (open) OpenModalWhenFree(name);
+    shown = open && ImGui::IsPopupOpen(name);
+}
+
 /// Frames a drawn modal may stay hidden (never shown) before the guard calls it a blocking popup (not used on OkayUI: a drawn modal shows).
 constexpr int kHiddenFrames = 30;
 

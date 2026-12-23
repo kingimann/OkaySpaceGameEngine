@@ -20,7 +20,7 @@ namespace {
 constexpr const char* kTitle = "Import Unity Project";
 
 struct Import {
-    bool open = false;
+    bool open = false, shown = false;
     std::string from, to;
     std::vector<std::string> replaced;   // scenes of the open project that would be written over
     std::string result;                  // the report, once done ("" = still asking)
@@ -60,11 +60,11 @@ void PickUnityProject(const std::string& projectDir) {
 }
 
 void DrawUnityImport() {
-    if (g_import.open) okayed::modalguard::OpenModalWhenFree(kTitle);
+    okayed::modalguard::HoldModal(kTitle, g_import.open, g_import.shown);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(UiPx(560), 0), ImGuiCond_Always);
     if (!ImGui::BeginPopupModal(kTitle, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) return;
-    bool close = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    bool close = false;   // (Escape: HoldModal)
     if (g_import.result.empty()) {
         ImGui::TextWrapped("From: %s", g_import.from.c_str());
         ImGui::TextWrapped("Scenes, templates, materials, models and sounds are added to this project. Scripts are only listed. "

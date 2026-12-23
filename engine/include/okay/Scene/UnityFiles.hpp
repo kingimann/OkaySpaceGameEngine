@@ -94,7 +94,7 @@ std::vector<GameObject*> ImportText(const std::string& text, Scene& scene, const
                                     Report* report = nullptr, std::string* error = nullptr);
 
 /// Import a `.unity` or `.prefab` file. The project root is found upward from the file (the folder holding
-/// `Assets/`) and scanned for `.meta` files. `scene` keeps its own settings; objects are added.
+/// `Assets/`) and scanned for `.meta` files. Objects are added to `scene`; a `.unity` file's fog and sky light replace its own.
 std::vector<GameObject*> ImportFile(const std::string& path, Scene& scene, Report* report = nullptr,
                                     std::string* error = nullptr);
 
@@ -104,6 +104,9 @@ std::vector<GameObject*> ImportFile(const std::string& path, Scene& scene, Repor
 /// placed as a template instance comes in as its tree of objects. Returns the number of scenes written; `report` gathers every scene's notes.
 int ImportProject(const std::string& unityRoot, const std::string& outDir, Report* report = nullptr,
                   std::string* error = nullptr);
+
+/// The scenes already in `outDir` that ImportProject would write over (relative paths), so a person can be asked first.
+std::vector<std::string> ScenesReplacedBy(const std::string& unityRoot, const std::string& outDir);
 
 }  // namespace unityfiles
 }  // namespace okay

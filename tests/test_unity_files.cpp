@@ -332,7 +332,9 @@ static void TestProject() {
 
     uf::Report rep;
     std::string err;
+    CHECK(uf::ScenesReplacedBy(unity.string(), out.string()).empty());
     CHECK(uf::ImportProject(unity.string(), out.string(), &rep, &err) == 1);
+    CHECK((uf::ScenesReplacedBy(unity.string(), out.string()) == std::vector<std::string>{"Assets/Scenes/Level1.okayscene"}));
     CHECK(fs::exists(out / "Assets/Scenes/Level1.okayscene"));
     CHECK(fs::exists(out / "Assets/Textures/brick.png"));
     Scene back("Back");
@@ -438,11 +440,46 @@ static void TestSettings() {
     CHECK(s.renderSettings.ambientMode == Scene::RenderSettings::AmbientEnvironment);
 }
 
+// A part switched off in Unity stays off, and a character controller keeps the capsule it collides with.
+static void TestSwitchedOff() {
+    RUN_SUITE("switched-off parts, character controller");
+    const std::string scene = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" + PlainObject(10, "Thing") +
+        "--- !u!108 &12\nLight:\n  m_GameObject: {fileID: 10}\n  m_Enabled: 0\n  m_Type: 2\n"
+        "--- !u!65 &13\nBoxCollider:\n  m_GameObject: {fileID: 10}\n  m_Enabled: 0\n"
+        "--- !u!20 &14\nCamera:\n  m_GameObject: {fileID: 10}\n  m_Enabled: 1\n"
+        "--- !u!54 &15\nRigidbody:\n  m_GameObject: {fileID: 10}\n  m_Mass: 1\n"
+        "--- !u!143 &16\nCharacterController:\n  m_GameObject: {fileID: 10}\n  m_Enabled: 1\n  m_Height: 1.8\n  m_Radius: 0.3\n"
+        "  m_Center: {x: 0, y: 0.9, z: 0.1}\n";
+    Scene s("Off");
+    uf::Report rep;
+    CHECK(!uf::ImportText(scene, s, nullptr, &rep).empty());
+    // Through a saved scene file as well, since that is what an import gives.
+    Scene back("Back");
+    CHECK(SceneSerializer::Deserialize(back, SceneSerializer::Serialize(s)));
+    for (Scene* sc : {&s, &back}) {
+        GameObject* go = sc->Find("Thing");
+        CHECK(go != nullptr);
+        if (!go) continue;
+        auto* light = go->GetComponent<Light>();
+        auto* box = go->GetComponent<BoxCollider3D>();
+        auto* cam = go->GetComponent<Camera>();
+        auto* body = go->GetComponent<Rigidbody3D>();
+        auto* cap = go->GetComponent<CapsuleCollider3D>();
+        CHECK(light && !light->enabled);
+        CHECK(box && !box->enabled);
+        CHECK(cam && cam->enabled);
+        CHECK(body && body->enabled);
+        CHECK(cap && cap->enabled && cap->height == 1.8f && cap->radius == 0.3f && Near(cap->offset, Vec3{0, 0.9f, -0.1f}));
+    }
+    CHECK(rep.Summary().find("character controllers") != std::string::npos);
+}
+
 int main() {
     TestYaml();
     TestScene();
     TestMissing();
     TestSettings();
+    TestSwitchedOff();
     TestProject();
     TEST_MAIN_RESULT();
 }

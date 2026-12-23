@@ -594,6 +594,14 @@ void SetMesh(Ctx& c, GameObject& go, const Node& ref) {
                                : "a mesh in a file we cannot read: " + path + " (nothing is drawn)");
 }
 
+// A component made from `b`, switched off when it was off in Unity (a kind with no switch, such as a body, is on).
+template <class T>
+T* AddFrom(GameObject& go, const Node& b) {
+    T* made = go.AddComponent<T>();
+    made->enabled = On(b["m_Enabled"]);
+    return made;
+}
+
 void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
     const Node& b = d.body;
     const std::string& k = d.className;
@@ -620,7 +628,7 @@ void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
             if (mats.seq.size() > 1) c.report.Note("more than one material on a mesh (the first is used)");
         }
     } else if (k == "Camera") {
-        auto* cam = go.AddComponent<Camera>();
+        auto* cam = AddFrom<Camera>(go, b);
         cam->projection = On(b["orthographic"], false) ? Camera::Projection::Orthographic : Camera::Projection::Perspective;
         cam->orthographicSize = (float)b["orthographic size"].Num(5);
         cam->fieldOfView = (float)b["field of view"].Num(60);
@@ -632,7 +640,7 @@ void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
         cam->rectW = (float)r["width"].Num(1);
         cam->rectH = (float)r["height"].Num(1);
     } else if (k == "Light") {
-        auto* l = go.AddComponent<Light>();
+        auto* l = AddFrom<Light>(go, b);
         switch ((int)b["m_Type"].Num(1)) {   // 0 spot, 1 directional, 2 point, 3 rectangle, 4 disc
             case 0: l->type = Light::Type::Spot; break;
             case 2: l->type = Light::Type::Point; break;
@@ -644,7 +652,7 @@ void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
         l->range = (float)b["m_Range"].Num(10);
         l->spotAngle = (float)b["m_SpotAngle"].Num(30);
     } else if (k == "Rigidbody") {
-        auto* rb = go.AddComponent<Rigidbody3D>();
+        auto* rb = AddFrom<Rigidbody3D>(go, b);
         rb->mass = (float)b["m_Mass"].Num(1);
         // Unity 6 renamed these two (m_Drag -> m_LinearDamping, m_AngularDrag -> m_AngularDamping).
         rb->drag = (float)b["m_LinearDamping"].Num(b["m_Drag"].Num(0));
@@ -659,27 +667,35 @@ void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
         rb->freezeRotation = (f & 112) == 112;
         if ((f & 112) != 0 && (f & 112) != 112) c.report.Note("a body with only some turning axes locked (all left free)");
     } else if (k == "BoxCollider") {
-        auto* bc = go.AddComponent<BoxCollider3D>();
+        auto* bc = AddFrom<BoxCollider3D>(go, b);
         bc->size = Size(b["m_Size"]);
         bc->offset = Pos(b["m_Center"]);
         bc->isTrigger = On(b["m_IsTrigger"], false);
     } else if (k == "SphereCollider") {
-        auto* sc = go.AddComponent<SphereCollider3D>();
+        auto* sc = AddFrom<SphereCollider3D>(go, b);
         sc->radius = (float)b["m_Radius"].Num(0.5);
         sc->offset = Pos(b["m_Center"]);
         sc->isTrigger = On(b["m_IsTrigger"], false);
     } else if (k == "CapsuleCollider") {
-        auto* cc = go.AddComponent<CapsuleCollider3D>();
+        auto* cc = AddFrom<CapsuleCollider3D>(go, b);
         cc->radius = (float)b["m_Radius"].Num(0.5);
         cc->height = (float)b["m_Height"].Num(2);
         cc->axis = std::clamp((int)b["m_Direction"].Num(1), 0, 2);
         cc->offset = Pos(b["m_Center"]);
         cc->isTrigger = On(b["m_IsTrigger"], false);
+    } else if (k == "CharacterController") {
+        // Unity's only moves when a script says so; ours also reads the keyboard, which would make every walker answer the
+        // player. So the body it collides with is kept and the report says what to add.
+        auto* cc = AddFrom<CapsuleCollider3D>(go, b);
+        cc->radius = (float)b["m_Radius"].Num(0.5);
+        cc->height = (float)b["m_Height"].Num(2);
+        cc->offset = Pos(b["m_Center"]);
+        c.report.Note("character controllers (their capsule collider is kept; add a Character Controller to the one the player moves)");
     } else if (k == "MeshCollider") {
-        auto* mc = go.AddComponent<MeshCollider3D>();
+        auto* mc = AddFrom<MeshCollider3D>(go, b);
         mc->isTrigger = On(b["m_IsTrigger"], false);
     } else if (k == "AudioSource") {
-        auto* a = go.AddComponent<AudioSource>();
+        auto* a = AddFrom<AudioSource>(go, b);
         const std::string g = b["m_audioClip"]["guid"].Str();
         if (c.index && !g.empty()) { a->clipPath = c.index->PathOf(g); UseAsset(c, a->clipPath); }
         a->volume = (float)b["m_Volume"].Num(1);
@@ -981,6 +997,39 @@ std::vector<GameObject*> ImportFile(const std::string& path, Scene& scene, Repor
     return ImportText(text, scene, root.empty() ? nullptr : &index, report, error);
 }
 
+namespace {
+
+// Every `.unity` file under the project's Assets folder, sorted.
+std::vector<fs::path> SceneFiles(const std::string& unityRoot) {
+    std::error_code ec;
+    std::vector<fs::path> scenes;
+    for (fs::recursive_directory_iterator it(fs::path(unityRoot) / "Assets", fs::directory_options::skip_permission_denied, ec), end;
+         it != end; it.increment(ec)) {
+        if (ec) break;
+        if (it->path().extension() == ".unity" && it->is_regular_file(ec)) scenes.push_back(it->path());
+    }
+    std::sort(scenes.begin(), scenes.end());
+    return scenes;
+}
+
+// Where a scene of the Unity project goes, relative to the project it is imported into.
+std::string SceneTarget(const fs::path& scene, const std::string& unityRoot) {
+    std::error_code ec;
+    return fs::relative(scene, unityRoot, ec).replace_extension(".okayscene").generic_string();
+}
+
+}  // namespace
+
+std::vector<std::string> ScenesReplacedBy(const std::string& unityRoot, const std::string& outDir) {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (const fs::path& s : SceneFiles(unityRoot)) {
+        const std::string to = SceneTarget(s, unityRoot);
+        if (fs::exists(fs::path(outDir) / to, ec)) out.push_back(to);
+    }
+    return out;
+}
+
 int ImportProject(const std::string& unityRoot, const std::string& outDir, Report* report, std::string* error) {
     Report local;
     Report& rep = report ? *report : local;
@@ -990,15 +1039,8 @@ int ImportProject(const std::string& unityRoot, const std::string& outDir, Repor
         return 0;
     }
     std::error_code ec;
-    std::vector<fs::path> scenes;
-    for (fs::recursive_directory_iterator it(fs::path(unityRoot) / "Assets", fs::directory_options::skip_permission_denied, ec), end;
-         it != end; it.increment(ec)) {
-        if (ec) break;
-        if (it->path().extension() == ".unity" && it->is_regular_file(ec)) scenes.push_back(it->path());
-    }
-    std::sort(scenes.begin(), scenes.end());
     int written = 0;
-    for (const fs::path& s : scenes) {
+    for (const fs::path& s : SceneFiles(unityRoot)) {
         std::string text, why;
         const std::string rel = fs::relative(s, unityRoot, ec).generic_string();
         if (!ReadWhole(s, text)) { rep.Note("a scene that could not be read: " + rel); continue; }
@@ -1007,8 +1049,7 @@ int ImportProject(const std::string& unityRoot, const std::string& outDir, Repor
             rep.Note("a scene that is not a text file (set Asset Serialization to Force Text): " + rel);
             continue;
         }
-        fs::path out = fs::path(outDir) / rel;
-        out.replace_extension(".okayscene");
+        const fs::path out = fs::path(outDir) / SceneTarget(s, unityRoot);
         fs::create_directories(out.parent_path(), ec);
         if (!SceneSerializer::SaveToFile(scene, out.string(), &why)) {
             rep.Note("a scene that could not be saved: " + rel + " (" + why + ")");

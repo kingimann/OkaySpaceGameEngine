@@ -260,6 +260,8 @@ inline std::vector<Entry> FileMenu(const State& s) {
     m.push_back(Sep());
     m.push_back(Item("file.import", "Import Model...", "",
                      "FBX, glTF, GLB, OBJ, STL, PLY, DAE, 3DS, BLEND, X and more (all read by our own readers)."));
+    m.push_back(Item("file.importunity", "Import Unity Project...", "",
+                     "Add a Unity project's scenes, templates, materials, models and sounds to this project.\nScripts are listed, not converted."));
     m.push_back(Item("file.merge", "Merge Scene into Current...", "",
                      "Combine another scene into this one to build a seamless world.\nThe Hierarchy marks where each merged scene begins.\n"
                      "Tip: you can also drag a .okayscene from Project onto the Hierarchy."));

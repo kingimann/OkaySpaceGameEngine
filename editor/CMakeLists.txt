@@ -89,6 +89,7 @@ add_executable(okay-editor main.cpp FpHandsWindow.cpp
     ${CMAKE_SOURCE_DIR}/launcher/VersionsManager.cpp                  # the version list reader + download plan (checksums required), shared with the launcher updater
     ${CMAKE_SOURCE_DIR}/shared/ProgramLink.cpp                        # the launcher's note hand-off (VersionsManager's --versions note)
     ${CMAKE_SOURCE_DIR}/shared/FileLock.cpp                           # the file lock the notes are written under
+    UnityImportUI.cpp                                                  # File > Import Unity Project... (the conversion is the engine's Scene/UnityFiles)
     ProjectUpgradeUI.cpp                                               # the project version question, File > Project Upgrade... (the upgrade itself is in okay_editor_core)
     VsGraphShot.cpp                                                    # --vs-shot: screenshots of example graphs
     ${CMAKE_SOURCE_DIR}/shared/PlatformDisplays.cpp                    # monitor list and display-mode changes (okay::platform, shared with the player)

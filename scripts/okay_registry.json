@@ -16681,6 +16681,10 @@
    "summary": "Run 'File > Import Model...' (the main menu bar), as clicking it does. FBX, glTF, GLB, OBJ, STL, PLY, DAE, 3DS, BLEND, X and more (all read by our own readers). It opens a file picker and the import settings, which needs a person: without one it answers needs_ui."
   },
   {
+   "name": "op.file.importunity",
+   "summary": "Run 'File > Import Unity Project...' (the main menu bar), as clicking it does. Add a Unity project's scenes, templates, materials, models and sounds to this project. Scripts are listed, not converted. It opens a folder picker and the import window, which needs a person: without one it answers needs_ui."
+  },
+  {
    "name": "op.file.installer",
    "summary": "Run 'File > Game Installer...' (the main menu bar), as clicking it does. Make a Setup.exe for your exported game, with its own name, logo and colours (OkayInstaller). Build the game for Desktop first."
   },
@@ -20714,7 +20718,22 @@
      "default": 0
     }
    ],
-   "methods": [],
+   "methods": [
+    {
+     "name": "CutOut",
+     "params": [],
+     "required": 0,
+     "returns": "bool",
+     "readOnly": true
+    },
+    {
+     "name": "Blended",
+     "params": [],
+     "required": 0,
+     "returns": "bool",
+     "readOnly": true
+    }
+   ],
    "addable": true
   },
   {
@@ -25323,6 +25342,27 @@
    ],
    "methods": [
     {
+     "name": "SheetColumns",
+     "params": [],
+     "required": 0,
+     "returns": "int",
+     "readOnly": true
+    },
+    {
+     "name": "SheetRows",
+     "params": [],
+     "required": 0,
+     "returns": "int",
+     "readOnly": true
+    },
+    {
+     "name": "Flipbook",
+     "params": [],
+     "required": 0,
+     "returns": "bool",
+     "readOnly": true
+    },
+    {
      "name": "SafeMax",
      "params": [],
      "required": 0,
@@ -25358,6 +25398,20 @@
      "required": 1,
      "returns": "void",
      "readOnly": false
+    },
+    {
+     "name": "LastStep",
+     "params": [],
+     "required": 0,
+     "returns": "float",
+     "readOnly": true
+    },
+    {
+     "name": "SeenHits",
+     "params": [],
+     "required": 0,
+     "returns": "int",
+     "readOnly": true
     },
     {
      "name": "AliveCount",

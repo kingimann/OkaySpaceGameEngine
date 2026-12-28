@@ -734,6 +734,7 @@ private:
     std::function<double()> m_streamClock;
     double StreamNow() const;
     bool StreamReady(LoadRecord& r);     // stream: the read and its decodes are done (starts the texture prefetch)
+    int  RemoveUnloading(std::size_t atMost);   // spread unloads: one batch, returns how many objects went
     void StepUnloads(double start, double budgetMs);
     std::vector<std::uint64_t> ChildrenFirst(const std::vector<std::uint64_t>& ids) const;
     LoadRecord* FindLoad(int handle);

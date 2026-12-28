@@ -30,7 +30,12 @@ No new manager, folder or "v2" was made.
 3. Objects are made one at a time (`SceneLoadJob::Step`) while the frame budget lasts (`AssetManager::FrameBudgetMs`,
    default 4 ms, shared by every streamed load and spread unload in the frame; at least one object per frame so a load
    always moves). Higher priority loads go first. Nothing Awakes until the whole cell is in (the existing rule).
-4. Unloading (`UnloadAdditiveSpread`) removes the objects children-first in batches sized to the remaining budget. A
+4. Unloading (`UnloadAdditiveSpread`) removes the objects children-first in batches sized to the remaining budget.
+   While loads are busy (the last frame made N objects) one batch of up to 2N objects goes **before** the loads run, so
+   memory is given back faster than it is taken; the loads get the rest of the budget. (Until 2026-12-28 unloads only got
+   what the loads left, which is nothing while the camera outruns the loading: every cell passed stayed in memory until
+   the backlog ended, and `asset_streaming_stress` failed now and then.) Removal is done in one batch because each flush
+   walks the whole scene once (about 0.03 ms per 1,000 objects) and then costs only 3 to 5 us per object. A
    load that is still reading or decoding is cancelled: its read job is cancelled if it has not started and its queued
    mesh decodes are dropped (`CancelStream`). A cell with nested prefabs or a variant is made in one go (PrefabTools
    cannot make it in steps yet).

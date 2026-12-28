@@ -394,6 +394,30 @@ static bool PropertyField(okay::editor::EditorState& ed, const std::vector<GameO
         case PropertyType::Float: {
             float v = st.value.AsFloat();
             const float mn = d.hasRange ? (float)d.rangeMin : 0.0f, mxv = d.hasRange ? (float)d.rangeMax : 0.0f;
+            if (!d.autoText.empty()) {
+                // A number where below 0 means "worked out for you" (a Mesh Renderer's Roughness: -1 is from the shininess). It shows the
+                // word ("Auto"), not "-1.000"; a drag or a typed number (Ctrl+click) sets a real value, and the Auto button goes back.
+                const okaypanels::AutoNumberView av = okaypanels::AutoNumberFor(v, mixed, mn, mxv);
+                const char* word = d.autoText.c_str();
+                const float gap = ImGui::GetStyle().ItemInnerSpacing.x, btnW = oked::ButtonWidth(word, true);
+                const bool withButton = !av.isAuto && !mixed;
+                const float fieldW = ImGui::CalcItemWidth();
+                ImGui::SetNextItemWidth(withButton ? std::max(oked::UiPx(40.0f), fieldW - btnW - gap) : fieldW);
+                float shown = av.shown;
+                if (ImGui::DragFloat("##v", &shown, DragSpeed(d, shown), av.min, av.max, mixed ? "-" : (av.isAuto ? word : "%.3f"),
+                                     d.hasRange ? ImGuiSliderFlags_AlwaysClamp : 0))
+                    wrote = WriteField(targets, typeName, idx, d, PropertyValue::MakeFloat(okaypanels::AutoNumberWrite(shown, av))) > 0;
+                if (av.isAuto && ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s: worked out for you.%s%s\nDrag, or Ctrl+click and type a number, to set it yourself.", word, *tip ? "\n" : "", tip);
+                if (withButton) {
+                    ImGui::SameLine(0, gap);
+                    if (ImGui::SmallButton((std::string(word) + "##auto").c_str()))
+                        wrote = WriteField(targets, typeName, idx, d, PropertyValue::MakeFloat((float)d.autoValue)) > 0 || wrote;
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Back to %s: let the editor work it out again.%s%s", word, *tip ? "\n" : "", tip);
+                }
+                FieldLabel(label.c_str(), tip);
+                break;
+            }
             if (ImGui::DragFloat("##v", &v, DragSpeed(d, v), mn, mxv, mixed ? "-" : "%.3f", d.hasRange ? ImGuiSliderFlags_AlwaysClamp : 0))
                 wrote = WriteField(targets, typeName, idx, d, PropertyValue::MakeFloat(v)) > 0;
             FieldLabel(label.c_str(), tip);
@@ -778,9 +802,9 @@ void PrefabFieldMark(const char* label) {
         for (const std::string& f : fields) targets.push_back(TargetOf(*ch, f));
         if (ch->wholeRecordOnly || ch->added || ch->removed) targets = {TargetOf(*ch)};
         if (ImGui::MenuItem("Revert Property")) Queue(PrefabReq::Revert, s_changesRoot, targets);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Put this property back to the prefab's value.");
-        if (ImGui::MenuItem("Apply Property to Prefab")) Queue(PrefabReq::Apply, s_changesRoot, targets);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Write this value into %s. Other instances that did not change it take it too.", pname.c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Put this property back to the Object Template's value.");
+        if (ImGui::MenuItem("Apply Property to Object Template")) Queue(PrefabReq::Apply, s_changesRoot, targets);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Write this value into %s. Other copies that did not change it take it too.", pname.c_str());
         ImGui::EndPopup();
     }
 }
@@ -808,10 +832,10 @@ void PrefabComponentMenu(okay::Component* comp) {
     if (it == s_changeOf.end() || it->second >= s_changes.size() || !s_changesRoot) return;
     const PrefabChange& ch = s_changes[it->second];
     ImGui::Separator();
-    if (ImGui::MenuItem(ch.added ? "Revert Added Component" : "Revert Component to Prefab")) Queue(PrefabReq::Revert, s_changesRoot, {TargetOf(ch)});
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip(ch.added ? "Remove this component: the prefab does not have it." : "Put every value of this component back to the prefab's.");
-    if (ImGui::MenuItem(ch.added ? "Apply Added Component to Prefab" : "Apply Component to Prefab")) Queue(PrefabReq::Apply, s_changesRoot, {TargetOf(ch)});
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Write this component into the prefab. Other instances that did not change it take it too.");
+    if (ImGui::MenuItem(ch.added ? "Revert Added Component" : "Revert Component to Object Template")) Queue(PrefabReq::Revert, s_changesRoot, {TargetOf(ch)});
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip(ch.added ? "Remove this component: the Object Template does not have it." : "Put every value of this component back to the Object Template's.");
+    if (ImGui::MenuItem(ch.added ? "Apply Added Component to Object Template" : "Apply Component to Object Template")) Queue(PrefabReq::Apply, s_changesRoot, {TargetOf(ch)});
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Write this component into the Object Template. Other copies that did not change it take it too.");
 }
 
 // Next button of the header row: on the same line when it fits, else on a new one (a narrow Inspector must not clip the buttons).
@@ -829,8 +853,8 @@ void DrawPrefabHeader(okay::editor::EditorState& ed, okay::GameObject* go) {
     const int nChanges = s_changesRoot == root ? (int)(s_changes.size() + s_objChanges.size()) : 0;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.10f, 0.17f, 0.27f, 1.0f));
     ImGui::BeginChild("##prefabbanner", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Borders);
-    if (info.exists) ImGui::TextColored(PrefabBlue(), "Prefab: %s", info.name.c_str());
-    else ImGui::TextColored(ImVec4(0.95f, 0.5f, 0.4f, 1.0f), "Prefab: %s (missing)", info.name.c_str());
+    if (info.exists) ImGui::TextColored(PrefabBlue(), "Object Template: %s", info.name.c_str());
+    else ImGui::TextColored(ImVec4(0.95f, 0.5f, 0.4f, 1.0f), "Object Template: %s (missing)", info.name.c_str());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", info.source.c_str());
     if (info.kind != PrefabKind::Plain || info.isNestedInstance) {
         ImGui::PushTextWrapPos(0.0f);
@@ -838,13 +862,13 @@ void DrawPrefabHeader(okay::editor::EditorState& ed, okay::GameObject* go) {
         ImGui::PopTextWrapPos();
     }
     if (!info.isRoot) {
-        ImGui::TextDisabled("This object is part of the prefab instance %s.", root->name.c_str());
+        ImGui::TextDisabled("This object is inside %s, a copy of an Object Template.", root->name.c_str());
         if (ImGui::SmallButton("Select Instance Root")) ed.Select(root);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Prefab Revert All / Apply All / Create Variant work on the instance root.");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Revert All, Apply All and Create Variant work on the copy's top object.");
         ImGui::SameLine();
     }
     if (ImGui::SmallButton("Open")) { if (s_hooks.open) s_hooks.open(root); }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Edit this prefab: shows the instance on its own in the Scene view (Esc leaves).\nApply All writes your changes into the prefab file.");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Edit this Object Template: shows the copy on its own in the Scene view (Esc leaves).\nApply All writes your changes into the Object Template file.");
     HdrSameLine("Select Asset");
     if (ImGui::SmallButton("Select Asset")) { if (s_hooks.selectAsset) s_hooks.selectAsset(info.source); }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Find %s in the Project panel.", info.name.c_str());
@@ -855,37 +879,37 @@ void DrawPrefabHeader(okay::editor::EditorState& ed, okay::GameObject* go) {
         if (ImGui::SmallButton("Select Base")) { if (s_hooks.selectAsset) s_hooks.selectAsset(base); }
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip(base.empty() ? "The base prefab %s was not found." : "Find the base prefab %s in the Project panel.", info.baseName.c_str());
+            ImGui::SetTooltip(base.empty() ? "The base Object Template %s was not found." : "Find the base Object Template %s in the Project panel.", info.baseName.c_str());
     }
     if (info.isRoot) {
         HdrSameLine("Revert All");
         ImGui::BeginDisabled(nChanges == 0);
         if (ImGui::SmallButton("Revert All")) Queue(PrefabReq::RevertAll, root);
         ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip(nChanges ? "Put everything back to what the prefab says." : "Nothing differs from the prefab.");
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip(nChanges ? "Put everything back to what the Object Template says." : "Nothing differs from the Object Template.");
         HdrSameLine("Apply All");
         ImGui::BeginDisabled(nChanges == 0 || !info.exists);
         if (ImGui::SmallButton("Apply All")) Queue(PrefabReq::ApplyAll, root);
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip(nChanges ? "Write every change into the prefab file. Other instances that did not change the same thing take it too." : "Nothing differs from the prefab.");
+            ImGui::SetTooltip(nChanges ? "Write every change into the Object Template file. Other copies that did not change the same thing take it too." : "Nothing differs from the Object Template.");
         HdrSameLine("Create Variant");
         ImGui::BeginDisabled(!info.exists);
         if (ImGui::SmallButton("Create Variant")) {
             s_openVariant = true; s_variantSeed = true;
         }
         ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Save what this instance changed as a new prefab that is based on %s, and make this object an instance of it.", info.name.c_str());
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Save what this copy changed as a new Object Template that is based on %s, and make this object a copy of it.", info.name.c_str());
         HdrSameLine("Update All");
         if (ImGui::SmallButton("Update All")) Queue(PrefabReq::UpdateAll, root);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rebuild every instance of this prefab in the scene from the file (each keeps what it changed).\nUse it after the file was edited outside the editor.");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rebuild every copy of this Object Template in the scene from the file (each keeps what it changed).\nUse it after the file was edited outside the editor.");
         HdrSameLine("Unpack");
         if (ImGui::SmallButton("Unpack")) ImGui::OpenPopup("##unpackmenu");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cut the link to the prefab; this becomes plain objects.");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cut the link to the Object Template; this becomes plain objects.");
         if (ImGui::BeginPopup("##unpackmenu")) {
             if (ImGui::MenuItem("Unpack")) Queue(PrefabReq::Unpack, root);
             if (ImGui::MenuItem("Unpack Completely", nullptr, false, info.nestedCount > 0)) Queue(PrefabReq::UnpackAll, root);
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Also cut the links of the prefabs inside this one.");
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Also cut the links of the Object Templates inside this one.");
             ImGui::EndPopup();
         }
     }
@@ -903,7 +927,7 @@ void DrawPrefabHeader(okay::editor::EditorState& ed, okay::GameObject* go) {
         s_openVariant = false;
     }
     if (ImGui::BeginPopupModal("Create Variant", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextWrapped("A variant is a prefab based on %s. It stores only what is different from it, so changes to the base reach it.", info.name.c_str());
+        ImGui::TextWrapped("A variant is an Object Template based on %s. It stores only what is different from it, so changes to the base reach it.", info.name.c_str());
         ImGui::SetNextItemWidth(oked::UiPx(260.0f));
         const bool enter = ImGui::InputText("Name", s_variantName, sizeof(s_variantName), ImGuiInputTextFlags_EnterReturnsTrue);
         const std::string file = std::string(s_variantName) + ".okayprefab";
@@ -982,7 +1006,7 @@ void DrawPrefabChanges(okay::editor::EditorState& ed, okay::GameObject* go) {
     const std::string pname = std::filesystem::path(root->prefabSource).filename().string();
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.11f, 0.17f, 0.25f, 1.0f));
     ImGui::BeginChild("##prefabchanges", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Borders);
-    ImGui::TextColored(PrefabBlue(), "Changed from the prefab");
+    ImGui::TextColored(PrefabBlue(), "Changed from the Object Template");
     ImGui::SameLine();
     ImGui::TextDisabled("%s", pname.c_str());
     int id = 0;
@@ -992,10 +1016,10 @@ void DrawPrefabChanges(okay::editor::EditorState& ed, okay::GameObject* go) {
         ImGui::TextColored(ImVec4(0.82f, 0.88f, 1.0f, 1.0f), "%s: %s", what, PrettyName(c->record).c_str());
         ImGui::SameLine();
         if (ImGui::SmallButton("Revert")) Queue(PrefabReq::Revert, root, {TargetOf(*c)});
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip(c->added ? "Remove the component: the prefab does not have it." : c->removed ? "Bring the component back from the prefab." : "Put every value of this component back to the prefab's.");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip(c->added ? "Remove the component: the Object Template does not have it." : c->removed ? "Bring the component back from the Object Template." : "Put every value of this component back to the Object Template's.");
         ImGui::SameLine();
         if (ImGui::SmallButton("Apply")) Queue(PrefabReq::Apply, root, {TargetOf(*c)});
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Write this component into the prefab. Other instances that did not change it take it too.");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Write this component into the Object Template. Other copies that did not change it take it too.");
         if (!c->wholeRecordOnly && !c->added && !c->removed) {
             int fi = 0;
             for (const PrefabFieldDiff& f : c->fields) {
@@ -1004,10 +1028,10 @@ void DrawPrefabChanges(okay::editor::EditorState& ed, okay::GameObject* go) {
                 ImGui::TextWrapped("%s: %s -> %s", f.name.c_str(), f.inPrefab ? f.prefabValue.c_str() : "(none)", f.inInstance ? f.instanceValue.c_str() : "(none)");
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Revert")) Queue(PrefabReq::Revert, root, {TargetOf(*c, f.name)});
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Put just this value back to the prefab's.");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Put just this value back to the Object Template's.");
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Apply")) Queue(PrefabReq::Apply, root, {TargetOf(*c, f.name)});
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Write just this value into the prefab.");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Write just this value into the Object Template.");
                 ImGui::PopID();
             }
         }
@@ -1023,13 +1047,13 @@ void DrawPrefabChanges(okay::editor::EditorState& ed, okay::GameObject* go) {
             if (!o.path.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", o.path.c_str());
             ImGui::SameLine();
             if (ImGui::SmallButton("Revert")) { Queue(PrefabReq::RevertObject, root); s_req.object = o; }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip(o.added ? "Delete this object: the prefab does not have it." : "Bring this object back from the prefab.");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip(o.added ? "Delete this object: the Object Template does not have it." : "Bring this object back from the Object Template.");
             ImGui::SameLine();
             ImGui::BeginDisabled(!blocked.empty());
             if (ImGui::SmallButton("Apply")) { Queue(PrefabReq::ApplyObject, root); s_req.object = o; }
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("%s", blocked.empty() ? (o.added ? "Add this object to the prefab." : "Remove this object from the prefab.") : blocked.c_str());
+                ImGui::SetTooltip("%s", blocked.empty() ? (o.added ? "Add this object to the Object Template." : "Remove this object from the Object Template.") : blocked.c_str());
             ImGui::PopID();
         }
     }

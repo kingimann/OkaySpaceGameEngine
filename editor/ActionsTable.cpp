@@ -610,7 +610,7 @@ const char* ActionOpRequires(const std::string& op) {
         return "a Sprite / Mesh Renderer on this object";
     if (op=="set_bar") return "a Progress Bar object to target";
     if (op=="spawn"||op=="spawn3"||op=="spawn_at"||op=="spawn_wave"||op=="shoot_at")
-        return "a prefab (.okayprefab) file to spawn";
+        return "an Object Template (.okayprefab) file to spawn";
     if (op=="look_at"||op=="follow"||op=="flee"||op=="orbit"||op=="set_parent"||op=="dist_lt"||
         op=="dist_gt"||op=="exists"||op=="destroy_obj"||op=="set_text_on"||op=="raycast_name"||op=="angle_to")
         return "the named target object to exist in the scene";

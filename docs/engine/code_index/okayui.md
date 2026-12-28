@@ -2,7 +2,7 @@
 
 # Code index: okayui
 
-Back to the [code index](../code_index.md). 16 headers, 744 names.
+Back to the [code index](../code_index.md). 16 headers, 747 names.
 
 ## `okayui/include/okay/UI/OkayUI.hpp`
 
@@ -71,301 +71,304 @@ Back to the [code index](../code_index.md). 16 headers, 744 names.
 - `PopTextWrapPos` function, line 445
 - `SeparatorText` function, line 447: A labeled divider: a line with 'label' at the left (ImGui's SeparatorText).
 - `SmallButton` function, line 456: A compact button (tight padding, no full-line height) — for inline actions.
-- `TabBar` function, line 459: A row of tabs: clicking a tab sets *current to its index. Draw the selected
-- `TabItemFlags` enum, line 469: Tabs with their own bodies, the usual way to build a tabbed panel:
-- `BeginTabBar` function, line 470
-- `BeginTabItem` function, line 471
-- `TabItemFlagNames` enum, line 473: The same flags under the names ported code uses (aliases of the Tab_* values).
-- `EndTabItem` function, line 474
-- `TabItemButton` function, line 475
-- `EndTabBar` function, line 476
-- `SliderFloat` function, line 481
-- `SliderInt` function, line 483: An integer slider over [minV, maxV]. Edits *value in place; true on change.
-- `FormatNumber` function, line 490: How a number is shown (the printf-style 'fmt' of Dear ImGui's drag, slider and float input widgets). 'fmt' holds literal text and at most
-- `SetNextNumberFormat` function, line 496: Set the format and flags of the NEXT Drag*, SliderFloat/SliderInt or InputFloat widget (used up by that widget; a null 'fmt' keeps the widget's
-- `GetLastNumberText` function, line 499: The text the last number widget showed in its cell 'cell' (0 for single widgets, 0..3 for vector cells, -1 for the last cell drawn); "" when
-- `VSliderFloat` function, line 502: A vertical slider 'w'*'h' tall — drag the handle up/down over [minV, maxV].
-- `Knob` function, line 505: A rotary knob of diameter 'size'. Drag up/down (or left/right) to change *value
-- `PlotOptions` struct, line 521: The full plots (okayui/src/OkayUIPlots.cpp): a ring buffer start, an overlay text, a size, values from a getter, and a hover: the point
-- `PlotLines` function, line 527
-- `PlotHistogram` function, line 529
-- `LabelText` function, line 532: A read-only "label: value" row (ImGui's LabelText) — value on the left, label right.
-- `ImageButton` function, line 544: A clickable image button ('id' for identity). Returns true the frame it's clicked.
-- `InputText` function, line 545
-- `InputTextMultiline` function, line 553: A multi-line text box editing the caller's buffer (capacity 'cap', always NUL-terminated), built on OkayUI::CodeEdit without the gutter,
-- `ScrollTextBoxToEnd` function, line 556: Scroll the multi-line box of this label (drawn this frame or the last, in the same ID scope as its InputTextMultiline call) to its
-- `TextLink` function, line 559: Dear ImGui's TextLink: the text in the link colour (Col_TextLink), underlined while the pointer is over it, with the hand cursor;
-- `InputTextWithHint` function, line 561: InputText that shows 'hint' in a dim colour while the field is empty (a placeholder such as "Search...").
-- `SetKeyboardFocusHere` function, line 563: The next text field drawn takes the keyboard focus (and puts the caret at the end of its text).
-- `CenterNextOnLine` function, line 566: The next item, when it is on the line of a taller item (after SameLine), is centred on that item instead of sharing its top: Dear
-- `InputInt` function, line 569: An integer field with [-]/[+] stepper buttons that change *value by 'step'; a 'step' of 0 or less draws no steppers (a plain
-- `CollapsingHeader` function, line 573: A collapsing section header. Returns true while expanded — put the section's
-- `Combo` function, line 580: A dropdown selecting one of items[0..count) into *current. The open list draws
-- `BeginCombo` function, line 585: A combo whose list is whatever you draw: the box shows 'preview'; while it is open, the widgets between
-- `EndCombo` function, line 586
-- `Tooltip` function, line 590: If the most recently issued widget is hovered, show a tooltip box at the cursor.
-- `SetTooltip` function, line 593: A tooltip at the cursor, always (the caller decides when: 'if (IsItemHovered()) SetTooltip("%d items", n);'). printf-style;
-- `TextUnformatted` function, line 595: Draw text as is (no formatting). With 'textEnd' only the characters before it.
-- `AlignTextToFramePadding` function, line 597: Accepted for compatibility: text in a row is already vertically centred with framed widgets, so this does nothing.
-- `DragFloat` function, line 602: Drag-to-scrub a float: hold and move the cursor left/right to change *v by
-- `DragInt` function, line 604: Drag-to-scrub an int (same idea). minV < maxV clamps. Returns true on change.
-- `DragFloat2` function, line 607: Two, three or four drag cells in one row that share one label (an inspector's Position / Rotation / Scale
-- `DragFloat3` function, line 608
-- `DragFloat4` function, line 609
-- `DragInt2` function, line 611: The integer versions (same rules as DragInt for speed and clamping).
-- `DragInt3` function, line 612
-- `DragInt4` function, line 613
-- `DragFloatRange2` function, line 615: A low and a high value in one row: the low cell never goes above the high one and the high never below the low.
-- `FramedNumbersOn` function, line 622: Dear ImGui's formatted fields and framed sliders (StyleVar_FramedWidgets pushed): the format forms in OkayUICompat.hpp (DragFloat(.., fmt, flags),
-- `FramedDragFloatN` function, line 623
-- `FramedSliderFloat` function, line 624
-- `FramedSliderInt` function, line 625
-- `FramedSliderFloatN` function, line 626
-- `SearchField` function, line 630: The editor's search field: a text field with a magnifier drawn at the left (the text starts after it), 'hint' while it is empty, and a
-- `DragIntRange2` function, line 633: The integer version of DragFloatRange2.
-- `SliderFloat2` function, line 636: Two, three or four sliders in one row sharing one label; every cell runs over [minV, maxV]. True on any change.
-- `SliderFloat3` function, line 637
-- `SliderFloat4` function, line 638
-- `InputFloat` function, line 641: A float field with [-]/[+] steppers that change *value by 'step' (the float twin of InputInt). A NaN or
-- `ArrowButton` function, line 643: A square button with an arrow: dir 0 left, 1 right, 2 up, 3 down (anything else is left). 'id' names it.
-- `ColorEditFlags` enum, line 652: Colour widgets (new files: okayui/src/OkayUIColor.cpp for the picker; the swatch and the row editors are in OkayUI.cpp).
-- `ColorButton` function, line 660: A square swatch showing rgba[0..3] (each 0..1, a checkerboard shows through the alpha) that can be clicked; 'size' <= 0 uses the row height.
-- `ColorEdit4` function, line 664: An RGBA color editor: a swatch plus four 0..1 sliders (see ColorEditFlags); clicking the swatch opens a ColorPicker4 popup.
-- `NewLine` function, line 666: Ends the current line: the next widget starts on a new row even right after SameLine().
-- `ColorEdit3` function, line 670: An RGB color editor: a swatch plus three 0..1 channel sliders on one row (ColorEdit4 with ColorEdit_NoAlpha).
-- `ColorPicker4` function, line 675: A full color picker: a saturation/value square, a hue bar, an alpha bar (ColorPicker4), a current / original preview, a hex field
-- `ColorPicker3` function, line 676
-- `ColorToHex` function, line 680: "#RRGGBB" (or "#RRGGBBAA" with 'alpha') from floats 0..1, written into 'out' (cap >= 10 bytes), and back. ColorFromHex accepts an
-- `ColorFromHex` function, line 681
-- `TreeNode` function, line 685: A collapsing tree node. Returns true while expanded; when it does, the widgets
-- `TreeNodeFlags` enum, line 686
-- `TreeNodeEx` function, line 700: TreeNode with flags (TreeNodeFlags).
-- `SetNextItemOpen` function, line 702: The next TreeNode, TreeNodeEx or CollapsingHeader is forced open or closed (once).
-- `IsItemToggledOpen` function, line 704: True when the last TreeNode or CollapsingHeader was opened or closed by a click this frame.
-- `TreePop` function, line 707: Close the most recent open TreeNode (removes one indent level). Pair with each
-- `BeginMenuBar` function, line 716: ---- Menus ---------------------------------------------------------------------
-- `EndMenuBar` function, line 717
-- `BeginMenu` function, line 719: A menu on the bar; returns true while its dropdown is open (then add MenuItems).
-- `EndMenu` function, line 726: Close a BeginMenu() block (handles click-outside dismissal).
-- `MenuItem` function, line 728: An item in the currently-open menu; returns true the frame it is clicked.
-- `MenuSeparator` function, line 733: A thin dividing line between groups of items inside a BeginMenu block.
-- `Selectable` function, line 737: A full-width selectable row (list entries). Drawn highlighted when 'selected';
-- `SelectableFlags` enum, line 747: Selectable with flags and a size. 'size.x' <= 0 fills the width to the right edge, 'size.y' <= 0 is one row. With the pointer
-- `OpenPopup` function, line 755: ---- Popups / context menus ----------------------------------------------------
-- `BeginPopupContextItem` function, line 759: Open a popup when the LAST widget is right-clicked; returns true while it's open
-- `BeginPopupContextWindow` function, line 762: Open a popup when the empty background of the current window is right-clicked (not an item, not a window above it); returns
-- `BeginPopup` function, line 764: Returns true while the named popup (opened via OpenPopup) is showing.
-- `BeginPopupModal` function, line 769: A modal dialog: while the popup named 'name' is open (OpenPopup(name) first) the area behind it is dimmed and
-- `IsPopupOpen` function, line 773: True while the named popup (or modal) is open.
-- `EndPopup` function, line 776: Close the popup body opened by the matching Begin*Popup. Pair each with End only
-- `CloseCurrentPopup` function, line 778: Close the currently-open popup (call after an item is chosen).
-- `Columns` function, line 790: ---- Columns -------------------------------------------------------------------
-- `NextColumn` function, line 793
-- `EndColumns` function, line 794
-- `BeginTable` function, line 806: ---- Tables --------------------------------------------------------------------
-- `TableFlags` enum, line 831: The flag-style table, for tables whose columns are described one by one (the usual way to build a table):
-- `TableColumnFlags` enum, line 844
-- `TableColumnFlagNames` enum, line 858: The same column flags under the names ported code uses. Stretch is the default (flag 0), Fixed is Col_WidthFixed.
-- `TableSetupColumn` function, line 867: 'userId' comes back in the sort specs.
-- `TableSetupScrollFreeze` function, line 869: Keep the first 'cols' columns and 'rows' rows (the header row counts) fixed while the rest scrolls (ScrollX / ScrollY tables).
-- `TableHeadersRow` function, line 871: The header bar with the labels given to TableSetupColumn.
-- `TableColumnSortSpecs` struct, line 873: One sort key: the column, its position among the keys (0 = main) and the direction.
-- `TableSortSpecs` struct, line 878
-- `TableGetSortSpecs` function, line 883: The sort keys of the current Sortable table (null when it is not sortable). Valid until EndTable; clear 'specsDirty' once you have sorted.
-- `TableBgTarget` enum, line 884
-- `TableSetBgColor` function, line 888: Paint the current row (RowBg0 replaces the even-row colour, RowBg1 the odd-row one, whichever the row is) or a cell ('column' < 0: the
-- `TableGetScrollX` function, line 890: The scroll position of the current ScrollX / ScrollY table, and a way to set it (clamped to the content on the next frame).
-- `TableGetScrollY` function, line 891
-- `TableSetScroll` function, line 892
-- `TableSetColumnIndex` function, line 894: Jump to column 'column' of the current row (false when it does not exist); like TableNextColumn but not in order.
-- `TableGetColumnIndex` function, line 895
-- `TableGetRowIndex` function, line 896
-- `TableSetColumnEnabled` function, line 901: Hiding columns (flag-style tables). A column starts hidden with Col_DefaultHide; a Table_Hideable table's header row opens a menu on
-- `TableGetColumnIsEnabled` function, line 902
-- `TableGetColumnCount` function, line 903
-- `TableGetColumnName` function, line 905: The label and the flags given to TableSetupColumn (column < 0: the current column; "" and 0 when there is none).
-- `TableGetColumnFlags` function, line 906
-- `TableGetHoveredColumn` function, line 908: The visible column under the pointer while it is over the table (header and rows so far), else -1.
-- `SetTableRowClipping` function, line 910: The row clipper is on by default (rows wholly outside the clip emit no geometry; the picture is identical); off only to compare or debug.
-- `TableRowIsVisible` function, line 911
-- `CalcTextWidth` function, line 913: Width in pixels of 'text' in the current UI font (for fitting/truncating).
-- `TableNextRow` function, line 915: Start a new row (call before the row's TableNextColumn cells).
-- `TableNextColumn` function, line 919: Advance to the next cell; returns true (visible). Widgets after it land in-cell.
-- `EndTable` function, line 920
-- `Heading` function, line 926: ---- Launcher-style building blocks ----------------------------------------------
-- `Caption` function, line 928: Small coloured text, e.g. a green "NOW PLAYING" label.
-- `TextWrapped` function, line 930: Text that wraps to the available width.
-- `PrimaryButton` function, line 932: An accent-filled call-to-action button (Play, Join, Confirm).
-- `Badge` function, line 934: A rounded pill with short text (counts, tags, "NEW"). r=g=b=0: the accent colour.
-- `Avatar` function, line 936: A circle with the name's initial, coloured per name. size 0 = one row tall.
-- `BeginCard` function, line 938: A raised, rounded card; widgets until EndCard() go inside (it fits its content).
-- `EndCard` function, line 939
-- `CardFillColor` function, line 941: The fill colour BeginCard uses in the launcher look, from the current theme (RGBA). One rule for the drawing and its tests.
-- `DrawChevron` function, line 945
-- `ListItem` function, line 947: A list row: avatar, title, dim subtitle, optional right-aligned text. True when clicked.
-- `KeyValue` function, line 949: A dim label on the left and its value on the right (stats, settings summaries).
-- `Spinner` function, line 951: A spinning "busy" ring. size 0 = one row tall.
-- `Toast` function, line 954: Show a toast in the bottom-right corner (kind: 0 info, 1 success, 2 error, 3 a controller connected or left: a small
-- `PushTextScale` function, line 956: Scale the text of the following widgets (1 = normal) until PopTextScale().
-- `PopTextScale` function, line 957
-- `DragSource` function, line 965: ---- Drag and drop -------------------------------------------------------------
-- `DropTarget` function, line 968: Mark the last-issued widget as a drop target. On the frame a drag is released over
-- `IsDragging` function, line 970: True while any drag is in progress (e.g. to change hover styling).
-- `DragPayload` struct, line 983
-- `DragDropFlags` enum, line 993: DragDrop_NoDefaultRect (for BeginDragDropTarget) leaves out the accent outline, for a target that draws where the drop would land
-- `BeginDragDropSource` function, line 994
-- `SetDragDropPayload` function, line 995
-- `SetDragDropPreview` function, line 996
-- `EndDragDropSource` function, line 997
-- `BeginDragDropTarget` function, line 998
-- `AcceptDragDropPayload` function, line 1000
-- `EndDragDropTarget` function, line 1001
-- `GetDragDropPayload` function, line 1004: The drag in flight once it has a payload (its type and bytes; delivery false), or null. Lets a list show where a drop would land,
-- `SetExternalDragDrop` function, line 1010: A drag that began OUTSIDE OkayUI (in another toolkit's panel beside an OkayUI one, such as a file dragged from a Dear ImGui panel):
-- `IsDragDropExternal` function, line 1012: True while the drag in flight came from SetExternalDragDrop.
-- `CancelDragDrop` function, line 1014: End the drag in flight without a drop. Escape does this too (until the button is let go nothing starts again).
-- `PushID` function, line 1020: ---- ID stack ------------------------------------------------------------------
-- `PopID` function, line 1022
-- `Font` struct, line 1028: ---- Fonts ---------------------------------------------------------------------
-- `ImFontConfig` struct, line 1041: What Dear ImGui code puts in an ImFontConfig: accepted, nothing in it changes how OkayUI draws (fonts are set with SetFont / UseLauncherLook).
-- `SetFont` function, line 1043: Set the active font (null restores the built-in 8x8).
-- `GetFont` function, line 1044
-- `FontDefault` function, line 1046: Built-in fonts: the default 8x8, and a synthesized bold variant.
-- `FontBold` function, line 1047
-- `Rect` struct, line 1051: ---- Item queries and state reset ------------------------------------------------
-- `GetItemRect` function, line 1054: The rectangle of the last auto-layout item (Button, Checkbox, SliderFloat, InputText, Combo,
-- `GetOverlayCount` function, line 1058: The overlays opened so far this frame (combo lists, popups, menu dropdowns), in the order they were opened, each as a rectangle in
-- `GetOverlayRect` function, line 1059
-- `IsItemHovered` function, line 1062: True when the mouse is over the last auto-layout item and nothing covers it (a blocked
-- `WantsTextInput` function, line 1065: True while a text field has keyboard focus: the host should send typed text and key edges
-- `FocusedTextFlags` function, line 1069: The InputTextFlags of the text field that has the keyboard (0 when none, or when it is not a TextField / InputText): the host
-- `TouchSettings` struct, line 1085: ---- Phones and tablets: touch, safe area, on-screen keyboard, display density ----
-- `SetTouchSettings` function, line 1093
-- `GetTouchSettings` function, line 1094
-- `TouchActive` function, line 1096: True while the last pointer input came from a finger (until the host's mouse moves or clicks).
-- `IsLongPressed` function, line 1098: True on the frame a long press fires; 'x' / 'y' (when given) get where the finger is.
-- `Pinch` struct, line 1101: Two fingers on the screen: 'scale' is their distance now over their distance when the second one went down (1 = no pinch),
-- `GetPinch` function, line 1102
-- `IsTouchScrolling` function, line 1104: True while a finger scrolls a region or the region still glides after a flick.
-- `TouchPull` struct, line 1110: Pull to refresh: a finger dragging a scrolling region down while the region is already at its top (the region stays there).
-- `GetTouchPull` function, line 1111
-- `SetSafeArea` function, line 1118: The safe area: how far (points) the notch or camera cut-out, the rounded corners and the home bar reach into each side of the
-- `GetSafeRect` function, line 1120: The display (Input::displayW x displayH) minus the safe-area insets, for this frame.
-- `SetTextInputCallback` function, line 1127
-- `SetKeyboardInset` function, line 1131: How many points the keyboard covers at the bottom of the display (0 = none). While it is up, the scrolling region that holds
-- `GetKeyboardInset` function, line 1132
-- `SetDisplayScale` function, line 1139: The display scale: screen pixels per OkayUI point (2 or 3 on phones; 1 on a desktop at 100%). OkayUI keeps laying out in points;
-- `GetDisplayScale` function, line 1140
-- `SetClipboardText` function, line 1144: Copy text to the clipboard / read it back (up to kClipboardMax - 1 bytes, never cut inside a character). It is also mirrored to the
-- `GetClipboardText` function, line 1145
-- `GetFrameInput` function, line 1149: Hooks for widgets written in other files (OkayUICodeEdit.hpp): this frame's raw input, and the keyboard focus. SetKeyboardFocusId
-- `GetKeyboardFocusId` function, line 1150
-- `SetKeyboardFocusId` function, line 1151
-- `ResetState` function, line 1155: Forget all remembered state: window positions and collapsed flags, tree / header / combo
-- `Col` enum, line 1166
-- `GetColorU32` function, line 1168: A theme colour packed, with its alpha scaled by 'alphaMul' (0..1).
-- `ColorMulAlpha` function, line 1170: 'c' with its alpha scaled by 'alphaMul' (0..1).
-- `DrawFlags` enum, line 1179: Drawing into the current window's batch (GetWindowDrawList) or on top of everything (GetForegroundDrawList). Both
-- `ImVector` struct, line 1188: A growable array of plain values with the field names and calls ported code uses ('Size', 'Data', 'begin()', 'push_front', 'find_index',
-- `ImDrawVert` struct, line 1255
-- `ImTextureRect` struct, line 1256
-- `ImTextureStatus` enum, line 1257
-- `ImTextureData` struct, line 1258
-- `ImTextureRef` struct, line 1276
-- `ImDrawCmd` struct, line 1281
-- `DrawList` struct, line 1288
-- `GetFontTexUvWhitePixel` function, line 1388: The uv a flat-coloured vertex should carry (a white texel of the glyph atlas in the launcher look; (0, 0) in the classic look, which ignores uv).
-- `DrawListHandle` struct, line 1392: What GetWindowDrawList / GetForegroundDrawList return: a DrawList (so 'GetWindowDrawList().AddLine(...)' and 'const DrawList& dl = ...' work
-- `ImDrawData` struct, line 1402: What a Dear ImGui renderer reads per frame: one list (OkayUI has one batch), the display, and the textures. 'Textures' points at a list holding
-- `GetWindowDrawList` function, line 1409
-- `GetForegroundDrawList` function, line 1410
-- `CalcTextSize` function, line 1415: Width and height of one line of text in the current font and text scale (height is the line height).
-- `GetTextLineHeight` function, line 1416
-- `GetFontSize` function, line 1417
-- `GetFrameHeight` function, line 1418
-- `GetTextLineHeightWithSpacing` function, line 1419
-- `GetFrameHeightWithSpacing` function, line 1420
-- `GetCursorScreenPos` function, line 1422: Where the next item will be placed (screen pixels), honouring a pending SameLine. Zero outside a window.
-- `SetCursorScreenPos` function, line 1424: Place the NEXT item at this screen position (a one-shot; the layout continues below it afterwards).
-- `GetCursorPos` function, line 1426: The same relative to the window's (or child's) content origin.
-- `SetCursorPos` function, line 1427
-- `GetCursorPosX` function, line 1428
-- `GetCursorPosY` function, line 1429
-- `SetCursorPosX` function, line 1430
-- `SetCursorPosY` function, line 1431
-- `GetContentRegionAvail` function, line 1433: Width from the cursor to the right edge of the content, and height down to the bottom of the visible content area.
-- `InvisibleButton` function, line 1437: An item with no drawing, 'w'*'h' pixels (0 = full width / one row), that behaves like a button: use it as a hit area
-- `IsItemFocused` function, line 1442: Queries about the LAST item. They work after the widgets that register an id (button, checkbox, radio, switch,
-- `GetID` function, line 1444: The id a widget of this label would get in the current ID scope (what PushID changes).
-- `GetItemID` function, line 1446: An id for the last item (0 if it has none); two different widgets in the same ID scope get different ids.
-- `IsAnyItemActive` function, line 1448: True while any widget is held (pressed or being dragged).
-- `IsItemVisible` function, line 1450: True when the last item overlaps the current clip rectangle (false when it was scrolled out of a child).
-- `IsRectVisible` function, line 1451
-- `IsAnyMouseDown` function, line 1453
-- `IsItemActive` function, line 1454
-- `IsItemActivated` function, line 1455
-- `IsItemDeactivated` function, line 1456
-- `IsItemEdited` function, line 1459: True when the last value widget (checkbox, radio, switch, slider, drag, input, combo, list box, colour edit) changed its value
-- `IsItemDeactivatedAfterEdit` function, line 1463: True on the frame the last item stops being held (or, for a text field, loses the keyboard) if its value changed at any point
-- `CalcItemWidth` function, line 1466: The width the next full-width item would get (the room left on the line, or the SetNextItemWidth / PushItemWidth width when
-- `IsItemClicked` function, line 1467
-- `IsMouseDown` function, line 1468
-- `IsMouseClicked` function, line 1469
-- `IsMouseReleased` function, line 1470
-- `GetMousePos` function, line 1471
-- `GetMouseDelta` function, line 1472
-- `GetItemRectMin` function, line 1474: The last item's rectangle as corners / size (the same rectangle as GetItemRect()).
-- `GetItemRectMax` function, line 1475
-- `GetItemRectSize` function, line 1476
-- `GetTime` function, line 1478: Seconds since the start (Input::time when the host sets it, otherwise frames / 60) and the number of frames begun.
-- `GetFrameCount` function, line 1479
-- `DoubleClickSeconds` function, line 1481: The double-click time in use, seconds: IO::MouseDoubleClickTime when set (> 0), else the system's setting, else 0.5.
-- `IsMouseDoubleClicked` function, line 1483: The left button went down for the second time within DoubleClickSeconds() and 6 px of the first press (this frame only).
-- `IsMouseDragging` function, line 1485: The left button is held and has moved more than 'threshold' pixels (default 4) since it went down.
-- `IsKeyDown` function, line 1489: Named key state from Input::keyDown. IsKeyPressed is true on the frame a key goes down and, with 'repeat', again every 0.05 s
-- `IsKeyPressed` function, line 1490
-- `IsKeyReleased` function, line 1491
-- `StyleVar` enum, line 1525: Temporarily change a style value until the matching PopStyleVar (they nest; up to 32 deep; an unbalanced push is undone at the
-- `PushStyleVar` function, line 1533
-- `LabelColumnWidth` function, line 1538: With StyleVar_LabelColumn: the label column's width for a field that would start a line here (0 when there is none: off, after
-- `PopStyleVar` function, line 1539
-- `IsMouseHoveringRect` function, line 1540
-- `GetWindowPos` function, line 1544: About the window between Begin and End (zeros / false outside one). IsWindowHovered: the pointer is over it and no window above it
-- `GetWindowSize` function, line 1545
-- `GetWindowWidth` function, line 1546
-- `GetWindowHeight` function, line 1547
-- `IsWindowHovered` function, line 1548
-- `IsWindowFocused` function, line 1549
-- `IsWindowAppearing` function, line 1550
-- `SetWindowFocus` function, line 1551
-- `SetWindowFontScale` function, line 1553: Scale the text (and with it every row height) of the current window until its End; 1 = unchanged, kept between 0.25 and 8.
-- `MouseCursor` enum, line 1556: The mouse cursor shape the UI wants this frame; the host reads GetMouseCursor() after the frame and shows the matching system
-- `SetMouseCursor` function, line 1558
-- `GetMouseCursor` function, line 1559
-- `IO` struct, line 1563: Read-only facts about the frame, filled by BeginFrame: pointer, wheel, display size, modifier keys, the frame time, and whether
-- `Composition` struct, line 1612: ---- Input method (IME) support: API only, no operating-system code. See Input::composition and Input::commit. -----------
-- `GetComposition` function, line 1613
-- `ImeRect` struct, line 1617: Where the focused text input's caret is on screen (pixels), and the span of the preedit (zero width when not composing). A host puts
-- `GetImeRect` function, line 1618
-- `SetImeRect` function, line 1619
-- `SetNextWindowPos` function, line 1621: Where / how big the next ImGui-style window is (see Cond and the Begin below); the Begin that takes the title and flags.
-- `SetNextWindowSize` function, line 1622
-- `SetKeepWindowsOnDisplay` function, line 1632: Off by default (margin < 0). With a margin of 0 or more, a window begun with the Begin above that opens (its first frame, or the
-- `KeepWindowsOnDisplay` function, line 1633
-- `BeginDisabled` function, line 1638: Widgets between BeginDisabled(true) and EndDisabled() take no input and draw with their colours halfway to the panel colour. Pairs nest; with
-- `EndDisabled` function, line 1639
-- `IsDisabled` function, line 1640
-- `Style` function, line 1643: The active theme (mutable — tweak colors/sizes in place).
-- `PushStyleColor` function, line 1674: Temporarily override a theme color (RGBA 0..255). Every PushStyleColor must be
-- `PopStyleColor` function, line 1678
-- `SetStyleColor` function, line 1680: Set a colour until ResetStyleColor (or the next UseLauncherLook), outside the push / pop stack.
-- `ResetStyleColor` function, line 1681
-- `GetStyleColorVec4` function, line 1684: What the colour is now, as RGBA floats 0..1: the pushed / set value, or the base theme's value for a colour never set.
-- `GetStyleColorName` function, line 1685
-- `ColorConvertU32ToFloat4` function, line 1687: Dear ImGui style colour conversions (all components 0..1; hue wraps).
-- `ColorConvertFloat4ToU32` function, line 1688
-- `ColorConvertRGBtoHSV` function, line 1689
-- `ColorConvertHSVtoRGB` function, line 1690
+- `ButtonAutoWidth` function, line 460: The width Button(label) (or a size of 0) and SmallButton(label) give: the label's visible text and the padding each side.
+- `SmallButtonAutoWidth` function, line 461
+- `TabBar` function, line 464: A row of tabs: clicking a tab sets *current to its index. Draw the selected
+- `TabItemFlags` enum, line 474: Tabs with their own bodies, the usual way to build a tabbed panel:
+- `BeginTabBar` function, line 475
+- `BeginTabItem` function, line 476
+- `TabItemFlagNames` enum, line 478: The same flags under the names ported code uses (aliases of the Tab_* values).
+- `EndTabItem` function, line 479
+- `TabItemButton` function, line 480
+- `EndTabBar` function, line 481
+- `CheckboxAutoWidth` function, line 484: The width Checkbox(label) takes with its word after the box (no StyleVar_LabelColumn): for rows that line it up or wrap it.
+- `SliderFloat` function, line 488
+- `SliderInt` function, line 490: An integer slider over [minV, maxV]. Edits *value in place; true on change.
+- `FormatNumber` function, line 497: How a number is shown (the printf-style 'fmt' of Dear ImGui's drag, slider and float input widgets). 'fmt' holds literal text and at most
+- `SetNextNumberFormat` function, line 503: Set the format and flags of the NEXT Drag*, SliderFloat/SliderInt or InputFloat widget (used up by that widget; a null 'fmt' keeps the widget's
+- `GetLastNumberText` function, line 506: The text the last number widget showed in its cell 'cell' (0 for single widgets, 0..3 for vector cells, -1 for the last cell drawn); "" when
+- `VSliderFloat` function, line 509: A vertical slider 'w'*'h' tall — drag the handle up/down over [minV, maxV].
+- `Knob` function, line 512: A rotary knob of diameter 'size'. Drag up/down (or left/right) to change *value
+- `PlotOptions` struct, line 528: The full plots (okayui/src/OkayUIPlots.cpp): a ring buffer start, an overlay text, a size, values from a getter, and a hover: the point
+- `PlotLines` function, line 534
+- `PlotHistogram` function, line 536
+- `LabelText` function, line 539: A read-only "label: value" row (ImGui's LabelText) — value on the left, label right.
+- `ImageButton` function, line 551: A clickable image button ('id' for identity). Returns true the frame it's clicked.
+- `InputText` function, line 552
+- `InputTextMultiline` function, line 560: A multi-line text box editing the caller's buffer (capacity 'cap', always NUL-terminated), built on OkayUI::CodeEdit without the gutter,
+- `ScrollTextBoxToEnd` function, line 563: Scroll the multi-line box of this label (drawn this frame or the last, in the same ID scope as its InputTextMultiline call) to its
+- `TextLink` function, line 566: Dear ImGui's TextLink: the text in the link colour (Col_TextLink), underlined while the pointer is over it, with the hand cursor;
+- `InputTextWithHint` function, line 568: InputText that shows 'hint' in a dim colour while the field is empty (a placeholder such as "Search...").
+- `SetKeyboardFocusHere` function, line 570: The next text field drawn takes the keyboard focus (and puts the caret at the end of its text).
+- `CenterNextOnLine` function, line 573: The next item, when it is on the line of a taller item (after SameLine), is centred on that item instead of sharing its top: Dear
+- `InputInt` function, line 576: An integer field with [-]/[+] stepper buttons that change *value by 'step'; a 'step' of 0 or less draws no steppers (a plain
+- `CollapsingHeader` function, line 580: A collapsing section header. Returns true while expanded — put the section's
+- `Combo` function, line 587: A dropdown selecting one of items[0..count) into *current. The open list draws
+- `BeginCombo` function, line 592: A combo whose list is whatever you draw: the box shows 'preview'; while it is open, the widgets between
+- `EndCombo` function, line 593
+- `Tooltip` function, line 597: If the most recently issued widget is hovered, show a tooltip box at the cursor.
+- `SetTooltip` function, line 600: A tooltip at the cursor, always (the caller decides when: 'if (IsItemHovered()) SetTooltip("%d items", n);'). printf-style;
+- `TextUnformatted` function, line 602: Draw text as is (no formatting). With 'textEnd' only the characters before it.
+- `AlignTextToFramePadding` function, line 604: Accepted for compatibility: text in a row is already vertically centred with framed widgets, so this does nothing.
+- `DragFloat` function, line 609: Drag-to-scrub a float: hold and move the cursor left/right to change *v by
+- `DragInt` function, line 611: Drag-to-scrub an int (same idea). minV < maxV clamps. Returns true on change.
+- `DragFloat2` function, line 614: Two, three or four drag cells in one row that share one label (an inspector's Position / Rotation / Scale
+- `DragFloat3` function, line 615
+- `DragFloat4` function, line 616
+- `DragInt2` function, line 618: The integer versions (same rules as DragInt for speed and clamping).
+- `DragInt3` function, line 619
+- `DragInt4` function, line 620
+- `DragFloatRange2` function, line 622: A low and a high value in one row: the low cell never goes above the high one and the high never below the low.
+- `FramedNumbersOn` function, line 629: Dear ImGui's formatted fields and framed sliders (StyleVar_FramedWidgets pushed): the format forms in OkayUICompat.hpp (DragFloat(.., fmt, flags),
+- `FramedDragFloatN` function, line 630
+- `FramedSliderFloat` function, line 631
+- `FramedSliderInt` function, line 632
+- `FramedSliderFloatN` function, line 633
+- `SearchField` function, line 637: The editor's search field: a text field with a magnifier drawn at the left (the text starts after it), 'hint' while it is empty, and a
+- `DragIntRange2` function, line 640: The integer version of DragFloatRange2.
+- `SliderFloat2` function, line 643: Two, three or four sliders in one row sharing one label; every cell runs over [minV, maxV]. True on any change.
+- `SliderFloat3` function, line 644
+- `SliderFloat4` function, line 645
+- `InputFloat` function, line 648: A float field with [-]/[+] steppers that change *value by 'step' (the float twin of InputInt). A NaN or
+- `ArrowButton` function, line 650: A square button with an arrow: dir 0 left, 1 right, 2 up, 3 down (anything else is left). 'id' names it.
+- `ColorEditFlags` enum, line 659: Colour widgets (new files: okayui/src/OkayUIColor.cpp for the picker; the swatch and the row editors are in OkayUI.cpp).
+- `ColorButton` function, line 667: A square swatch showing rgba[0..3] (each 0..1, a checkerboard shows through the alpha) that can be clicked; 'size' <= 0 uses the row height.
+- `ColorEdit4` function, line 671: An RGBA color editor: a swatch plus four 0..1 sliders (see ColorEditFlags); clicking the swatch opens a ColorPicker4 popup.
+- `NewLine` function, line 673: Ends the current line: the next widget starts on a new row even right after SameLine().
+- `ColorEdit3` function, line 677: An RGB color editor: a swatch plus three 0..1 channel sliders on one row (ColorEdit4 with ColorEdit_NoAlpha).
+- `ColorPicker4` function, line 682: A full color picker: a saturation/value square, a hue bar, an alpha bar (ColorPicker4), a current / original preview, a hex field
+- `ColorPicker3` function, line 683
+- `ColorToHex` function, line 687: "#RRGGBB" (or "#RRGGBBAA" with 'alpha') from floats 0..1, written into 'out' (cap >= 10 bytes), and back. ColorFromHex accepts an
+- `ColorFromHex` function, line 688
+- `TreeNode` function, line 692: A collapsing tree node. Returns true while expanded; when it does, the widgets
+- `TreeNodeFlags` enum, line 693
+- `TreeNodeEx` function, line 707: TreeNode with flags (TreeNodeFlags).
+- `SetNextItemOpen` function, line 709: The next TreeNode, TreeNodeEx or CollapsingHeader is forced open or closed (once).
+- `IsItemToggledOpen` function, line 711: True when the last TreeNode or CollapsingHeader was opened or closed by a click this frame.
+- `TreePop` function, line 714: Close the most recent open TreeNode (removes one indent level). Pair with each
+- `BeginMenuBar` function, line 723: ---- Menus ---------------------------------------------------------------------
+- `EndMenuBar` function, line 724
+- `BeginMenu` function, line 726: A menu on the bar; returns true while its dropdown is open (then add MenuItems).
+- `EndMenu` function, line 733: Close a BeginMenu() block (handles click-outside dismissal).
+- `MenuItem` function, line 735: An item in the currently-open menu; returns true the frame it is clicked.
+- `MenuSeparator` function, line 740: A thin dividing line between groups of items inside a BeginMenu block.
+- `Selectable` function, line 744: A full-width selectable row (list entries). Drawn highlighted when 'selected';
+- `SelectableFlags` enum, line 754: Selectable with flags and a size. 'size.x' <= 0 fills the width to the right edge, 'size.y' <= 0 is one row. With the pointer
+- `OpenPopup` function, line 762: ---- Popups / context menus ----------------------------------------------------
+- `BeginPopupContextItem` function, line 766: Open a popup when the LAST widget is right-clicked; returns true while it's open
+- `BeginPopupContextWindow` function, line 769: Open a popup when the empty background of the current window is right-clicked (not an item, not a window above it); returns
+- `BeginPopup` function, line 771: Returns true while the named popup (opened via OpenPopup) is showing.
+- `BeginPopupModal` function, line 776: A modal dialog: while the popup named 'name' is open (OpenPopup(name) first) the area behind it is dimmed and
+- `IsPopupOpen` function, line 780: True while the named popup (or modal) is open.
+- `EndPopup` function, line 783: Close the popup body opened by the matching Begin*Popup. Pair each with End only
+- `CloseCurrentPopup` function, line 785: Close the currently-open popup (call after an item is chosen).
+- `Columns` function, line 797: ---- Columns -------------------------------------------------------------------
+- `NextColumn` function, line 800
+- `EndColumns` function, line 801
+- `BeginTable` function, line 813: ---- Tables --------------------------------------------------------------------
+- `TableFlags` enum, line 838: The flag-style table, for tables whose columns are described one by one (the usual way to build a table):
+- `TableColumnFlags` enum, line 851
+- `TableColumnFlagNames` enum, line 865: The same column flags under the names ported code uses. Stretch is the default (flag 0), Fixed is Col_WidthFixed.
+- `TableSetupColumn` function, line 874: 'userId' comes back in the sort specs.
+- `TableSetupScrollFreeze` function, line 876: Keep the first 'cols' columns and 'rows' rows (the header row counts) fixed while the rest scrolls (ScrollX / ScrollY tables).
+- `TableHeadersRow` function, line 878: The header bar with the labels given to TableSetupColumn.
+- `TableColumnSortSpecs` struct, line 880: One sort key: the column, its position among the keys (0 = main) and the direction.
+- `TableSortSpecs` struct, line 885
+- `TableGetSortSpecs` function, line 890: The sort keys of the current Sortable table (null when it is not sortable). Valid until EndTable; clear 'specsDirty' once you have sorted.
+- `TableBgTarget` enum, line 891
+- `TableSetBgColor` function, line 895: Paint the current row (RowBg0 replaces the even-row colour, RowBg1 the odd-row one, whichever the row is) or a cell ('column' < 0: the
+- `TableGetScrollX` function, line 897: The scroll position of the current ScrollX / ScrollY table, and a way to set it (clamped to the content on the next frame).
+- `TableGetScrollY` function, line 898
+- `TableSetScroll` function, line 899
+- `TableSetColumnIndex` function, line 901: Jump to column 'column' of the current row (false when it does not exist); like TableNextColumn but not in order.
+- `TableGetColumnIndex` function, line 902
+- `TableGetRowIndex` function, line 903
+- `TableSetColumnEnabled` function, line 908: Hiding columns (flag-style tables). A column starts hidden with Col_DefaultHide; a Table_Hideable table's header row opens a menu on
+- `TableGetColumnIsEnabled` function, line 909
+- `TableGetColumnCount` function, line 910
+- `TableGetColumnName` function, line 912: The label and the flags given to TableSetupColumn (column < 0: the current column; "" and 0 when there is none).
+- `TableGetColumnFlags` function, line 913
+- `TableGetHoveredColumn` function, line 915: The visible column under the pointer while it is over the table (header and rows so far), else -1.
+- `SetTableRowClipping` function, line 917: The row clipper is on by default (rows wholly outside the clip emit no geometry; the picture is identical); off only to compare or debug.
+- `TableRowIsVisible` function, line 918
+- `CalcTextWidth` function, line 920: Width in pixels of 'text' in the current UI font (for fitting/truncating).
+- `TableNextRow` function, line 922: Start a new row (call before the row's TableNextColumn cells).
+- `TableNextColumn` function, line 926: Advance to the next cell; returns true (visible). Widgets after it land in-cell.
+- `EndTable` function, line 927
+- `Heading` function, line 933: ---- Launcher-style building blocks ----------------------------------------------
+- `Caption` function, line 935: Small coloured text, e.g. a green "NOW PLAYING" label.
+- `TextWrapped` function, line 937: Text that wraps to the available width.
+- `PrimaryButton` function, line 939: An accent-filled call-to-action button (Play, Join, Confirm).
+- `Badge` function, line 941: A rounded pill with short text (counts, tags, "NEW"). r=g=b=0: the accent colour.
+- `Avatar` function, line 943: A circle with the name's initial, coloured per name. size 0 = one row tall.
+- `BeginCard` function, line 945: A raised, rounded card; widgets until EndCard() go inside (it fits its content).
+- `EndCard` function, line 946
+- `CardFillColor` function, line 948: The fill colour BeginCard uses in the launcher look, from the current theme (RGBA). One rule for the drawing and its tests.
+- `DrawChevron` function, line 952
+- `ListItem` function, line 954: A list row: avatar, title, dim subtitle, optional right-aligned text. True when clicked.
+- `KeyValue` function, line 956: A dim label on the left and its value on the right (stats, settings summaries).
+- `Spinner` function, line 958: A spinning "busy" ring. size 0 = one row tall.
+- `Toast` function, line 961: Show a toast in the bottom-right corner (kind: 0 info, 1 success, 2 error, 3 a controller connected or left: a small
+- `PushTextScale` function, line 963: Scale the text of the following widgets (1 = normal) until PopTextScale().
+- `PopTextScale` function, line 964
+- `DragSource` function, line 972: ---- Drag and drop -------------------------------------------------------------
+- `DropTarget` function, line 975: Mark the last-issued widget as a drop target. On the frame a drag is released over
+- `IsDragging` function, line 977: True while any drag is in progress (e.g. to change hover styling).
+- `DragPayload` struct, line 990
+- `DragDropFlags` enum, line 1000: DragDrop_NoDefaultRect (for BeginDragDropTarget) leaves out the accent outline, for a target that draws where the drop would land
+- `BeginDragDropSource` function, line 1001
+- `SetDragDropPayload` function, line 1002
+- `SetDragDropPreview` function, line 1003
+- `EndDragDropSource` function, line 1004
+- `BeginDragDropTarget` function, line 1005
+- `AcceptDragDropPayload` function, line 1007
+- `EndDragDropTarget` function, line 1008
+- `GetDragDropPayload` function, line 1011: The drag in flight once it has a payload (its type and bytes; delivery false), or null. Lets a list show where a drop would land,
+- `SetExternalDragDrop` function, line 1017: A drag that began OUTSIDE OkayUI (in another toolkit's panel beside an OkayUI one, such as a file dragged from a Dear ImGui panel):
+- `IsDragDropExternal` function, line 1019: True while the drag in flight came from SetExternalDragDrop.
+- `CancelDragDrop` function, line 1021: End the drag in flight without a drop. Escape does this too (until the button is let go nothing starts again).
+- `PushID` function, line 1027: ---- ID stack ------------------------------------------------------------------
+- `PopID` function, line 1029
+- `Font` struct, line 1035: ---- Fonts ---------------------------------------------------------------------
+- `ImFontConfig` struct, line 1048: What Dear ImGui code puts in an ImFontConfig: accepted, nothing in it changes how OkayUI draws (fonts are set with SetFont / UseLauncherLook).
+- `SetFont` function, line 1050: Set the active font (null restores the built-in 8x8).
+- `GetFont` function, line 1051
+- `FontDefault` function, line 1053: Built-in fonts: the default 8x8, and a synthesized bold variant.
+- `FontBold` function, line 1054
+- `Rect` struct, line 1058: ---- Item queries and state reset ------------------------------------------------
+- `GetItemRect` function, line 1061: The rectangle of the last auto-layout item (Button, Checkbox, SliderFloat, InputText, Combo,
+- `GetOverlayCount` function, line 1065: The overlays opened so far this frame (combo lists, popups, menu dropdowns), in the order they were opened, each as a rectangle in
+- `GetOverlayRect` function, line 1066
+- `IsItemHovered` function, line 1069: True when the mouse is over the last auto-layout item and nothing covers it (a blocked
+- `WantsTextInput` function, line 1072: True while a text field has keyboard focus: the host should send typed text and key edges
+- `FocusedTextFlags` function, line 1076: The InputTextFlags of the text field that has the keyboard (0 when none, or when it is not a TextField / InputText): the host
+- `TouchSettings` struct, line 1092: ---- Phones and tablets: touch, safe area, on-screen keyboard, display density ----
+- `SetTouchSettings` function, line 1100
+- `GetTouchSettings` function, line 1101
+- `TouchActive` function, line 1103: True while the last pointer input came from a finger (until the host's mouse moves or clicks).
+- `IsLongPressed` function, line 1105: True on the frame a long press fires; 'x' / 'y' (when given) get where the finger is.
+- `Pinch` struct, line 1108: Two fingers on the screen: 'scale' is their distance now over their distance when the second one went down (1 = no pinch),
+- `GetPinch` function, line 1109
+- `IsTouchScrolling` function, line 1111: True while a finger scrolls a region or the region still glides after a flick.
+- `TouchPull` struct, line 1117: Pull to refresh: a finger dragging a scrolling region down while the region is already at its top (the region stays there).
+- `GetTouchPull` function, line 1118
+- `SetSafeArea` function, line 1125: The safe area: how far (points) the notch or camera cut-out, the rounded corners and the home bar reach into each side of the
+- `GetSafeRect` function, line 1127: The display (Input::displayW x displayH) minus the safe-area insets, for this frame.
+- `SetTextInputCallback` function, line 1134
+- `SetKeyboardInset` function, line 1138: How many points the keyboard covers at the bottom of the display (0 = none). While it is up, the scrolling region that holds
+- `GetKeyboardInset` function, line 1139
+- `SetDisplayScale` function, line 1146: The display scale: screen pixels per OkayUI point (2 or 3 on phones; 1 on a desktop at 100%). OkayUI keeps laying out in points;
+- `GetDisplayScale` function, line 1147
+- `SetClipboardText` function, line 1151: Copy text to the clipboard / read it back (up to kClipboardMax - 1 bytes, never cut inside a character). It is also mirrored to the
+- `GetClipboardText` function, line 1152
+- `GetFrameInput` function, line 1156: Hooks for widgets written in other files (OkayUICodeEdit.hpp): this frame's raw input, and the keyboard focus. SetKeyboardFocusId
+- `GetKeyboardFocusId` function, line 1157
+- `SetKeyboardFocusId` function, line 1158
+- `ResetState` function, line 1162: Forget all remembered state: window positions and collapsed flags, tree / header / combo
+- `Col` enum, line 1173
+- `GetColorU32` function, line 1175: A theme colour packed, with its alpha scaled by 'alphaMul' (0..1).
+- `ColorMulAlpha` function, line 1177: 'c' with its alpha scaled by 'alphaMul' (0..1).
+- `DrawFlags` enum, line 1186: Drawing into the current window's batch (GetWindowDrawList) or on top of everything (GetForegroundDrawList). Both
+- `ImVector` struct, line 1195: A growable array of plain values with the field names and calls ported code uses ('Size', 'Data', 'begin()', 'push_front', 'find_index',
+- `ImDrawVert` struct, line 1262
+- `ImTextureRect` struct, line 1263
+- `ImTextureStatus` enum, line 1264
+- `ImTextureData` struct, line 1265
+- `ImTextureRef` struct, line 1283
+- `ImDrawCmd` struct, line 1288
+- `DrawList` struct, line 1295
+- `GetFontTexUvWhitePixel` function, line 1395: The uv a flat-coloured vertex should carry (a white texel of the glyph atlas in the launcher look; (0, 0) in the classic look, which ignores uv).
+- `DrawListHandle` struct, line 1399: What GetWindowDrawList / GetForegroundDrawList return: a DrawList (so 'GetWindowDrawList().AddLine(...)' and 'const DrawList& dl = ...' work
+- `ImDrawData` struct, line 1409: What a Dear ImGui renderer reads per frame: one list (OkayUI has one batch), the display, and the textures. 'Textures' points at a list holding
+- `GetWindowDrawList` function, line 1416
+- `GetForegroundDrawList` function, line 1417
+- `CalcTextSize` function, line 1422: Width and height of one line of text in the current font and text scale (height is the line height).
+- `GetTextLineHeight` function, line 1423
+- `GetFontSize` function, line 1424
+- `GetFrameHeight` function, line 1425
+- `GetTextLineHeightWithSpacing` function, line 1426
+- `GetFrameHeightWithSpacing` function, line 1427
+- `GetCursorScreenPos` function, line 1429: Where the next item will be placed (screen pixels), honouring a pending SameLine. Zero outside a window.
+- `SetCursorScreenPos` function, line 1431: Place the NEXT item at this screen position (a one-shot; the layout continues below it afterwards).
+- `GetCursorPos` function, line 1433: The same relative to the window's (or child's) content origin.
+- `SetCursorPos` function, line 1434
+- `GetCursorPosX` function, line 1435
+- `GetCursorPosY` function, line 1436
+- `SetCursorPosX` function, line 1437
+- `SetCursorPosY` function, line 1438
+- `GetContentRegionAvail` function, line 1440: Width from the cursor to the right edge of the content, and height down to the bottom of the visible content area.
+- `InvisibleButton` function, line 1444: An item with no drawing, 'w'*'h' pixels (0 = full width / one row), that behaves like a button: use it as a hit area
+- `IsItemFocused` function, line 1449: Queries about the LAST item. They work after the widgets that register an id (button, checkbox, radio, switch,
+- `GetID` function, line 1451: The id a widget of this label would get in the current ID scope (what PushID changes).
+- `GetItemID` function, line 1453: An id for the last item (0 if it has none); two different widgets in the same ID scope get different ids.
+- `IsAnyItemActive` function, line 1455: True while any widget is held (pressed or being dragged).
+- `IsItemVisible` function, line 1457: True when the last item overlaps the current clip rectangle (false when it was scrolled out of a child).
+- `IsRectVisible` function, line 1458
+- `IsAnyMouseDown` function, line 1460
+- `IsItemActive` function, line 1461
+- `IsItemActivated` function, line 1462
+- `IsItemDeactivated` function, line 1463
+- `IsItemEdited` function, line 1466: True when the last value widget (checkbox, radio, switch, slider, drag, input, combo, list box, colour edit) changed its value
+- `IsItemDeactivatedAfterEdit` function, line 1470: True on the frame the last item stops being held (or, for a text field, loses the keyboard) if its value changed at any point
+- `CalcItemWidth` function, line 1473: The width the next full-width item would get (the room left on the line, or the SetNextItemWidth / PushItemWidth width when
+- `IsItemClicked` function, line 1474
+- `IsMouseDown` function, line 1475
+- `IsMouseClicked` function, line 1476
+- `IsMouseReleased` function, line 1477
+- `GetMousePos` function, line 1478
+- `GetMouseDelta` function, line 1479
+- `GetItemRectMin` function, line 1481: The last item's rectangle as corners / size (the same rectangle as GetItemRect()).
+- `GetItemRectMax` function, line 1482
+- `GetItemRectSize` function, line 1483
+- `GetTime` function, line 1485: Seconds since the start (Input::time when the host sets it, otherwise frames / 60) and the number of frames begun.
+- `GetFrameCount` function, line 1486
+- `DoubleClickSeconds` function, line 1488: The double-click time in use, seconds: IO::MouseDoubleClickTime when set (> 0), else the system's setting, else 0.5.
+- `IsMouseDoubleClicked` function, line 1490: The left button went down for the second time within DoubleClickSeconds() and 6 px of the first press (this frame only).
+- `IsMouseDragging` function, line 1492: The left button is held and has moved more than 'threshold' pixels (default 4) since it went down.
+- `IsKeyDown` function, line 1496: Named key state from Input::keyDown. IsKeyPressed is true on the frame a key goes down and, with 'repeat', again every 0.05 s
+- `IsKeyPressed` function, line 1497
+- `IsKeyReleased` function, line 1498
+- `StyleVar` enum, line 1532: Temporarily change a style value until the matching PopStyleVar (they nest; up to 32 deep; an unbalanced push is undone at the
+- `PushStyleVar` function, line 1540
+- `LabelColumnWidth` function, line 1545: With StyleVar_LabelColumn: the label column's width for a field that would start a line here (0 when there is none: off, after
+- `PopStyleVar` function, line 1546
+- `IsMouseHoveringRect` function, line 1547
+- `GetWindowPos` function, line 1551: About the window between Begin and End (zeros / false outside one). IsWindowHovered: the pointer is over it and no window above it
+- `GetWindowSize` function, line 1552
+- `GetWindowWidth` function, line 1553
+- `GetWindowHeight` function, line 1554
+- `IsWindowHovered` function, line 1555
+- `IsWindowFocused` function, line 1556
+- `IsWindowAppearing` function, line 1557
+- `SetWindowFocus` function, line 1558
+- `SetWindowFontScale` function, line 1560: Scale the text (and with it every row height) of the current window until its End; 1 = unchanged, kept between 0.25 and 8.
+- `MouseCursor` enum, line 1563: The mouse cursor shape the UI wants this frame; the host reads GetMouseCursor() after the frame and shows the matching system
+- `SetMouseCursor` function, line 1565
+- `GetMouseCursor` function, line 1566
+- `IO` struct, line 1570: Read-only facts about the frame, filled by BeginFrame: pointer, wheel, display size, modifier keys, the frame time, and whether
+- `Composition` struct, line 1619: ---- Input method (IME) support: API only, no operating-system code. See Input::composition and Input::commit. -----------
+- `GetComposition` function, line 1620
+- `ImeRect` struct, line 1624: Where the focused text input's caret is on screen (pixels), and the span of the preedit (zero width when not composing). A host puts
+- `GetImeRect` function, line 1625
+- `SetImeRect` function, line 1626
+- `SetNextWindowPos` function, line 1628: Where / how big the next ImGui-style window is (see Cond and the Begin below); the Begin that takes the title and flags.
+- `SetNextWindowSize` function, line 1629
+- `SetKeepWindowsOnDisplay` function, line 1639: Off by default (margin < 0). With a margin of 0 or more, a window begun with the Begin above that opens (its first frame, or the
+- `KeepWindowsOnDisplay` function, line 1640
+- `BeginDisabled` function, line 1645: Widgets between BeginDisabled(true) and EndDisabled() take no input and draw with their colours halfway to the panel colour. Pairs nest; with
+- `EndDisabled` function, line 1646
+- `IsDisabled` function, line 1647
+- `Style` function, line 1650: The active theme (mutable — tweak colors/sizes in place).
+- `PushStyleColor` function, line 1681: Temporarily override a theme color (RGBA 0..255). Every PushStyleColor must be
+- `PopStyleColor` function, line 1685
+- `SetStyleColor` function, line 1687: Set a colour until ResetStyleColor (or the next UseLauncherLook), outside the push / pop stack.
+- `ResetStyleColor` function, line 1688
+- `GetStyleColorVec4` function, line 1691: What the colour is now, as RGBA floats 0..1: the pushed / set value, or the base theme's value for a colour never set.
+- `GetStyleColorName` function, line 1692
+- `ColorConvertU32ToFloat4` function, line 1694: Dear ImGui style colour conversions (all components 0..1; hue wraps).
+- `ColorConvertFloat4ToU32` function, line 1695
+- `ColorConvertRGBtoHSV` function, line 1696
+- `ColorConvertHSVtoRGB` function, line 1697
 
 ## `okayui/include/okay/UI/OkayUICapture.hpp`
 

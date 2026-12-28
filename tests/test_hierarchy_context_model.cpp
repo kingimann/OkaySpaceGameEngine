@@ -217,14 +217,15 @@ int main() {
         auto m = RowMenu(r);
         const Entry* p = FindId(m, "h.prefab");
         CHECK(p != nullptr && p->children.size() > 5 && p->children.front().kind == Kind::Heading && p->children.front().label == "Door.okayprefab");
-        CHECK(!FindId(m, "h.prefab.revertall")->enabled && FindId(m, "h.prefab.revertall")->reason == "Nothing differs from the prefab.");
+        CHECK(!FindId(m, "h.prefab.revertall")->enabled && FindId(m, "h.prefab.revertall")->reason == "Nothing differs from the Object Template.");
+        CHECK(p->label == "Object Template");   // the owner's word (2026-11-29), not "Prefab"
         CHECK(!FindId(m, "h.prefab.applyall")->enabled);
         CHECK(!FindId(m, "h.prefab.unpackall")->enabled);
         CHECK(FindId(m, "h.prefab.open")->enabled && FindId(m, "h.prefab.selectasset")->enabled && FindId(m, "h.prefab.unpack")->enabled);
         r.prefabChanged = true; r.prefabHasNested = true;
         m = RowMenu(r);
         CHECK(FindId(m, "h.prefab.revertall")->enabled && FindId(m, "h.prefab.applyall")->enabled && FindId(m, "h.prefab.unpackall")->enabled);
-        CHECK(FindId(m, "h.saveprefab") != nullptr);   // Save As Prefab is there for any object
+        CHECK(FindId(m, "h.saveprefab") != nullptr && FindId(m, "h.saveprefab")->label == "Save as Object Template...");   // there for any object
     }
 
     {   // Rig and IK items: one submenu the host fills, present only when they apply.

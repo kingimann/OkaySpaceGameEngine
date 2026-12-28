@@ -317,7 +317,7 @@ void DrawWeaponEditor(okay::editor::EditorState& ed) {
             if (ImGui::Checkbox("Instant shot", &scan)) { NoteBefore(); w->hitscan = scan; edited(true); }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("On: the shot lands at once. Off: it spawns a projectile.");
             if (!w->hitscan) {
-                text("Projectile", w->projectile, "A prefab spawned for each shot. Empty makes a plain projectile.");
+                text("Projectile", w->projectile, "An Object Template spawned for each shot. Empty makes a plain projectile.");
                 num("Projectile speed", w->projectileSpeed, 0.1f, 0.0f, 1000.0f, "How fast that projectile flies.");
             }
         }

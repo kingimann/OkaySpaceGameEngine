@@ -2786,9 +2786,12 @@ void PushID(const char* id) {
 }
 void PopID() { popIdSeed(); }
 
+float ButtonAutoWidth(const char* label) { return visW(label) + 24.0f; }
+float SmallButtonAutoWidth(const char* label) { return visW(label) + 12.0f; }
+
 bool Button(const char* label) {
     if (!g_lay.active) return false;
-    const float w = visW(label) + 24.0f, h = rowH();
+    const float w = ButtonAutoWidth(label), h = rowH();
     float x, y; place(w, h, x, y);
     return Button(hashLabel(label), x, y, w, h, label);
 }
@@ -2799,7 +2802,7 @@ static float sizeOr(float v, float automatic) { return (v > 0.0f && std::isfinit
 bool Button(const char* label, Vec2 size) {
     if (!g_lay.active) return false;
     const float sx = std::isfinite(size.x) ? size.x : 0.0f, sy = std::isfinite(size.y) ? size.y : 0.0f;
-    float w = sx > 0.0f ? sx : (sx < 0.0f ? availW() : visW(label) + 24.0f), h = sy > 0.0f ? sy : rowH();
+    float w = sx > 0.0f ? sx : (sx < 0.0f ? availW() : ButtonAutoWidth(label)), h = sy > 0.0f ? sy : rowH();
     // A width given in pixels that its label does not fit (the editor's 220-pixel "Open a project folder..." at 150%): the button grows to
     // hold the label with 8 pixels each side, as far as the row has room, instead of the label running out of it.
     if (sx > 0.0f) { const float need = visW(label); if (need > 0.0f && need + 16.0f > w) w = std::max(w, std::min(need + 16.0f, realAvailW())); }
@@ -2809,7 +2812,7 @@ bool Button(const char* label, Vec2 size) {
 
 bool SmallButton(const char* label) {
     if (!g_lay.active) return false;
-    const float w = visW(label) + 12.0f, h = textH() + 6.0f;   // tight padding
+    const float w = SmallButtonAutoWidth(label), h = textH() + 6.0f;   // tight padding
     const bool after = g_lay.pendingSameLine && !g_posOverride;
     const float prevH = g_lay.prevH;
     const bool onLine = after && g_lay.hasLineTop; const float top = g_lay.lineTopY;
@@ -2952,12 +2955,17 @@ void LabelColumn::finish() {
 }
 LabelColumn::~LabelColumn() { finish(); }
 
+float CheckboxAutoWidth(const char* label) {
+    const VisLabel vis(label);   // "##" and what follows only name the widget
+    return boxSize() + ((vis.b[0] || !g_framedWidgets) ? 8.0f + labelW(vis.b) : 0.0f);   // no label with StyleVar_FramedWidgets: just the box (Dear ImGui's: no gap after it either)
+}
+
 static bool Checkbox_raw(const char* label, bool* value) {
     if (!g_lay.active || !value) return false;
     const VisLabel vis(label);   // "##" and what follows only name the widget
     LabelColumn lc(label);       // StyleVar_LabelColumn: the label in the column, the box after it
     const float sz = boxSize(), h = std::max(rowH(), sz);
-    const float w = sz + (!lc.on && (vis.b[0] || !g_framedWidgets) ? 8.0f + labelW(vis.b) : 0.0f);   // no label with StyleVar_FramedWidgets: just the box (Dear ImGui's: no gap after it either)
+    const float w = lc.on ? sz : CheckboxAutoWidth(label);
     float x, y; place(w, h, x, y);
     lc.placed(y, h);
     return Checkbox(hashLabel(label), x, y + (h - sz) * 0.5f, sz, lc.on ? "" : vis.b, value);

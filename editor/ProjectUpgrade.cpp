@@ -197,7 +197,7 @@ bool StampProject(const std::string& projectDir, const std::string& running, std
 const char* PhaseName(Phase p) {
     switch (p) {
         case Phase::Scanning: return "Looking through the project";
-        case Phase::Checking: return "Checking scenes and prefabs";
+        case Phase::Checking: return "Checking scenes and Object Templates";
         case Phase::Space: return "Checking free space";
         case Phase::Backup: return "Making the backup";
         case Phase::Verify: return "Checking the backup";
@@ -255,8 +255,8 @@ std::string UpgradeReportText(const Options& opt, const Result& res, const std::
     t += "To:        v" + okayver::NormalizeVersion(opt.toVersion) + "\n";
     if (!when.empty()) t += "Made:      " + when + "\n";
     if (!res.backupDir.empty()) t += "Backup:    " + res.backupDir + " (a complete copy of the project before the upgrade)\n";
-    t += "\nChecked " + Count(res.scenes, "scene", "scenes") + " and " + Count(res.prefabs, "prefab", "prefabs") + "; " +
-         (res.rewritten == 0 ? std::string("no scene or prefab needed rewriting") : Count(res.rewritten, "file", "files") + " rewritten") + ".\n";
+    t += "\nChecked " + Count(res.scenes, "scene", "scenes") + " and " + Count(res.prefabs, "Object Template", "Object Templates") + "; " +
+         (res.rewritten == 0 ? std::string("no scene or Object Template needed rewriting") : Count(res.rewritten, "file", "files") + " rewritten") + ".\n";
     t += "\nLost in the upgrade\n-------------------\n";
     if (res.losses.empty()) t += "Nothing. Every object and every record of every file is in the upgraded files.\n";
     for (const std::string& l : res.losses) t += "- " + l + "\n";

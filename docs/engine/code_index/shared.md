@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 96 headers, 1283 names.
+Back to the [code index](../code_index.md). 96 headers, 1286 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -742,7 +742,10 @@ Back to the [code index](../code_index.md). 96 headers, 1283 names.
 
 - `CompHeaderTitle` function, line 23: The component's name cut to 'room' pixels with an ellipsis (whole UTF-8 characters), as the bar shows it. 'measure(text)' is the
 - `InspFitText` function, line 39: A combo's closed text cut to fit 'maxW' with "..." at its end (whole characters), as the editor's combos draw it ("Bool false" and
-- `ColorByte` function, line 52: A colour field's channels as Dear ImGui's ColorEdit shows them: whole numbers 0 to 255.
+- `AutoNumberView` struct, line 54: A number whose negative values mean "worked out for you" (PropertyDesc::autoText: a Mesh Renderer's Roughness, -1 = from the
+- `AutoNumberFor` function, line 60
+- `AutoNumberWrite` function, line 70: What a drag or a typed number on such a field stores: a real value, at least the field's lowest (0). Going back to Auto is the
+- `ColorByte` function, line 76: A colour field's channels as Dear ImGui's ColorEdit shows them: whole numbers 0 to 255.
 
 ## `shared/JoinPlan.hpp`
 

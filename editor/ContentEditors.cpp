@@ -565,7 +565,7 @@ void DrawItemTab(EditorState& ed) {
         AfterItem();
         TouchString("Use Action", d->useAction, "What using it does: Eat, Drink, Heal. Blank means it is not usable.");
         if (!d->useAction.empty()) TouchFloat("Use Amount", d->useAmount, 0.5f, 0.0f, 10000.0f, "%.1f");
-        TouchString("Drop Prefab", d->worldPrefab, "Prefab spawned when the item is dropped in the world.");
+        TouchString("Drop Object Template", d->worldPrefab, "Object Template spawned when the item is dropped in the world.");
         if (ImGui::TreeNode("Custom Fields")) {
             for (int i = 0; i < (int)d->custom.size(); ++i) {
                 ImGui::PushID(i);

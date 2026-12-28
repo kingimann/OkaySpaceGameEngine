@@ -321,7 +321,7 @@ void RegisterMeshRenderer() {
      .AddFloat("specular", &MeshRenderer::specular).Range(0, 1, 0.01)
      .AddFloat("shininess", &MeshRenderer::shininess).Range(1, 1024, 1)
      .AddFloat("metallic", &MeshRenderer::metallic).Range(0, 1, 0.01)
-     .AddFloat("roughness", &MeshRenderer::roughness).Range(-1, 1, 0.01).Tooltip("0 a mirror, 1 fully rough; -1: from shininess")
+     .AddFloat("roughness", &MeshRenderer::roughness).Range(-1, 1, 0.01).AutoBelowZero("Auto").Tooltip("0 a mirror, 1 fully rough; -1: from shininess")
      .Section("Material models")
      .AddFloat("clearCoat", &MeshRenderer::clearCoat).Range(0, 1, 0.01).Tooltip("A clear glossy layer on top: car paint, lacquer")
      .AddFloat("clearCoatRoughness", &MeshRenderer::clearCoatRoughness).Range(0, 1, 0.01).Tooltip("The clear layer's roughness")

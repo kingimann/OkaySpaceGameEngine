@@ -185,18 +185,18 @@ inline std::vector<Entry> RowMenu(const RowState& r) {
         std::vector<Entry> p;
         p.push_back(menubar::Head(r.prefabName));
         p.push_back(Item("h.prefab.open", "Open"));
-        p.push_back(Item("h.prefab.selectasset", "Select Prefab Asset", "", "Show the prefab file in the Project panel."));
+        p.push_back(Item("h.prefab.selectasset", "Show Template File", "", "Show the Object Template file in the Files panel."));
         p.push_back(Sep());
-        p.push_back(OnlyIf(Item("h.prefab.revertall", "Revert All"), r.prefabChanged, "Nothing differs from the prefab."));
-        p.push_back(OnlyIf(Item("h.prefab.applyall", "Apply All"), r.prefabChanged, "Nothing differs from the prefab."));
+        p.push_back(OnlyIf(Item("h.prefab.revertall", "Revert All"), r.prefabChanged, "Nothing differs from the Object Template."));
+        p.push_back(OnlyIf(Item("h.prefab.applyall", "Apply All"), r.prefabChanged, "Nothing differs from the Object Template."));
         p.push_back(Item("h.prefab.variant", "Create Variant...", "", "Opens the name box in the Inspector."));
-        p.push_back(Item("h.prefab.updateall", "Update All Instances"));
+        p.push_back(Item("h.prefab.updateall", "Update All Copies"));
         p.push_back(Sep());
         p.push_back(Item("h.prefab.unpack", "Unpack"));
-        p.push_back(OnlyIf(Item("h.prefab.unpackall", "Unpack Completely"), r.prefabHasNested, "No other prefab instances sit inside it."));
-        m.push_back(Sub("h.prefab", "Prefab", std::move(p)));
+        p.push_back(OnlyIf(Item("h.prefab.unpackall", "Unpack Completely"), r.prefabHasNested, "No other Object Template copies sit inside it."));
+        m.push_back(Sub("h.prefab", "Object Template", std::move(p)));
     }
-    m.push_back(Item(id::kSavePrefab, "Save As Prefab...", "", "Write this object (and its children) into the project as a .okayprefab."));
+    m.push_back(Item(id::kSavePrefab, "Save as Object Template...", "", "Keep this object (and its children) in your files as an Object Template (.okayprefab), so you can place copies of it anywhere."));
     if (r.modelTools) {   // IK targets, built-in animations, humanoid bone map and rigging: one submenu (they were loose items on every row)
         m.push_back(menubar::SlotMenu(id::kModelTools, "Rig & IK", "Rigging, built-in animations and IK targets for a model or a character."));
     }

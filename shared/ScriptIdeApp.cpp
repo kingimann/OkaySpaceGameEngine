@@ -959,7 +959,7 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
     if (!folder.empty() && UI::GetTime() >= nextScan) scan();
     if (settings.liveSync && UI::GetTime() >= nextDiskCheck) { nextDiskCheck = UI::GetTime() + 1.0; checkDisk(); }
     d = activeDoc();
-    if (d && d->checkedVersion != d->code.Edit().Version() && UI::GetTime() - d->editedAt > 0.4) check(*d);
+    if (d && d->checkedVersion != d->code.Edit().Version() && UI::GetTime() - d->editedAt > 0.4) startCheck(*d);
 
     pumpWork(cfg.workBudgetMs);   // the loading bars' work: a slice of it every frame
     pumpRun();                    // a running program's new output
@@ -1004,6 +1004,7 @@ ScriptIdeApp::~ScriptIdeApp() {
     m->stopRun();
     m->lsp.reset();          // asks the language server to shut down (a second at most) and waits for its worker
     m->lspRetired.clear();
+    m->checkCall.Wait();     // a large file's checks end before the program does (they read the engine's script tables)
     m->saveSettings();
 }
 

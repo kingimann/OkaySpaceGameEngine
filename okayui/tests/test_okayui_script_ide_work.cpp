@@ -1,7 +1,8 @@
 // Script Editor loading bars (shared/ScriptIdeAppWork.cpp): every bar counts real work and the frame is not blocked.
 //   * a large generated script (about 700 KB, 25 000 lines) opens over several frames: its "KB" count goes from 0 to the file's
 //     size in KB, then its "lines" count goes from 0 to its line count (each line's colouring worked out), and only then is
-//     the tab open with the whole text; no single frame of that work takes long; cancelling the read opens nothing;
+//     the tab open with the whole text; no single frame holds a whole-file check (the checks run on a worker, and their
+//     mistakes show in a later frame, also after an edit); cancelling the read opens nothing;
 //   * many script files (400) are indexed on a worker: "n of 400 files" rises to 400, Go to Definition then finds a function
 //     in one of them; a cancelled index hands nothing over;
 //   * Check All Scripts checks one file per step: the count rises by one per step to N, the files with mistakes are listed;
@@ -12,7 +13,8 @@
 #include "ScriptIdeApp.hpp"
 #include "ScriptIdeRows.hpp"   // CheckAllNotice: the status line after Check All Scripts
 
-#include <chrono>
+#include <algorithm>
+#include <ctime>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -23,8 +25,12 @@ namespace fs = std::filesystem;
 namespace si = scriptide;
 
 namespace {
-double Ms(std::chrono::steady_clock::time_point a) {
-    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+// This thread's own CPU time. A frame's wall time also counts the moments a busy machine gave the CPU to other programs, and
+// what the worker threads do at the same time; neither is work the frame did.
+double CpuMs() {
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
 }
 const si::WorkProgress* Find(const std::vector<si::WorkProgress>& w, const std::string& titleStart) {
     for (const auto& p : w) if (p.title.rfind(titleStart, 0) == 0) return &p;
@@ -44,6 +50,7 @@ int main() {
     std::string big;
     for (int i = 0; i < 25000; ++i)
         big += "var value" + std::to_string(i) + " = " + std::to_string(i) + " * 2 + 1   // line " + std::to_string(i + 1) + "\n";
+    big += "function Broken( {\n";   // line 25001: a syntax error the checker reports
     WriteFile(proj / "Assets/Scripts/Huge.okay", big);
     WriteFile(proj / "Assets/Scripts/Huge2.okay", big);
     std::size_t lines = 1;   // the editor's lines: one more than the newlines (the empty line after the last one)
@@ -115,7 +122,7 @@ int main() {
         const std::size_t kb = (big.size() + 1023) / 1024;
         if (r) { CHECK(r->total == kb); CHECK(r->done == 0); CHECK(r->unit == "KB"); }
         std::vector<std::size_t> readCounts, lineCounts;
-        double worst = 0.0, total = 0.0;
+        double worst = 0.0;
         int frames = 0;
         for (int guard = 0; guard < 100000; ++guard) {
             const auto w = app.Work();
@@ -124,11 +131,9 @@ int main() {
             if (!o && !c) break;
             if (o) readCounts.push_back(o->done);
             if (c) { lineCounts.push_back(c->done); CHECK(c->total == lines); CHECK(c->unit == "lines"); }
-            const auto t = std::chrono::steady_clock::now();
+            const double t = CpuMs();
             sim.Frame(ui);
-            const double ms = Ms(t);
-            worst = std::max(worst, ms);
-            total += ms;
+            worst = std::max(worst, CpuMs() - t);
             ++frames;
         }
         CHECK(readCounts.size() > 3);   // spread over frames, not one
@@ -141,11 +146,48 @@ int main() {
         CHECK(!lineCounts.empty() && lineCounts.front() == 0);
         CHECK(app.ActivePath().find("Huge.okay") != std::string::npos);   // ...and now it is open
         CHECK(app.ActiveText() == big);
-        // no frame was blocked by the whole job (the work's slice is 2 ms; drawing a frame is the rest). A busy shared CI machine can
-        // stall one frame past 250 ms (main, 2026-12-15); a frame that did the whole job would also hold most of the total time
-        CHECK(worst < 250.0 || worst < 0.5 * total);
+        // The checks of the whole file go on after the bars: their mistake shows in a later frame, by itself.
+        auto brokenShown = [&] {
+            for (const auto& p : app.ActiveProblems()) if (p.severity == 0 && p.line == (int)lines - 1) return true;
+            return false;
+        };
+        auto framesUntilShown = [&] {   // as many frames as the worker needs: the count is no limit on its time
+            for (int guard = 0; guard < 1000000 && !brokenShown(); ++guard) {
+                const double t = CpuMs();
+                sim.Frame(ui);
+                worst = std::max(worst, CpuMs() - t);
+                ++frames;
+            }
+            return brokenShown();
+        };
+        CHECK(framesUntilShown());
+        // ...and again after an edit (the check a short while after typing stops): a line more, so the mistake is one line down
+        UI::CodeEdit* e = app.ActiveEdit();
+        CHECK(e != nullptr);
+        if (e) {
+            e->SetCaret(UI::CodePos{0, 0});
+            e->InsertText("\n");
+            ++lines;
+            CHECK(!brokenShown());
+            CHECK(framesUntilShown());
+            e->Undo();
+            --lines;
+            CHECK(app.ActiveText() == big);
+            CHECK(framesUntilShown());
+        }
+        // No frame did a whole-file job. The checks are the longest one (they once ran inside the last colouring frame and held it
+        // for 270 to 283 ms on CI, runs 50838537526 and 51954440302), so what they cost on this machine is the measure, not a number
+        // of milliseconds: a frame that ran them costs that much or more on any machine. Half of it is the line between the two (here
+        // the costliest frame is about 18 ms, the tab opening, and the checks 111 ms).
+        double checkCost = 1e9;
+        for (int i = 0; i < 3; ++i) {
+            const double t = CpuMs();
+            CHECK(!si::CheckScript("okayscript", big).empty());
+            checkCost = std::min(checkCost, CpuMs() - t);
+        }
+        CHECK(worst < 0.5 * checkCost);
         std::cout << "  large file: " << frames << " frames, read counts " << readCounts.size() << ", line counts "
-                  << lineCounts.size() << ", slowest frame " << worst << " ms\n";
+                  << lineCounts.size() << ", costliest frame " << worst << " ms of CPU, the whole file's checks " << checkCost << " ms\n";
     }
     // ---- cancelling the read opens nothing ----
     {

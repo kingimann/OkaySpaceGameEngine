@@ -35,6 +35,20 @@ int main() {
         CHECK(*out == "again");
     }
 
+    RUN_SUITE("Wait returns after the call did, and Collect hands it over then");
+    {
+        WorkerCall call;
+        call.Wait();                                              // nothing started: returns at once
+        CHECK(!call.Collect());
+        auto n = std::make_shared<std::atomic<int>>(0);
+        CHECK(call.Start([n] { for (int i = 0; i < 1000000; ++i) n->fetch_add(1); }, "okay-test-wait"));
+        call.Wait();
+        CHECK(n->load() == 1000000);
+        CHECK(call.Busy());                                       // finished, not collected yet
+        call.Wait();                                              // again: nothing left to wait for
+        CHECK(call.Collect() && !call.Busy() && !call.Collect());
+    }
+
     RUN_SUITE("dropping a running call lets it finish on its own (closing the editor during a check)");
     {
         auto gate = std::make_shared<std::atomic<int>>(0);

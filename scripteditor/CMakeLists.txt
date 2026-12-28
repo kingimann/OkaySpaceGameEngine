@@ -23,6 +23,7 @@ add_library(okay_script_editor_app STATIC
     ${CMAKE_SOURCE_DIR}/shared/ScriptIdeAppCompiled.cpp     # programs and modules: the compiler's checks, completion and hover, Build, New Program / Module
     ${CMAKE_SOURCE_DIR}/tools/okay-cli/Process.cpp          # okay's one process starter (okaycli::Child with a pipe to the server's input)
     ${CMAKE_SOURCE_DIR}/editor/ScriptIde.cpp                # the headless model: script list, tree, Go to File, find, lint, Local History
+    ${CMAKE_SOURCE_DIR}/editor/WorkerCall.cpp               # one call on its own thread: a large file's checks
     ${CMAKE_SOURCE_DIR}/editor/ScriptEditorCodeEdit.cpp)    # OkayUI::CodeEdit with a script language's words and the code font
 target_include_directories(okay_script_editor_app PUBLIC ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/editor)
 target_link_libraries(okay_script_editor_app PUBLIC okay_ui okay::engine)

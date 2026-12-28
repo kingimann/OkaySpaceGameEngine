@@ -335,6 +335,10 @@ bool ConvertMeshRenderer(Ctx& c, GameObject& go, const Document& d);
 /// file of the project (.png, .jpg ...) is listed to be copied (UseAsset). Empty when the reference is empty or names
 /// nothing we can use.
 std::string TexturePath(Ctx& c, const Node& ref);
+/// List a picture file of the project (a path relative to the Unity project) to be copied, as UseAsset does. Every
+/// area that brings a picture file along calls this, not UseAsset, so that what belongs to a picture (its import
+/// settings) is dealt with in one place.
+void UsePictureFile(Ctx& c, const std::string& rel);
 
 // ---------------------------------------------------------------------------------------------------------------
 // UnityFilesLight.cpp: the Light part.

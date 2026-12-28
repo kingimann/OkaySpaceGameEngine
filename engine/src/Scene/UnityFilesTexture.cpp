@@ -10,11 +10,13 @@
 
 namespace okay::unityfiles::detail {
 
+void UsePictureFile(Ctx& c, const std::string& rel) { UseAsset(c, rel); }
+
 std::string TexturePath(Ctx& c, const Node& ref) {
     const std::string guid = ref["guid"].Str();
     if (guid.empty() || !c.index) return std::string();
     const std::string path = c.index->PathOf(guid);
-    if (!path.empty()) UseAsset(c, path);
+    if (!path.empty()) UsePictureFile(c, path);
     return path;
 }
 

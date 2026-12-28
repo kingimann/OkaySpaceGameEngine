@@ -525,7 +525,8 @@ public:
     bool ActiveDirty() const;
     /// The shown file's code widget (tests drive it; the host may set its caret).
     OkayUI::CodeEdit* ActiveEdit();
-    /// The checks of the shown file as of the last check (made a short while after the last edit, and at once on open and save).
+    /// The checks of the shown file as of the last check (made a short while after the last edit, and at once on open and save; a
+    /// file of Config::largeFileBytes or more is checked on a worker thread when opened and edited, FinishWork waits for it).
     const std::vector<Diagnostic>& ActiveProblems() const;
     /// Re-check the shown file now.
     void CheckActiveNow();

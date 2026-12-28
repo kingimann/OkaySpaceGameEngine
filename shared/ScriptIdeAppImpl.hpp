@@ -12,6 +12,7 @@
 #include "ScriptIdeLanguageServer.hpp"   // compiled OkayScript's errors, completion and hover from `okayscript lsp`
 #include "OkayUIAppKit.hpp"   // the colours, the dialog box, the tab strip
 #include "ScriptIdeRows.hpp"  // IdeSizes, FitFindBar: the fixed sizes at the host's UI scale (UI round 11)
+#include "../editor/WorkerCall.hpp"   // a large file's checks run on a worker thread
 #include "HierarchyPanelModel.hpp"   // okaypanels::HierEllipsize: text cut to a width, never inside a character
 #include "okay/UI/OkayUI.hpp"
 
@@ -102,6 +103,11 @@ inline std::string Normal(const std::string& path) {
 using namespace appdetail;
 
 struct ScriptIdeApp::Impl {
+    // One large file's checks on a worker thread (startCheck): the worker touches only this, never a Doc or the hooks.
+    struct FileCheck {
+        std::string language, text;
+        std::vector<Diagnostic> found;
+    };
     struct Doc {
         std::string key, path, language, label;
         std::function<bool(const std::string&, std::string&)> saveFn;   // the host saves it (DocumentSpec::save)
@@ -113,6 +119,7 @@ struct ScriptIdeApp::Impl {
         bool crlf = false;              // the file used "\r\n": written back that way
         std::vector<Diagnostic> problems;
         unsigned seenVersion = 0, checkedVersion = ~0u;
+        std::shared_ptr<FileCheck> checking;   // the worker's check whose result this tab takes (none: nothing asked, or overtaken)
         double editedAt = 0.0;
         int gotoLine = 0;
         fs::file_time_type mtime{};     // the file's time when it was last read or written here
@@ -483,6 +490,10 @@ struct ScriptIdeApp::Impl {
     bool startCheckAll();
     void cancelWork(const std::string& title);
     void pumpWork(double budgetMs);
+    oked::WorkerCall checkCall;                 // a large file's checks: one at a time, collected by pumpWork
+    std::shared_ptr<FileCheck> checkRunning;    // what checkCall works on
+    void startCheck(Doc& d);
+    void collectCheck();
     std::vector<WorkProgress> work() const;
     float workHeight() const {   // a row each, a field's height and 6 px (okayscriptide::FitWorkRow)
         const std::size_t n = work().size();
@@ -723,6 +734,8 @@ struct ScriptIdeApp::Impl {
         if (panel == P_History) loadVersions();
     }
 
+    // The checks now, in this frame: a small file, a save, and F7 (which says how many problems there are). startCheck
+    // (ScriptIdeAppWork.cpp) is the one for a file that may be large.
     void check(Doc& d) {
         if (compiledDoc(d) && checkCompiled(d)) return;   // the compiler's own checks (ScriptIdeAppCompiled.cpp)
         const std::string text = d.code.Edit().GetText();
@@ -733,6 +746,7 @@ struct ScriptIdeApp::Impl {
 
     // The problems' marks on the lines (and the paused line over them).
     void showProblems(Doc& d) {
+        d.checking.reset();   // a worker's check of this tab still running is overtaken by these
         d.checkedVersion = d.code.Edit().Version();
         std::map<int, std::string> marks;   // one per line, an error over a warning
         for (const Diagnostic& p : d.problems) {

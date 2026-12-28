@@ -4,7 +4,8 @@
 // worked out (OkayUI::CodeEdit keeps each line's highlighter state, so warming them here is the work the first scroll would
 // otherwise do in one go); indexing counts the project's script files read and parsed on a worker thread; Check All Scripts
 // counts the files checked, one per step. The UI-thread work runs for Config::workBudgetMs per frame, so the window keeps
-// drawing. Written for this project from general editor behaviour (rule 19a).
+// drawing. The checks of a large file cannot be cut into items (the checker reads the whole text), so they run on a worker
+// thread and a later frame takes what they found. Written for this project from general editor behaviour (rule 19a).
 #include "ScriptIdeAppImpl.hpp"
 
 namespace scriptide {
@@ -83,6 +84,39 @@ bool ScriptIdeApp::Impl::startCheckAll() {
     return true;
 }
 
+// The checks of a tab, without holding the frame: a large file's (Config::largeFileBytes) on a worker thread, a small one's here
+// and now. They are a parse, the lint and the API names over the whole text, more work than the rest of opening the file together,
+// and used to hold one frame at the end of opening it (270 to 283 ms on a CI machine for 25 000 lines) and after every pause in typing.
+void ScriptIdeApp::Impl::startCheck(Doc& d) {
+    if (cfg.check || cfg.largeFileBytes == 0) { check(d); return; }   // a host's own checks may only be called on this thread
+    if (checkCall.Busy()) { d.checkedVersion = ~0u; return; }         // asked again by frame() once the running one is taken
+    std::string text = d.code.Edit().GetText();
+    if (text.size() < cfg.largeFileBytes) { check(d); return; }
+    if (compiledDoc(d) && checkCompiled(d)) return;   // the compiler's own checks (ScriptIdeAppCompiled.cpp)
+    auto job = std::make_shared<FileCheck>();
+    job->language = d.language;
+    job->text = std::move(text);
+    d.checkedVersion = d.code.Edit().Version();
+    d.checking = checkRunning = job;
+    checkCall.Start([job] { job->found = CheckScript(job->language, job->text); }, "script-check");   // no thread: runs here
+}
+
+// A finished check goes to the tab that asked for it, unless the tab was closed, edited or checked again meanwhile.
+void ScriptIdeApp::Impl::collectCheck() {
+    if (!checkCall.Collect()) return;
+    const std::shared_ptr<FileCheck> job = std::move(checkRunning);
+    checkRunning.reset();
+    for (auto& d : docs) {
+        if (d->checking != job) continue;
+        d->checking.reset();
+        if (d->checkedVersion != d->code.Edit().Version() || d->language != job->language) { d->checkedVersion = ~0u; return; }
+        d->problems = std::move(job->found);
+        if (cfg.moreProblems) d->problems = cfg.moreProblems(d->language, d->path, job->text, std::move(d->problems));
+        showProblems(*d);
+        return;
+    }
+}
+
 void ScriptIdeApp::Impl::cancelWork(const std::string& title) {
     auto match = [&](const SlicedJob* j) { return j && (title.empty() || j->Progress().title == title); };
     if (opening) {
@@ -113,6 +147,7 @@ void ScriptIdeApp::Impl::pumpWork(double budgetMs) {
     if (indexBuilder.Poll(built)) { projectIndex = std::move(built); projectIndexReady = true; }
     if (!folder.empty() && !indexBuilder.Busy() && !indexBuilder.Cancelled() && indexedScripts != scripts) startIndex();
 
+    collectCheck();
     if (opening) {
         OpenWork& w = *opening;
         if (w.read && w.read->Running()) w.read->Pump(budgetMs, kReadPerFrame);
@@ -140,7 +175,7 @@ void ScriptIdeApp::Impl::pumpWork(double budgetMs) {
             Doc* doc = nullptr;
             for (auto& d : docs) if (d->key == w.key) doc = d.get();
             if (!doc) { opening.reset(); return; }   // its tab was closed meanwhile
-            if (!w.warm->Pump(budgetMs)) { check(*doc); notice = "Opened " + doc->label; opening.reset(); }
+            if (!w.warm->Pump(budgetMs)) { startCheck(*doc); notice = "Opened " + doc->label; opening.reset(); }
         } else {
             opening.reset();
         }
@@ -323,7 +358,8 @@ bool ScriptIdeApp::PumpWork(double budgetMs) {
 void ScriptIdeApp::FinishWork() {
     m->indexBuilder.Wait();
     for (int guard = 0; guard < 10000000 && PumpWork(1000.0); ++guard) {}
-    m->pumpWork(0.0);   // pick up the finished index
+    m->checkCall.Wait();
+    m->pumpWork(0.0);   // pick up the finished index and a large file's checks
 }
 
 } // namespace scriptide

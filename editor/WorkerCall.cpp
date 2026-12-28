@@ -48,6 +48,11 @@ bool WorkerCall::Collect() {
     return true;
 }
 
+void WorkerCall::Wait() {
+    if (m_thread) okay::thr::WaitThread(m_thread, nullptr);   // the thread sets the finished flag before it returns
+    m_thread = nullptr;
+}
+
 void WorkerCall::Drop() {
     if (!m_state) return;
     if (m_state->state.exchange(2) == 1) delete m_state;   // finished already: ours to free; otherwise the thread frees it

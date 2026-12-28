@@ -32,6 +32,9 @@ public:
     bool Busy() const { return m_state != nullptr; }
     /// True once, on the first call after `fn` returned: what `fn` wrote may be read from then on.
     bool Collect();
+    /// Wait for a running call to return (shutdown, a caller that must have the result now); Collect is true next. Nothing to
+    /// wait for: returns at once.
+    void Wait();
     /// Let a call that is still running go: it finishes on its own and nothing is collected.
     void Drop();
 

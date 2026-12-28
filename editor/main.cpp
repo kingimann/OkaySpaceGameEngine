@@ -537,6 +537,7 @@ int main(int argc, char** argv) {
 #include "AppRestart.hpp"   // detached self-update: wait, swap, relaunch once
 #include "UpdaterCore.hpp"   // the updater rules shared with the launcher: the checksum list is REQUIRED (docs/release/updater.md)
 #include "TestBuild.hpp"   // a test build says so in its version label (docs/release/release_channels.md "Test builds")
+#include "UnityImportUI.hpp"      // File > Import Unity Project...
 #include "ProjectUpgradeUI.hpp"   // the project version question and File > Project Upgrade...
 #include "ProjectUpgrade.hpp"      // okayup::ProjectRootForScene (and okayver:: through it)
 #include "okay/Core/ThumbnailCache.hpp"   // Project panel thumbnails
@@ -5302,6 +5303,7 @@ static void RunMenuAction(EditorState& ed, const std::string& id) {
     else if (id == "file.saveproject") SaveProject(ed, true);
     else if (id == "file.newproject") g_openNewProjectDialog = true;
     else if (id == "file.openproject") OpenProjectFolderDialog(ed, DefaultProjectsLocation());
+    else if (id == "file.importunity") PickUnityProject(ed.projectDir());
     else if (id == "file.import") PickAndImportModel();   // OS file explorer, then settings
     else if (id == "file.merge") {
         // Combine scenes: append another scene's objects into this one (kept),
@@ -8688,7 +8690,8 @@ void ShowErrorPopup(const std::string& title, const std::string& text) {
     ConsoleLog(title + ": " + text, 2);
 }
 static void DrawErrorPopup() {
-    if (g_errOpen) okayed::modalguard::OpenModalWhenFree("Something went wrong");   // (waits for a question already on screen)
+    static bool shown = false;
+    okayed::modalguard::HoldModal("Something went wrong", g_errOpen, shown);   // (waits for a question already on screen; Escape closes it)
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(UiPx(520), 0), ImGuiCond_Always);
     if (ImGui::BeginPopupModal("Something went wrong", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) {
@@ -28173,7 +28176,7 @@ int main(int argc, char** argv) {
         }
 
         ProjectThumbFrame();   // thumbnails made this frame: a few milliseconds at most (the Project panel and the Scene Manager share them)
-        { OKAY_PROFILE("UI.NewProjectPopup"); DrawSignInGate(); if (SignInAllowsProjects()) { DrawNewProjectPopup(ed); DrawProjectGate(ed); } DrawNewProjectDialog(ed); DrawSavePrompt(ed); DrawPrefabLeavePrompt(ed); DrawErrorPopup(); ProjectUpgradeDraw(ed); }
+        { OKAY_PROFILE("UI.NewProjectPopup"); DrawSignInGate(); if (SignInAllowsProjects()) { DrawNewProjectPopup(ed); DrawProjectGate(ed); } DrawNewProjectDialog(ed); DrawSavePrompt(ed); DrawPrefabLeavePrompt(ed); DrawUnityImport(); DrawErrorPopup(); ProjectUpgradeDraw(ed); }
         {   // dev screenshot hook: OKAY_UI_FOCUS="Inspector,Project" brings those dock tabs forward
             static int s_focusFrames = 0;
             if (s_focusFrames < 90) ++s_focusFrames;

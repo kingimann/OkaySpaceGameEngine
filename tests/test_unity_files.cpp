@@ -204,6 +204,9 @@ static void TestScene() {
     if (sun && sun->GetComponent<Light>()) {
         CHECK(sun->GetComponent<Light>()->type == Light::Type::Directional);
         CHECK_NEAR(sun->GetComponent<Light>()->intensity, 1.5, 1e-6);
+        // It shines down and away from the camera, as in Unity (50, -30, 0): our lights shine along Forward, our cameras look
+        // the other way, so the camera's mirror alone left every sun shining up from under the floor.
+        CHECK(Near(sun->transform->Forward(), Vec3{-0.3214f, -0.7660f, -0.5567f}, 1e-3f));
     }
 
     GameObject* cube = scene.Find("Cube");
@@ -307,6 +310,14 @@ static void Meta(const fs::path& asset, const std::string& guid) {
     Write(fs::path(asset.string() + ".meta"), "fileFormatVersion: 2\nguid: " + guid + "\nDefaultImporter:\n");
 }
 
+// A top-level object at the origin, turned and sized as Unity makes a new one: the GameObject is `id`, its Transform `id + 1`.
+static std::string PlainObject(int id, const std::string& name) {
+    const std::string n = std::to_string(id), t = std::to_string(id + 1);
+    return "--- !u!1 &" + n + "\nGameObject:\n  m_Name: " + name + "\n  m_IsActive: 1\n--- !u!4 &" + t +
+           "\nTransform:\n  m_GameObject: {fileID: " + n + "}\n  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}\n"
+           "  m_LocalPosition: {x: 0, y: 0, z: 0}\n  m_LocalScale: {x: 1, y: 1, z: 1}\n  m_Children: []\n  m_Father: {fileID: 0}\n";
+}
+
 static void TestProject() {
     RUN_SUITE("whole project to okayscene files");
     const fs::path tmp = fs::temp_directory_path() / ("okay_unity_files_" + std::to_string(std::rand()));
@@ -324,12 +335,22 @@ static void TestProject() {
 
     uf::Report rep;
     std::string err;
+    CHECK(uf::ScenesReplacedBy(unity.string(), out.string()).empty());
     CHECK(uf::ImportProject(unity.string(), out.string(), &rep, &err) == 1);
+    CHECK((uf::ScenesReplacedBy(unity.string(), out.string()) == std::vector<std::string>{"Assets/Scenes/Level1.okayscene"}));
     CHECK(fs::exists(out / "Assets/Scenes/Level1.okayscene"));
     CHECK(fs::exists(out / "Assets/Textures/brick.png"));
     Scene back("Back");
     CHECK(SceneSerializer::LoadFromFile(back, (out / "Assets/Scenes/Level1.okayscene").string(), &err));
     CHECK(back.Find("Big Crate") != nullptr);
+    // Its files open whatever folder the program was started in (the editor starts in its own).
+    int textured = 0;
+    for (const auto& go : back.Objects())
+        if (auto* mr = go->GetComponent<MeshRenderer>(); mr && !mr->texture.empty()) {
+            ++textured;
+            CHECK(fs::path(mr->texture).is_absolute() && fs::exists(mr->texture));
+        }
+    CHECK(textured > 0);
 
     // A single file finds its project upward.
     Scene one("One");
@@ -347,9 +368,7 @@ static void TestProject() {
     Meta(unity / "Assets/Models/post.obj", "2222000022220000222200002222abcd");
     Write(unity / "Assets/Scenes/Models.unity",
           "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"
-          "--- !u!1 &1\nGameObject:\n  m_Name: Rock\n  m_IsActive: 1\n"
-          "--- !u!4 &2\nTransform:\n  m_GameObject: {fileID: 1}\n  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}\n"
-          "  m_LocalPosition: {x: 0, y: 0, z: 0}\n  m_LocalScale: {x: 1, y: 1, z: 1}\n  m_Children: []\n  m_Father: {fileID: 0}\n"
+          + PlainObject(1, "Rock") +
           "--- !u!33 &3\nMeshFilter:\n  m_GameObject: {fileID: 1}\n"
           "  m_Mesh: {fileID: 4300000, guid: 1111000011110000111100001111abcd, type: 3}\n"
           "--- !u!1001 &10\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {fileID: 0}\n    m_Modifications:\n"
@@ -390,10 +409,108 @@ static void TestProject() {
     fs::remove_all(tmp, ec);
 }
 
+// Settings that used to be dropped without a word in the report: Unity 6's names for the two body drags, how often a
+// texture repeats, smoothness, fog and light from the sky.
+static void TestSettings() {
+    RUN_SUITE("settings kept: Unity 6 drag, texture repeat, smoothness, fog, sky light");
+    uf::ProjectIndex idx;
+    idx.Add("aaaa0000aaaa0000aaaa0000aaaa0000", "Assets/brick.png");
+    idx.Add("bbbb0000bbbb0000bbbb0000bbbb0000", "Assets/Wall.mat");
+    idx.AddText("Assets/Wall.mat",
+        "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n  m_Name: Wall\n  m_SavedProperties:\n"
+        "    m_TexEnvs:\n    - _BaseMap:\n        m_Texture: {fileID: 2800000, guid: aaaa0000aaaa0000aaaa0000aaaa0000, type: 3}\n"
+        "        m_Scale: {x: 4, y: 2}\n        m_Offset: {x: 0.5, y: 0}\n"
+        "    m_Floats:\n    - _Glossiness: 0.1\n    - _Smoothness: 0.75\n    m_Colors:\n    - _BaseColor: {r: 1, g: 1, b: 1, a: 1}\n");
+    const std::string scene =
+        "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"
+        "--- !u!104 &2\nRenderSettings:\n  m_Fog: 1\n  m_FogColor: {r: 0.2, g: 0.4, b: 0.6, a: 1}\n  m_FogMode: 1\n"
+        "  m_FogDensity: 0.03\n  m_LinearFogStart: 5\n  m_LinearFogEnd: 60\n  m_AmbientIntensity: 1\n  m_AmbientMode: 0\n"
+        + PlainObject(10, "Wall") +
+        "--- !u!33 &12\nMeshFilter:\n  m_GameObject: {fileID: 10}\n  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}\n"
+        "--- !u!23 &13\nMeshRenderer:\n  m_GameObject: {fileID: 10}\n  m_Enabled: 1\n  m_Materials:\n"
+        "  - {fileID: 2100000, guid: bbbb0000bbbb0000bbbb0000bbbb0000, type: 2}\n"
+        "--- !u!54 &14\nRigidbody:\n  m_GameObject: {fileID: 10}\n  m_Mass: 1\n  m_LinearDamping: 0.5\n  m_AngularDamping: 0.2\n  m_UseGravity: 1\n";
+    Scene s("Settings");
+    uf::Report rep;
+    CHECK(!uf::ImportText(scene, s, &idx, &rep).empty());
+    GameObject* wall = s.Find("Wall");
+    auto* rb = wall ? wall->GetComponent<Rigidbody3D>() : nullptr;
+    auto* mr = wall ? wall->GetComponent<MeshRenderer>() : nullptr;
+    CHECK(rb && mr);
+    if (rb) { CHECK_NEAR(rb->drag, 0.5, 1e-6); CHECK_NEAR(rb->angularDrag, 0.2, 1e-6); }
+    if (mr) {
+        CHECK_NEAR(mr->tiling.x, 4.0, 1e-6);
+        CHECK_NEAR(mr->tiling.y, 2.0, 1e-6);
+        CHECK_NEAR(mr->roughness, 0.25, 1e-6);   // _Smoothness wins over the older _Glossiness left in the file
+    }
+    CHECK(rep.Summary().find("texture offset") != std::string::npos);   // not converted, so it must say so
+    CHECK(s.renderSettings.fog && s.renderSettings.fogMode == Scene::RenderSettings::FogLinear);
+    CHECK_NEAR(s.renderSettings.fogStart, 5.0, 1e-6);
+    CHECK_NEAR(s.renderSettings.fogEnd, 60.0, 1e-6);
+    CHECK_NEAR(s.renderSettings.fogColor.g, 0.4, 1e-6);
+    CHECK(s.renderSettings.ambientMode == Scene::RenderSettings::AmbientEnvironment);
+}
+
+// A part switched off in Unity stays off, and a character controller keeps the capsule it collides with.
+static void TestSwitchedOff() {
+    RUN_SUITE("switched-off parts, character controller");
+    const std::string scene = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" + PlainObject(10, "Thing") +
+        "--- !u!108 &12\nLight:\n  m_GameObject: {fileID: 10}\n  m_Enabled: 0\n  m_Type: 2\n"
+        "--- !u!65 &13\nBoxCollider:\n  m_GameObject: {fileID: 10}\n  m_Enabled: 0\n"
+        "--- !u!20 &14\nCamera:\n  m_GameObject: {fileID: 10}\n  m_Enabled: 1\n"
+        "--- !u!54 &15\nRigidbody:\n  m_GameObject: {fileID: 10}\n  m_Mass: 1\n"
+        "--- !u!143 &16\nCharacterController:\n  m_GameObject: {fileID: 10}\n  m_Enabled: 1\n  m_Height: 1.8\n  m_Radius: 0.3\n"
+        "  m_Center: {x: 0, y: 0.9, z: 0.1}\n";
+    Scene s("Off");
+    uf::Report rep;
+    CHECK(!uf::ImportText(scene, s, nullptr, &rep).empty());
+    // Through a saved scene file as well, since that is what an import gives.
+    Scene back("Back");
+    CHECK(SceneSerializer::Deserialize(back, SceneSerializer::Serialize(s)));
+    for (Scene* sc : {&s, &back}) {
+        GameObject* go = sc->Find("Thing");
+        CHECK(go != nullptr);
+        if (!go) continue;
+        GameObject* lamp = sc->Find("Thing light");   // on a child: the object has other parts
+        auto* light = lamp ? lamp->GetComponent<Light>() : nullptr;
+        auto* box = go->GetComponent<BoxCollider3D>();
+        auto* cam = go->GetComponent<Camera>();
+        auto* body = go->GetComponent<Rigidbody3D>();
+        auto* cap = go->GetComponent<CapsuleCollider3D>();
+        CHECK(light && !light->enabled);
+        CHECK(box && !box->enabled);
+        CHECK(cam && cam->enabled);
+        CHECK(body && body->enabled);
+        CHECK(cap && cap->enabled && cap->height == 1.8f && cap->radius == 0.3f && Near(cap->offset, Vec3{0, 0.9f, -0.1f}));
+    }
+    CHECK(rep.Summary().find("character controllers") != std::string::npos);
+}
+
+// A light on an object that also has a shape or children: the object keeps its own rotation and the light still shines the right way.
+static void TestLamp() {
+    RUN_SUITE("a lamp: light on an object with a shape");
+    const std::string scene = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" + PlainObject(10, "Lamp") +
+        "--- !u!33 &12\nMeshFilter:\n  m_GameObject: {fileID: 10}\n  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}\n"
+        "--- !u!108 &13\nLight:\n  m_GameObject: {fileID: 10}\n  m_Enabled: 1\n  m_Type: 0\n  m_SpotAngle: 40\n";
+    Scene s("Lamp");
+    CHECK(!uf::ImportText(scene, s, nullptr, nullptr).empty());
+    GameObject* lamp = s.Find("Lamp");
+    CHECK(lamp && Near(lamp->transform->Forward(), Vec3{0, 0, 1}));
+    Light* light = nullptr;
+    for (const auto& go : s.Objects()) if (auto* l = go->GetComponent<Light>()) light = l;
+    CHECK(light && light->spotAngle == 40.0f);
+    // Unity's spot shines along its +Z, which is our -Z.
+    if (light) CHECK(Near(light->gameObject->transform->Forward(), Vec3{0, 0, -1}));
+    if (light) CHECK(light->gameObject->transform->Parent() == lamp->transform);
+}
+
 int main() {
     TestYaml();
     TestScene();
     TestMissing();
+    TestSettings();
+    TestSwitchedOff();
+    TestLamp();
     TestProject();
     TEST_MAIN_RESULT();
 }

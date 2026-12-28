@@ -12,9 +12,11 @@
 #include "okay/Components/Camera.hpp"
 #include "okay/Components/Light.hpp"
 #include "okay/Components/MeshRenderer.hpp"
+#include "okay/Core/FileCopy.hpp"
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Physics/Collider3D.hpp"
 #include "okay/Physics/Rigidbody3D.hpp"
+#include "okay/Render/LightingPresets.hpp"
 #include "okay/Render/ModelImport.hpp"
 #include "okay/Render/Mesh.hpp"
 #include "okay/Scene/GameObject.hpp"
@@ -464,6 +466,8 @@ struct Material {
     std::string texture, normalMap;
     Color emissive = Color::Black;
     float metallic = 0.0f;
+    float roughness = -1.0f;   // -1 = the file does not say
+    Vec2 tiling{1.0f, 1.0f};
 };
 
 struct Ctx {
@@ -472,6 +476,7 @@ struct Ctx {
     Report& report;
     std::unordered_map<std::string, Material> materials;
     std::set<std::string> assets;
+    std::vector<std::pair<GameObject*, Node>> lights;   // made last, by AddLights
 };
 
 void UseAsset(Ctx& c, const std::string& rel) {
@@ -511,6 +516,18 @@ const Material& LoadMaterial(Ctx& c, const Node& ref) {
         m.texture = tex({"_BaseMap", "_MainTex", "_BaseColorMap"});
         m.normalMap = tex({"_BumpMap", "_NormalMap"});
         m.metallic = (float)Prop(floats, "_Metallic").Num(0);
+        // A material moved to a newer shader keeps the old property too, so the newer name goes first.
+        const Node& smooth = Prop(floats, "_Smoothness");
+        const Node& gloss = smooth.IsNull() ? Prop(floats, "_Glossiness") : smooth;
+        if (!gloss.IsNull()) m.roughness = std::clamp(1.0f - (float)gloss.Num(0.5), 0.0f, 1.0f);
+        for (const char* n : {"_BaseMap", "_MainTex", "_BaseColorMap"}) {
+            const Node& t = Prop(texs, n);
+            if (t["m_Texture"]["guid"].Str().empty()) continue;
+            m.tiling = {(float)t["m_Scale"]["x"].Num(1), (float)t["m_Scale"]["y"].Num(1)};
+            if (t["m_Offset"]["x"].Num(0) != 0 || t["m_Offset"]["y"].Num(0) != 0)
+                c.report.Note("a material's texture offset (the texture starts at the corner)");
+            break;
+        }
         // Emission counts only when the material turned it on (the _EMISSION keyword).
         const std::string kw = d.body["m_ShaderKeywords"].Str() + " " + [&] {
             std::string s;
@@ -579,6 +596,45 @@ void SetMesh(Ctx& c, GameObject& go, const Node& ref) {
                                : "a mesh in a file we cannot read: " + path + " (nothing is drawn)");
 }
 
+// A component made from `b`, switched off when it was off in Unity (a kind with no switch, such as a body, is on).
+template <class T>
+T* AddFrom(GameObject& go, const Node& b) {
+    T* made = go.AddComponent<T>();
+    made->enabled = On(b["m_Enabled"]);
+    return made;
+}
+
+// Lights go in last. Ours shine along their object's Forward (+Z) but our cameras look along -Z, and Pos and Rot mirror for
+// the camera, so a light needs a half turn about Y. An object that is only a light is turned itself; one with a shape,
+// children or other parts keeps its rotation and gets the light on a child.
+void AddLights(Ctx& c) {
+    const Quat half(0.0f, 1.0f, 0.0f, 0.0f);   // 180 degrees about Y
+    for (const auto& [owner, b] : c.lights) {
+        GameObject* go = owner;
+        const auto& parts = go->Components();
+        const bool onlyLight = go->transform->ChildCount() == 0 &&
+                               std::all_of(parts.begin(), parts.end(), [&](const auto& p) { return p.get() == go->transform; });
+        if (!onlyLight) {
+            go = c.scene.CreateGameObject(owner->name + " light");
+            go->transform->SetParent(owner->transform, false);
+            go->transform->localRotation = half;
+        } else {
+            go->transform->localRotation = (go->transform->localRotation * half).Normalized();
+        }
+        auto* l = AddFrom<Light>(*go, b);
+        switch ((int)b["m_Type"].Num(1)) {   // 0 spot, 1 directional, 2 point, 3 rectangle, 4 disc
+            case 0: l->type = Light::Type::Spot; break;
+            case 2: l->type = Light::Type::Point; break;
+            case 3: case 4: l->type = Light::Type::Area; break;
+            default: l->type = Light::Type::Directional; break;
+        }
+        l->color = Col(b["m_Color"]);
+        l->intensity = (float)b["m_Intensity"].Num(1);
+        l->range = (float)b["m_Range"].Num(10);
+        l->spotAngle = (float)b["m_SpotAngle"].Num(30);
+    }
+}
+
 void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
     const Node& b = d.body;
     const std::string& k = d.className;
@@ -599,11 +655,13 @@ void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
                 mr->normalMap = m.normalMap;
                 mr->emissive = m.emissive;
                 mr->metallic = m.metallic;
+                mr->roughness = m.roughness;
+                mr->tiling = m.tiling;
             }
             if (mats.seq.size() > 1) c.report.Note("more than one material on a mesh (the first is used)");
         }
     } else if (k == "Camera") {
-        auto* cam = go.AddComponent<Camera>();
+        auto* cam = AddFrom<Camera>(go, b);
         cam->projection = On(b["orthographic"], false) ? Camera::Projection::Orthographic : Camera::Projection::Perspective;
         cam->orthographicSize = (float)b["orthographic size"].Num(5);
         cam->fieldOfView = (float)b["field of view"].Num(60);
@@ -615,22 +673,13 @@ void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
         cam->rectW = (float)r["width"].Num(1);
         cam->rectH = (float)r["height"].Num(1);
     } else if (k == "Light") {
-        auto* l = go.AddComponent<Light>();
-        switch ((int)b["m_Type"].Num(1)) {   // 0 spot, 1 directional, 2 point, 3 rectangle, 4 disc
-            case 0: l->type = Light::Type::Spot; break;
-            case 2: l->type = Light::Type::Point; break;
-            case 3: case 4: l->type = Light::Type::Area; break;
-            default: l->type = Light::Type::Directional; break;
-        }
-        l->color = Col(b["m_Color"]);
-        l->intensity = (float)b["m_Intensity"].Num(1);
-        l->range = (float)b["m_Range"].Num(10);
-        l->spotAngle = (float)b["m_SpotAngle"].Num(30);
+        c.lights.emplace_back(&go, b);   // after the scene's own changes to the object's rotation (AddLights)
     } else if (k == "Rigidbody") {
-        auto* rb = go.AddComponent<Rigidbody3D>();
+        auto* rb = AddFrom<Rigidbody3D>(go, b);
         rb->mass = (float)b["m_Mass"].Num(1);
-        rb->drag = (float)b["m_Drag"].Num(0);
-        rb->angularDrag = (float)b["m_AngularDrag"].Num(0.05);
+        // Unity 6 renamed these two (m_Drag -> m_LinearDamping, m_AngularDrag -> m_AngularDamping).
+        rb->drag = (float)b["m_LinearDamping"].Num(b["m_Drag"].Num(0));
+        rb->angularDrag = (float)b["m_AngularDamping"].Num(b["m_AngularDrag"].Num(0.05));
         if (!On(b["m_UseGravity"])) rb->gravityScale = 0.0f;
         if (On(b["m_IsKinematic"], false)) rb->bodyType = Rigidbody3D::BodyType::Kinematic;
         rb->continuousCollision = b["m_CollisionDetection"].Num(0) != 0;
@@ -641,27 +690,35 @@ void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
         rb->freezeRotation = (f & 112) == 112;
         if ((f & 112) != 0 && (f & 112) != 112) c.report.Note("a body with only some turning axes locked (all left free)");
     } else if (k == "BoxCollider") {
-        auto* bc = go.AddComponent<BoxCollider3D>();
+        auto* bc = AddFrom<BoxCollider3D>(go, b);
         bc->size = Size(b["m_Size"]);
         bc->offset = Pos(b["m_Center"]);
         bc->isTrigger = On(b["m_IsTrigger"], false);
     } else if (k == "SphereCollider") {
-        auto* sc = go.AddComponent<SphereCollider3D>();
+        auto* sc = AddFrom<SphereCollider3D>(go, b);
         sc->radius = (float)b["m_Radius"].Num(0.5);
         sc->offset = Pos(b["m_Center"]);
         sc->isTrigger = On(b["m_IsTrigger"], false);
     } else if (k == "CapsuleCollider") {
-        auto* cc = go.AddComponent<CapsuleCollider3D>();
+        auto* cc = AddFrom<CapsuleCollider3D>(go, b);
         cc->radius = (float)b["m_Radius"].Num(0.5);
         cc->height = (float)b["m_Height"].Num(2);
         cc->axis = std::clamp((int)b["m_Direction"].Num(1), 0, 2);
         cc->offset = Pos(b["m_Center"]);
         cc->isTrigger = On(b["m_IsTrigger"], false);
+    } else if (k == "CharacterController") {
+        // Unity's only moves when a script says so; ours also reads the keyboard, which would make every walker answer the
+        // player. So the body it collides with is kept and the report says what to add.
+        auto* cc = AddFrom<CapsuleCollider3D>(go, b);
+        cc->radius = (float)b["m_Radius"].Num(0.5);
+        cc->height = (float)b["m_Height"].Num(2);
+        cc->offset = Pos(b["m_Center"]);
+        c.report.Note("character controllers (their capsule collider is kept; add a Character Controller to the one the player moves)");
     } else if (k == "MeshCollider") {
-        auto* mc = go.AddComponent<MeshCollider3D>();
+        auto* mc = AddFrom<MeshCollider3D>(go, b);
         mc->isTrigger = On(b["m_IsTrigger"], false);
     } else if (k == "AudioSource") {
-        auto* a = go.AddComponent<AudioSource>();
+        auto* a = AddFrom<AudioSource>(go, b);
         const std::string g = b["m_audioClip"]["guid"].Str();
         if (c.index && !g.empty()) { a->clipPath = c.index->PathOf(g); UseAsset(c, a->clipPath); }
         a->volume = (float)b["m_Volume"].Num(1);
@@ -806,6 +863,28 @@ void ExpandInstance(Ctx& c, const Document& d, int depth, Made& made,
     instances[d.fileId] = std::move(inner);
 }
 
+// The scene's own fog and light from the sky (the RenderSettings document, which belongs to no object).
+void ConvertSceneSettings(Ctx& c, const Node& b) {
+    Scene::RenderSettings& rs = c.scene.renderSettings;
+    if (On(b["m_Fog"], false)) {
+        rs.fog = true;
+        rs.fogMatchSky = false;
+        rs.fogColor = Col(b["m_FogColor"]);
+        const int mode = (int)b["m_FogMode"].Num(3);   // 1 linear, 2 exponential, 3 exponential squared
+        rs.fogMode = mode == 1 ? Scene::RenderSettings::FogLinear : Scene::RenderSettings::FogExponential;
+        rs.fogStart = (float)b["m_LinearFogStart"].Num(0);
+        rs.fogEnd = (float)b["m_LinearFogEnd"].Num(300);
+        rs.fogDensity = (float)b["m_FogDensity"].Num(0.01);
+        if (mode == 3) c.report.Note("exponential squared fog (plain exponential fog is used: check how thick it looks)");
+    }
+    if (b.Has("m_AmbientMode")) {   // 0 the sky, 1 three colours, 3 one colour
+        if ((int)b["m_AmbientMode"].Num(0) == 0) ApplyDefaultSky(rs);   // drawn from the sun, as Unity's default sky is
+        else c.report.Note("ambient light set by colour (our default ambient light is used)");
+    }
+    if (!IsZero(Id(b["m_SkyboxMaterial"])) && b["m_SkyboxMaterial"]["guid"].Str() != kBuiltinExtraGuid)
+        c.report.Note("the sky's material (our default sky is used)");
+}
+
 bool ImportDocs(Ctx& c, const std::vector<Document>& docs, int depth, Made& made) {
     std::unordered_map<std::string, const Document*> byId;
     for (const Document& d : docs) byId[d.fileId] = &d;
@@ -848,6 +927,7 @@ bool ImportDocs(Ctx& c, const std::vector<Document>& docs, int depth, Made& made
     std::vector<const Document*> transforms;
     for (const Document& d : docs) {
         if (d.stripped || d.className == "GameObject" || d.className == "PrefabInstance") continue;
+        if (d.className == "RenderSettings" && depth == 0) { ConvertSceneSettings(c, d.body); continue; }
         const std::string owner = Id(d.body["m_GameObject"]);
         if (IsZero(owner)) continue;   // scene settings (RenderSettings, LightmapSettings, ...) have no object
         auto it = made.byId.find(owner);
@@ -908,9 +988,10 @@ std::vector<GameObject*> ImportText(const std::string& text, Scene& scene, const
     std::vector<Document> docs;
     if (!ReadDocuments(text, docs, error)) return {};
     Report local;
-    Ctx c{scene, index, report ? *report : local, {}, {}};
+    Ctx c{scene, index, report ? *report : local, {}, {}, {}};
     Made made;
     ImportDocs(c, docs, 0, made);
+    AddLights(c);
     return made.roots;
 }
 
@@ -940,6 +1021,44 @@ std::vector<GameObject*> ImportFile(const std::string& path, Scene& scene, Repor
     return ImportText(text, scene, root.empty() ? nullptr : &index, report, error);
 }
 
+namespace {
+
+// Every `.unity` file under the project's Assets folder, sorted.
+std::vector<fs::path> SceneFiles(const std::string& unityRoot) {
+    std::error_code ec;
+    std::vector<fs::path> scenes;
+    for (fs::recursive_directory_iterator it(fs::path(unityRoot) / "Assets", fs::directory_options::skip_permission_denied, ec), end;
+         it != end; it.increment(ec)) {
+        if (ec) break;
+        if (it->path().extension() == ".unity" && it->is_regular_file(ec)) scenes.push_back(it->path());
+    }
+    std::sort(scenes.begin(), scenes.end());
+    return scenes;
+}
+
+// Where a scene of the Unity project goes, relative to the project it is imported into.
+std::string SceneTarget(const fs::path& scene, const std::string& unityRoot) {
+    std::error_code ec;
+    return fs::relative(scene, unityRoot, ec).replace_extension(".okayscene").generic_string();
+}
+
+void FullPath(const std::string& outDir, std::string& rel) {
+    std::error_code ec;
+    if (!rel.empty() && fs::path(rel).is_relative()) rel = (fs::absolute(outDir, ec) / rel).lexically_normal().generic_string();
+}
+
+}  // namespace
+
+std::vector<std::string> ScenesReplacedBy(const std::string& unityRoot, const std::string& outDir) {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (const fs::path& s : SceneFiles(unityRoot)) {
+        const std::string to = SceneTarget(s, unityRoot);
+        if (fs::exists(fs::path(outDir) / to, ec)) out.push_back(to);
+    }
+    return out;
+}
+
 int ImportProject(const std::string& unityRoot, const std::string& outDir, Report* report, std::string* error) {
     Report local;
     Report& rep = report ? *report : local;
@@ -949,15 +1068,8 @@ int ImportProject(const std::string& unityRoot, const std::string& outDir, Repor
         return 0;
     }
     std::error_code ec;
-    std::vector<fs::path> scenes;
-    for (fs::recursive_directory_iterator it(fs::path(unityRoot) / "Assets", fs::directory_options::skip_permission_denied, ec), end;
-         it != end; it.increment(ec)) {
-        if (ec) break;
-        if (it->path().extension() == ".unity" && it->is_regular_file(ec)) scenes.push_back(it->path());
-    }
-    std::sort(scenes.begin(), scenes.end());
     int written = 0;
-    for (const fs::path& s : scenes) {
+    for (const fs::path& s : SceneFiles(unityRoot)) {
         std::string text, why;
         const std::string rel = fs::relative(s, unityRoot, ec).generic_string();
         if (!ReadWhole(s, text)) { rep.Note("a scene that could not be read: " + rel); continue; }
@@ -966,8 +1078,12 @@ int ImportProject(const std::string& unityRoot, const std::string& outDir, Repor
             rep.Note("a scene that is not a text file (set Asset Serialization to Force Text): " + rel);
             continue;
         }
-        fs::path out = fs::path(outDir) / rel;
-        out.replace_extension(".okayscene");
+        // The editor keeps full paths in its scenes (a short one only opens when the program starts in the project's folder).
+        for (const auto& go : scene.Objects()) {
+            if (auto* mr = go->GetComponent<MeshRenderer>()) { FullPath(outDir, mr->texture); FullPath(outDir, mr->normalMap); }
+            if (auto* a = go->GetComponent<AudioSource>()) FullPath(outDir, a->clipPath);
+        }
+        const fs::path out = fs::path(outDir) / SceneTarget(s, unityRoot);
         fs::create_directories(out.parent_path(), ec);
         if (!SceneSerializer::SaveToFile(scene, out.string(), &why)) {
             rep.Note("a scene that could not be saved: " + rel + " (" + why + ")");
@@ -978,7 +1094,7 @@ int ImportProject(const std::string& unityRoot, const std::string& outDir, Repor
     for (const std::string& a : rep.assets) {
         const fs::path to = fs::path(outDir) / a;
         fs::create_directories(to.parent_path(), ec);
-        fs::copy_file(fs::path(unityRoot) / a, to, fs::copy_options::overwrite_existing, ec);
+        CopyFileOver(fs::path(unityRoot) / a, to, ec);   // also replaces an earlier import's copy on Windows
         if (ec) { rep.Note("a file that could not be copied: " + a); ec.clear(); }
     }
     if (written == 0 && error && error->empty()) *error = "no scene was converted";

@@ -1812,29 +1812,41 @@ std::vector<std::uint64_t> Scene::LoadedRoots(int handle) const {
     return r->job->RootIds();
 }
 
-void Scene::StepUnloads(double start, double budgetMs) {
-    // Remove objects of spread unloads in batches, children first, until the frame budget is spent. Each batch is
-    // flushed at once (this runs after the frame's own flush, outside every component walk).
-    std::size_t batch = 8;
-    while (!m_unloads.empty()) {
-        const double used = StreamNow() - start;
-        if (used >= budgetMs && (m_streamFrame.created + m_streamFrame.destroyed) > 0) break;
+int Scene::RemoveUnloading(std::size_t atMost) {
+    // Up to `atMost` objects of the spread unloads, oldest unload first and children first, in one flush. Every flush
+    // walks the whole scene once, so one bigger batch is far cheaper than several small ones.
+    std::size_t n = 0;
+    while (!m_unloads.empty() && n < atMost) {
         UnloadRecord& u = m_unloads.front();
-        const double t0 = StreamNow();
-        std::size_t n = 0;
-        while (u.next < u.ids.size() && n < batch) {
+        while (u.next < u.ids.size() && n < atMost) {
             GameObject* go = GameObject::FromInstanceId(u.ids[u.next++]);
             if (go && go->scene() == this && !go->IsDestroyed()) { Destroy(go); ++n; }
         }
-        if (n) FlushDestroyedNow();
-        m_streamFrame.destroyed += static_cast<int>(n);
-        if (u.next >= u.ids.size()) m_unloads.erase(m_unloads.begin());
-        // Size the next batch from what this one cost, so it fits in what is left.
-        const double cost = StreamNow() - t0;
-        const double left = budgetMs - (StreamNow() - start);
-        if (n && cost > 0.0 && left > 0.0) {
-            const double per = cost / static_cast<double>(n);
-            batch = static_cast<std::size_t>(std::max(1.0, std::min(256.0, left / per * 0.5)));
+        if (u.next < u.ids.size()) break;
+        m_unloads.erase(m_unloads.begin());
+    }
+    if (n) FlushDestroyedNow();   // last: an OnDestroy may start another spread unload
+    m_streamFrame.destroyed += static_cast<int>(n);
+    return static_cast<int>(n);
+}
+
+void Scene::StepUnloads(double start, double budgetMs) {
+    // Remove objects of spread unloads in batches until the frame budget is spent. Each batch is flushed at once (this
+    // runs after the frame's own flush, outside every component walk).
+    std::size_t batch = 8;
+    while (!m_unloads.empty()) {
+        const double t0 = StreamNow();
+        if (t0 - start >= budgetMs && (m_streamFrame.created + m_streamFrame.destroyed) > 0) break;
+        const int n = RemoveUnloading(batch);
+        // Size the next batch from what this one cost, so it fits in what is left. The cost per object counts the
+        // flush's fixed part (the walk over the scene) as if it grew with the batch, which in a big scene shrank the
+        // batches to a few objects each: twice the objects never cost more than twice the time, so double while that fits.
+        const double now = StreamNow();
+        const double cost = now - t0, left = budgetMs - (now - start);
+        if (n > 0 && cost > 0.0 && left > 0.0) {
+            const double fits = left / (cost / static_cast<double>(n)) * 0.5;
+            const double twice = cost * 2.0 <= left ? static_cast<double>(batch) * 2.0 : 1.0;
+            batch = static_cast<std::size_t>(std::max(1.0, std::min(256.0, std::max(fits, twice))));
         } else {
             batch = 1;
         }
@@ -1848,11 +1860,17 @@ void Scene::StepAsyncLoads() {
     // callback in this pass takes its first step in this pass too.
     // Streamed loads come after the others, highest priority first, and share the streaming frame budget: objects
     // are made one at a time until it is spent (at least one per frame, so a load always moves on).
+    const int madeLastFrame = m_streamFrame.created;
     m_streamFrame = StreamFrameStats();
     const bool anyStream = !m_unloads.empty() ||
         std::any_of(m_loads.begin(), m_loads.end(), [](const LoadRecord& r) { return !r.finished && r.opts.stream; });
     const double frameStart = anyStream ? StreamNow() : 0.0;
     const double budgetMs = anyStream ? AssetManager::Instance().FrameBudgetMs() : 0.0;
+    // Cells being left go first when loads are busy. The loads below take all the time there is, so while they are behind
+    // (a fast camera, a slow machine) nothing would ever be removed and the scene would grow by every cell passed. Up to
+    // twice what the last frame made is removed: memory is given back faster than it is taken, and the loads keep the rest.
+    if (madeLastFrame > 0 && !m_unloads.empty() && m_busy == 0)
+        RemoveUnloading(std::max<std::size_t>(8, static_cast<std::size_t>(madeLastFrame) * 2));
     std::unordered_set<int> stepped;
     const std::size_t limit = m_loads.size() * 4 + 64;   // a callback that begins a load as each one ends must not spin for ever
     while (stepped.size() < limit) {

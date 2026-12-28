@@ -1155,7 +1155,7 @@ target_sources(okay_engine PRIVATE
 target_sources(okay_engine PRIVATE src/Scene/UnityFiles.cpp)
 target_sources(okay_engine PRIVATE src/Scene/UnityFilesMesh.cpp)
 target_sources(okay_engine PRIVATE src/Scene/UnityFilesMaterial.cpp)
-# UnityFilesTexture.cpp
+target_sources(okay_engine PRIVATE src/Scene/UnityFilesTexture.cpp)
 target_sources(okay_engine PRIVATE src/Scene/UnityFilesLight.cpp)
 target_sources(okay_engine PRIVATE src/Scene/UnityFilesEnvironment.cpp)
 target_sources(okay_engine PRIVATE src/Scene/UnityFilesPhysics.cpp)
@@ -1163,8 +1163,8 @@ target_sources(okay_engine PRIVATE src/Scene/UnityFilesAudio.cpp)
 # UnityFilesText.cpp
 # UnityFilesSkin.cpp
 # UnityFilesAnim.cpp
-# UnityFilesScripts.cpp
-# UnityFilesTemplates.cpp
+target_sources(okay_engine PRIVATE src/Scene/UnityFilesScripts.cpp)
+target_sources(okay_engine PRIVATE src/Scene/UnityFilesTemplates.cpp)
 # UnityFilesWorld.cpp
 # UnityFilesProject.cpp
 # UnityFilesReport.cpp

@@ -2,8 +2,8 @@
 //
 // This file is the core: the reader of Unity's text files, the project index, the report, and the loop that makes
 // the objects of a scene or template and hands each of their parts to its converter. The converters are in one
-// source file per area (UnityFiles<Area>.cpp: the two tables below name them); what they share is declared in
-// UnityFilesInternal.hpp.
+// source file per area (UnityFiles<Area>.cpp: the tables below name them); what they share is declared in
+// UnityFilesInternal.hpp, and so is the second reader here, for big files, which builds no tree of values.
 //
 // Written from: the YAML 1.1 specification (block mappings and sequences by indentation, flow `{}` / `[]`
 // collections, plain and quoted scalars) and the observable layout of Unity's text asset files (one document
@@ -14,11 +14,11 @@
 
 #include "UnityFilesInternal.hpp"
 
-#include "okay/Components/MeshRenderer.hpp"
+#include "../Render/TextReaderUtil.hpp"   // the text readers' shared line splitter and number reader
 #include "okay/Core/FileCopy.hpp"
+#include "okay/Core/NumberParse.hpp"
 #include "okay/Core/PathSafety.hpp"
 #include "okay/Core/StringUtil.hpp"
-#include "okay/Render/ModelImport.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
@@ -560,12 +560,145 @@ const Document* SiblingScript(const Ctx& c, const Document& part, const std::str
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Converter: the two tables, and the loop that makes a file's objects
+// Big files: documents and lines as views into the text (declared in UnityFilesInternal.hpp)
+// ---------------------------------------------------------------------------------------------------------------
+
+std::vector<RawDocument> SplitRaw(const std::string& text) {
+    std::vector<RawDocument> out;
+    okay::detail::txt::Lines lines(text);
+    bool wantClass = false;   // the next line with text names the class of the last document
+    std::string_view line;
+    for (std::size_t at = 0; lines.Next(line); at = lines.pos) {
+        if (line.substr(0, 3) == "---" && (line.size() == 3 || line[3] == ' ')) {
+            if (!out.empty()) {
+                out.back().end = at;
+                if (wantClass) out.back().begin = at;
+            }
+            RawDocument d;
+            for (std::size_t i = 3; i < line.size();) {
+                while (i < line.size() && line[i] == ' ') ++i;
+                std::size_t j = i;
+                while (j < line.size() && line[j] != ' ') ++j;
+                const std::string_view word = line.substr(i, j - i);
+                if (word.substr(0, 3) == "!u!") d.classId = static_cast<int>(RawInt(word.substr(3)));
+                else if (!word.empty() && word[0] == '&') d.fileId = word.substr(1);
+                else if (word == "stripped") d.stripped = true;
+                i = j;
+            }
+            out.push_back(d);
+            wantClass = true;
+        } else if (wantClass && !line.empty()) {
+            out.back().className = line.substr(0, line.find(':'));
+            out.back().begin = lines.pos;
+            wantClass = false;
+        }
+    }
+    if (!out.empty()) {
+        out.back().end = text.size();
+        if (wantClass) out.back().begin = text.size();
+    }
+    return out;
+}
+
+bool RawLines::Next(RawLine& line) {
+    while (m_pos < m_end) {
+        okay::detail::txt::Lines lines(*m_text);
+        lines.pos = m_pos;
+        std::string_view t;
+        if (!lines.Next(t)) break;
+        m_pos = lines.pos;
+        std::size_t i = 0;
+        while (i < t.size() && t[i] == ' ') ++i;
+        if (i == t.size()) continue;   // a blank line
+        line.item = t[i] == '-' && (i + 1 == t.size() || t[i + 1] == ' ');
+        if (line.item) {
+            ++i;
+            while (i < t.size() && t[i] == ' ') ++i;
+        }
+        line.indent = static_cast<int>(i);
+        t.remove_prefix(i);
+        while (!t.empty() && t.back() == ' ') t.remove_suffix(1);
+        line.key = std::string_view();
+        line.value = t;
+        // A key ends at the first ": ", or at a ':' that ends the line. A value that opens a one-line mapping or list,
+        // or a quoted text, has no key however many colons it holds.
+        if (!t.empty() && t[0] != '{' && t[0] != '[' && t[0] != '"' && t[0] != '\'') {
+            for (std::size_t k = t.find(':'); k != std::string_view::npos; k = t.find(':', k + 1)) {
+                if (k + 1 != t.size() && t[k + 1] != ' ') continue;
+                line.key = t.substr(0, k);
+                t.remove_prefix(k + 1);
+                while (!t.empty() && t[0] == ' ') t.remove_prefix(1);
+                line.value = t;
+                break;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+bool RawNumber(std::string_view v, double& out) {
+    double d = 0.0;
+    if (!okay::detail::txt::ToDouble(v, d)) return false;
+    out = d;
+    return true;
+}
+
+std::int64_t RawInt(std::string_view v, std::int64_t d) {
+    std::int64_t n = 0;
+    if (v.empty() || v[0] == ' ' || v[0] == '+') return d;   // as written by Unity: no space, no plus sign
+    return numparse::ReadLong(v, n) == v.size() ? n : d;
+}
+
+std::string_view RawField(std::string_view flow, std::string_view name) {
+    if (flow.size() < 2 || flow.front() != '{' || flow.back() != '}' || name.empty()) return std::string_view();
+    flow = flow.substr(1, flow.size() - 2);
+    // The entries are split at the commas that are not inside a nested {...} or [...].
+    std::size_t start = 0;
+    int depth = 0;
+    for (std::size_t i = 0; i <= flow.size(); ++i) {
+        const char ch = i < flow.size() ? flow[i] : ',';
+        if (ch == '{' || ch == '[') ++depth;
+        else if (ch == '}' || ch == ']') --depth;
+        if (ch != ',' || depth > 0) continue;
+        std::string_view entry = flow.substr(start, i - start);
+        start = i + 1;
+        while (!entry.empty() && entry[0] == ' ') entry.remove_prefix(1);
+        if (entry.size() <= name.size() || entry.substr(0, name.size()) != name || entry[name.size()] != ':') continue;
+        entry.remove_prefix(name.size() + 1);
+        while (!entry.empty() && entry[0] == ' ') entry.remove_prefix(1);
+        while (!entry.empty() && entry.back() == ' ') entry.remove_suffix(1);
+        return entry;
+    }
+    return std::string_view();
+}
+
+std::size_t RawHex(std::string_view hex, std::uint8_t* out, std::size_t room) {
+    // The value of every character as a hex digit, 255 for one that is not: read once, then two lookups per byte.
+    static const struct Table {
+        std::uint8_t value[256];
+        Table() {
+            for (int ch = 0; ch < 256; ++ch) {
+                const int v = str::HexDigitValue(static_cast<char>(ch));
+                value[ch] = v < 0 ? std::uint8_t{255} : static_cast<std::uint8_t>(v);
+            }
+        }
+    } table;
+    std::size_t made = 0;
+    for (std::size_t i = 0; i + 1 < hex.size() && made < room; i += 2) {
+        const std::uint8_t hi = table.value[static_cast<unsigned char>(hex[i])];
+        const std::uint8_t lo = table.value[static_cast<unsigned char>(hex[i + 1])];
+        if (hi == 255 || lo == 255) break;
+        out[made++] = static_cast<std::uint8_t>((hi << 4) | lo);
+    }
+    return made;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Converter: the tables, and the loop that makes a file's objects
 // ---------------------------------------------------------------------------------------------------------------
 
 namespace {
-
-constexpr int kMaxTemplateDepth = 16;
 
 struct ConverterEntry {
     const char* className;   // the Unity class of the document ("MeshFilter")
@@ -658,6 +791,89 @@ const ScriptConverterEntry kScriptConverters[] = {
     {nullptr, nullptr},   // not a line of the table (the lookup skips it): an array must hold something. Leave it last.
 };
 
+// The steps of a whole-project import that run before its first scene is converted (see ProjectStep): what the
+// scenes need known first. Empty today. Grouped like kConverters; the steps run in the order of the lines.
+const ProjectStep kBeforeScenes[] = {
+    // UnityFilesMesh.cpp
+
+    // UnityFilesMaterial.cpp
+
+    // UnityFilesTexture.cpp
+
+    // UnityFilesLight.cpp
+
+    // UnityFilesEnvironment.cpp
+
+    // UnityFilesPhysics.cpp
+
+    // UnityFilesAudio.cpp
+
+    // UnityFilesText.cpp
+
+    // UnityFilesSkin.cpp
+
+    // UnityFilesAnim.cpp
+
+    // UnityFilesScripts.cpp
+
+    // UnityFilesTemplates.cpp
+
+    // UnityFilesWorld.cpp
+
+    // UnityFilesProject.cpp
+
+    // UnityFilesReport.cpp
+
+    nullptr,   // not a step (it is skipped): an array must hold something. Leave it last.
+};
+
+// The steps that run when every scene is converted and saved, before the files the import listed are copied: what no
+// scene places but the game still needs (templates and files that scripts load by name, the project's own settings).
+// Empty today. Grouped like kConverters; the steps run in the order of the lines.
+const ProjectStep kAfterScenes[] = {
+    // UnityFilesMesh.cpp
+
+    // UnityFilesMaterial.cpp
+
+    // UnityFilesTexture.cpp
+
+    // UnityFilesLight.cpp
+
+    // UnityFilesEnvironment.cpp
+
+    // UnityFilesPhysics.cpp
+
+    // UnityFilesAudio.cpp
+
+    // UnityFilesText.cpp
+
+    // UnityFilesSkin.cpp
+
+    // UnityFilesAnim.cpp
+
+    // UnityFilesScripts.cpp
+
+    // UnityFilesTemplates.cpp
+
+    // UnityFilesWorld.cpp
+
+    // UnityFilesProject.cpp
+
+    // UnityFilesReport.cpp
+
+    nullptr,   // not a step (it is skipped): an array must hold something. Leave it last.
+};
+
+// Runs one of the two tables above. What a step read from the project is let go after it, as after every scene.
+template <std::size_t N>
+void RunProjectSteps(Ctx& c, const ProjectStep (&steps)[N]) {
+    for (const ProjectStep step : steps) {
+        if (!step) continue;
+        step(c);
+        c.files.clear();
+    }
+}
+
 // Hands one part to its converter. One that has none leaves a line in the report.
 void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
     const std::string& k = d.className;
@@ -668,10 +884,7 @@ void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
                 if (e.convert(c, go, d, scriptClass)) ++c.report.components;
                 return;
             }
-        const std::string g = d.body["m_Script"]["guid"].Str();
-        const std::string p = (c.index && !g.empty()) ? c.index->PathOf(g) : std::string();
-        c.report.Note("C# script components, which use Unity's script API" +
-                      (p.empty() ? std::string() : ": " + fs::path(p).filename().string()));
+        if (ConvertOtherScript(c, go, d, scriptClass)) ++c.report.components;
         return;
     }
     for (const ConverterEntry& e : kConverters)
@@ -679,7 +892,7 @@ void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
             if (e.convert(c, go, d)) ++c.report.components;
             return;
         }
-    c.report.Note(k + " components");
+    if (ConvertOtherPart(c, go, d)) ++c.report.components;
 }
 
 // Run the jobs from `first` on, in the order they were added, then take them off the list.
@@ -691,129 +904,7 @@ void RunWaitingJobs(std::vector<std::function<void()>>& jobs, std::size_t first)
     jobs.resize(first);
 }
 
-bool ImportDocs(Ctx& c, const std::vector<Document>& docs, int depth, Made& made);
-
-// A template instance whose source is a model file (Unity places a model in a scene this way): the model comes in
-// through our own model readers as a tree of objects. Unity's ids for the parts inside a model are its own, so only the
-// changes to the model's top object are applied: Unity writes the instance's position, rotation and size (and its name)
-// first, against the top object, so the first target named by those is taken as the top.
-void ExpandModelInstance(Ctx& c, const Document& d, const std::string& path, Made& made,
-                         std::unordered_map<std::string, Made>& instances) {
-    bool ok = false;
-    GameObject* root = ImportModelScene(*c.scene, (fs::path(c.index->Root()) / path).string(), &ok);
-    if (!ok || !root) {
-        c.report.Note("a model placed in the scene that our readers could not read: " + path);
-        return;
-    }
-    UseAsset(c, path);
-    ++c.report.templates;
-    ++c.report.objects;
-    // The model's own pictures: a path the model reader left short is stored as one under the folder the import writes
-    // into, as ImportProject has always stored every short picture path of a finished scene.
-    for (MeshRenderer* mr : root->GetComponentsInChildren<MeshRenderer>(true)) {
-        mr->texture = OutPath(c, mr->texture);
-        mr->normalMap = OutPath(c, mr->normalMap);
-    }
-    // The model's own top transform is turned a half turn about Y to match Unity's import (see MirrorModelMesh), then
-    // the instance's own values are written over its position, rotation and size by the changes below.
-    Transform& t = *root->transform;
-    const Quat half(0.0f, 1.0f, 0.0f, 0.0f);   // 180 degrees about Y
-    Vec3 pos{0, 0, 0}, scale{1, 1, 1};
-    float rx = 0, ry = 0, rz = 0, rw = 1;   // in Unity's space, as written
-    std::string rootTransform, rootObject;
-    bool anyOther = false;
-    const Node& mod = d.body["m_Modification"];
-    for (const Node& m : mod["m_Modifications"].seq) {
-        const std::string target = Id(m["target"]);
-        const std::string p = m["propertyPath"].Str();
-        const float f = (float)m["value"].Num(0);
-        const bool trs = p.rfind("m_LocalPosition.", 0) == 0 || p.rfind("m_LocalRotation.", 0) == 0 ||
-                         p.rfind("m_LocalScale.", 0) == 0;
-        if (trs && rootTransform.empty()) rootTransform = target;
-        if (p == "m_Name" && rootObject.empty()) rootObject = target;
-        if (trs && target == rootTransform) {
-            if (p == "m_LocalPosition.x") pos.x = f;
-            else if (p == "m_LocalPosition.y") pos.y = f;
-            else if (p == "m_LocalPosition.z") pos.z = -f;
-            else if (p == "m_LocalRotation.x") rx = f;
-            else if (p == "m_LocalRotation.y") ry = f;
-            else if (p == "m_LocalRotation.z") rz = f;
-            else if (p == "m_LocalRotation.w") rw = f;
-            else if (p == "m_LocalScale.x") scale.x = f;
-            else if (p == "m_LocalScale.y") scale.y = f;
-            else if (p == "m_LocalScale.z") scale.z = f;
-        } else if (p == "m_Name" && target == rootObject) {
-            root->name = m["value"].Str();
-        } else if (p == "m_IsActive" && target == rootObject) {
-            root->active = f != 0.0f;
-        } else if (p.rfind("m_LocalEulerAnglesHint", 0) != 0 && p != "m_RootOrder") {
-            anyOther = true;
-        }
-    }
-    t.localPosition = pos;
-    t.localRotation = (Quat(-rx, -ry, rz, rw).Normalized() * half).Normalized();
-    t.localScale = scale;
-    if (anyOther) c.report.Note("changes to parts inside a placed model (only its top object's changes are applied)");
-    Made inner;
-    inner.roots.push_back(root);
-    if (!rootTransform.empty()) inner.byId[rootTransform] = root;
-    if (!rootObject.empty()) inner.byId[rootObject] = root;
-    for (GameObject* g : inner.roots) made.roots.push_back(g);
-    instances[d.fileId] = std::move(inner);
-}
-
-// Expand one template instance (PrefabInstance): import the template's file, then apply the scene's changes.
-void ExpandInstance(Ctx& c, const Document& d, int depth, Made& made,
-                    std::unordered_map<std::string, Made>& instances) {
-    const Node& mod = d.body["m_Modification"];
-    const std::string guid = d.body["m_SourcePrefab"]["guid"].Str();
-    const std::string path = c.index ? c.index->PathOf(guid) : std::string();
-    std::string text;
-    std::vector<Document> docs;
-    if (depth >= kMaxTemplateDepth) { c.report.Note("templates nested too deep"); return; }
-    const std::string ext = str::LowerAscii(fs::path(path).extension().string());
-    if (!path.empty() && ext != ".prefab" && IsModelFile(ext)) {
-        ExpandModelInstance(c, d, path, made, instances);
-        return;
-    }
-    if (path.empty() || !c.index->ReadText(path, text) || !ReadDocuments(text, docs)) {
-        c.report.Note("a template instance whose template file was not found" + (path.empty() ? "" : ": " + path));
-        return;
-    }
-    Made inner;
-    if (!ImportDocs(c, docs, depth + 1, inner)) return;
-    ++c.report.templates;
-    // The changes the scene made to the template's objects, by property path.
-    for (const Node& m : mod["m_Modifications"].seq) {
-        auto it = inner.byId.find(Id(m["target"]));
-        if (it == inner.byId.end()) continue;
-        GameObject& go = *it->second;
-        Transform& t = *go.transform;
-        const std::string p = m["propertyPath"].Str();
-        const Node& v = m["value"];
-        const float f = (float)v.Num(0);
-        if (p == "m_Name") go.name = v.Str();
-        else if (p == "m_IsActive") go.active = f != 0.0f;
-        else if (p == "m_LocalPosition.x") t.localPosition.x = f;
-        else if (p == "m_LocalPosition.y") t.localPosition.y = f;
-        else if (p == "m_LocalPosition.z") t.localPosition.z = -f;
-        else if (p == "m_LocalRotation.x") t.localRotation.x = -f;
-        else if (p == "m_LocalRotation.y") t.localRotation.y = -f;
-        else if (p == "m_LocalRotation.z") t.localRotation.z = f;
-        else if (p == "m_LocalRotation.w") t.localRotation.w = f;
-        else if (p == "m_LocalScale.x") t.localScale.x = f;
-        else if (p == "m_LocalScale.y") t.localScale.y = f;
-        else if (p == "m_LocalScale.z") t.localScale.z = f;
-        else if (p.rfind("m_LocalEulerAnglesHint", 0) == 0 || p == "m_RootOrder") continue;   // editor-only hints
-        else c.report.Note("changes to template properties other than name, on/off and position, rotation, size");
-    }
-    for (GameObject* g : inner.roots) g->transform->localRotation = g->transform->localRotation.Normalized();
-    if (!mod["m_RemovedComponents"].seq.empty() || !mod["m_RemovedGameObjects"].seq.empty())
-        c.report.Note("parts removed from a template instance (they are kept)");
-    // Parent: the instance hangs under m_TransformParent (resolved by the caller once every object exists).
-    for (GameObject* g : inner.roots) made.roots.push_back(g);
-    instances[d.fileId] = std::move(inner);
-}
+}  // namespace
 
 // Make the objects of one file (a scene or a template) with their parts, and parent them. `made` gets its objects by
 // file id and its top-level objects.
@@ -931,6 +1022,11 @@ bool ImportDocs(Ctx& c, const std::vector<Document>& docs, int depth, Made& made
     return true;
 }
 
+namespace {
+
+void RunBeforeScenes(Ctx& c) { RunProjectSteps(c, kBeforeScenes); }
+void RunAfterScenes(Ctx& c) { RunProjectSteps(c, kAfterScenes); }
+
 }  // namespace
 
 std::vector<GameObject*> ImportInto(Ctx& c, Scene& scene, const std::string& text, std::string* error) {
@@ -1031,6 +1127,7 @@ int ImportProject(const std::string& unityRoot, const std::string& outDir, Repor
     };
     std::error_code ec;
     int written = 0;
+    detail::RunBeforeScenes(c);
     for (const fs::path& s : SceneFiles(unityRoot)) {
         std::string text, why;
         const std::string rel = fs::relative(s, unityRoot, ec).generic_string();
@@ -1049,7 +1146,9 @@ int ImportProject(const std::string& unityRoot, const std::string& outDir, Repor
             continue;
         }
         ++written;
+        c.scenesDone.push_back({rel, SceneTarget(s, unityRoot)});
     }
+    detail::RunAfterScenes(c);
     for (const std::string& a : rep.assets) {
         const fs::path to = fs::path(outDir) / a;
         fs::create_directories(to.parent_path(), ec);

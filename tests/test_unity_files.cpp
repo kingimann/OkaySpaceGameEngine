@@ -16,10 +16,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 
 using namespace okay;
 namespace uf = okay::unityfiles;
@@ -905,8 +908,161 @@ static void TestShared() {
     }
 }
 
+// The second reader, for big files (meshes, pictures, clips): documents and lines as views into the text, numbers and
+// hex digits read straight from it, and an area's own state for the length of an import.
+static void TestBigFiles() {
+    RUN_SUITE("big files: documents and lines without a value tree, hex, an area's own state");
+    using namespace okay::unityfiles::detail;
+    const std::string text =
+        "%YAML 1.1\n"
+        "%TAG !u! tag:unity3d.com,2011:\n"
+        "--- !u!43 &4300000\n"
+        "Mesh:\n"
+        "  m_Name: Quad one\n"
+        "  serializedVersion: 12\n"
+        "  m_SubMeshes:\n"
+        "  - serializedVersion: 2\r\n"
+        "    firstByte: 0\n"
+        "    indexCount: 6\n"
+        "  - serializedVersion: 2\n"
+        "    firstByte: 12\n"
+        "\n"
+        "  m_LocalAABB:\n"
+        "    m_Center: {x: 0.5, y: -2, z: 1e-3}\n"
+        "  m_Shapes:\n"
+        "    vertices:\n"
+        "    - {x: 1, y: 2, z: 3}\n"
+        "    - 12\n"
+        "    -\n"
+        "  m_IndexBuffer: 000001000200y\n"
+        "  image data: 4\n"
+        "  _typelessdata: 0A0b0C0d\n"
+        "  m_Note: \"a: b\"\n"
+        "--- !u!21 &-8421505046046046046 stripped\n"
+        "Material:\n"
+        "  m_Name: Two\n"
+        "--- !u!1 &7\n"
+        "--- !u!4 &8\n"
+        "Transform:\n"
+        "  m_Father: {fileID: 0}";   // no line break at the end of the file
+
+    const std::vector<RawDocument> docs = SplitRaw(text);
+    CHECK(docs.size() == 4);
+    if (docs.size() == 4) {
+        CHECK(docs[0].classId == 43 && docs[0].fileId == "4300000" && !docs[0].stripped && docs[0].className == "Mesh");
+        CHECK(docs[1].classId == 21 && docs[1].fileId == "-8421505046046046046" && docs[1].stripped);
+        CHECK(docs[1].className == "Material");
+        CHECK(text.substr(docs[1].begin, docs[1].end - docs[1].begin) == "  m_Name: Two\n");
+        // A document with no lines at all: no class, nothing to walk.
+        CHECK(docs[2].classId == 1 && docs[2].fileId == "7" && docs[2].className.empty() && docs[2].begin == docs[2].end);
+        CHECK(docs[3].className == "Transform" && docs[3].end == text.size());
+
+        // The lines of the mesh: keys, values, indents, list items; the blank line is skipped, \r\n is taken.
+        struct Want { int indent; bool item; const char* key; const char* value; };
+        const Want want[] = {
+            {2, false, "m_Name", "Quad one"},
+            {2, false, "serializedVersion", "12"},
+            {2, false, "m_SubMeshes", ""},
+            {4, true, "serializedVersion", "2"},
+            {4, false, "firstByte", "0"},
+            {4, false, "indexCount", "6"},
+            {4, true, "serializedVersion", "2"},
+            {4, false, "firstByte", "12"},
+            {2, false, "m_LocalAABB", ""},
+            {4, false, "m_Center", "{x: 0.5, y: -2, z: 1e-3}"},
+            {2, false, "m_Shapes", ""},
+            {4, false, "vertices", ""},
+            {6, true, "", "{x: 1, y: 2, z: 3}"},
+            {6, true, "", "12"},
+            {5, true, "", ""},
+            {2, false, "m_IndexBuffer", "000001000200y"},
+            {2, false, "image data", "4"},
+            {2, false, "_typelessdata", "0A0b0C0d"},
+            {2, false, "m_Note", "\"a: b\""},
+        };
+        RawLines lines(text, docs[0]);
+        RawLine line;
+        std::size_t n = 0;
+        bool same = true;
+        std::size_t afterSubMeshes = 0;
+        while (lines.Next(line)) {
+            if (n < std::size(want)) {
+                const Want& w = want[n];
+                if (line.indent != w.indent || line.item != w.item || line.key != w.key || line.value != w.value) {
+                    same = false;
+                    std::printf("  line %zu: indent %d item %d key '%.*s' value '%.*s'\n", n, line.indent, (int)line.item,
+                                (int)line.key.size(), line.key.data(), (int)line.value.size(), line.value.data());
+                }
+            }
+            if (line.key == "m_SubMeshes") afterSubMeshes = lines.Position();
+            ++n;
+        }
+        CHECK(n == std::size(want));
+        CHECK(same);
+        // A reader can come back to a place it passed: the lines from there to the end of the document.
+        RawLines again(text, afterSubMeshes, docs[0].end);
+        CHECK(again.Next(line) && line.item && line.key == "serializedVersion" && line.indent == 4);
+        // The last document ends with the text, with no line break.
+        RawLines last(text, docs[3]);
+        CHECK(last.Next(line) && line.key == "m_Father" && line.value == "{fileID: 0}");
+        CHECK(!last.Next(line));
+    }
+    CHECK(SplitRaw("no documents here\n").empty());
+    CHECK(SplitRaw("").empty());
+
+    // Numbers: the whole text or nothing.
+    double d = 7.0;
+    CHECK(RawNumber("0.5", d) && d == 0.5);
+    CHECK(RawNumber("-2", d) && d == -2.0);
+    CHECK(RawNumber("1e-3", d) && std::fabs(d - 0.001) < 1e-12);
+    d = 7.0;
+    CHECK(!RawNumber("", d) && !RawNumber("1.5x", d) && !RawNumber("abc", d) && d == 7.0);
+    CHECK(RawInt("4300000") == 4300000);
+    CHECK(RawInt("-8421505046046046046") == -8421505046046046046LL);   // a file id needs all 64 bits
+    CHECK(RawInt("12y", 5) == 5 && RawInt("", 5) == 5 && RawInt(" 3", 5) == 5 && RawInt("1.5", 5) == 5);
+
+    // One entry of a one-line mapping.
+    CHECK(RawField("{x: 0.5, y: -2, z: 1e-3}", "y") == "-2");
+    CHECK(RawField("{x: 0.5, y: -2, z: 1e-3}", "z") == "1e-3");
+    CHECK(RawField("{x: 0.5, y: -2, z: 1e-3}", "x") == "0.5");
+    CHECK(RawField("{x: 0.5, y: -2}", "w").empty());
+    CHECK(RawField("{xy: 1, y: 2}", "y") == "2");               // a longer name that starts the same is not it
+    CHECK(RawField("{a: {x: 1, y: 2}, y: 9}", "y") == "9");     // an entry of a nested mapping is not it
+    CHECK(RawField("{a: {x: 1, y: 2}, y: 9}", "a") == "{x: 1, y: 2}");
+    CHECK(RawField("{fileID: 0}", "fileID") == "0");
+    CHECK(RawField("x: 1", "x").empty() && RawField("{}", "x").empty() && RawField("", "x").empty());
+
+    // Hex digits to bytes: both letter cases, a stray last letter, an odd digit, and no more than there is room for.
+    std::uint8_t bytes[8] = {0};
+    CHECK(RawHex("0A0b0C0d", bytes, 8) == 4 && bytes[0] == 0x0A && bytes[1] == 0x0B && bytes[2] == 0x0C && bytes[3] == 0x0D);
+    CHECK(RawHex("000001000200y", bytes, 8) == 6 && bytes[2] == 1 && bytes[4] == 2);
+    CHECK(RawHex("ffF", bytes, 8) == 1 && bytes[0] == 0xFF);
+    CHECK(RawHex("0102030405", bytes, 2) == 2 && bytes[0] == 1 && bytes[1] == 2);
+    CHECK(RawHex("", bytes, 8) == 0 && RawHex("zz", bytes, 8) == 0);
+
+    // An area's own state: made on first use, the same one after that, and gone with the import.
+    struct Counted {
+        int uses = 0;
+        std::shared_ptr<int> alive = std::make_shared<int>(1);
+    };
+    std::weak_ptr<int> watch;
+    {
+        uf::Report report;
+        Ctx c(nullptr, report);
+        CHECK(!c.meshState);
+        Counted& first = State<Counted>(c.meshState);
+        ++first.uses;
+        watch = first.alive;
+        CHECK(&State<Counted>(c.meshState) == &first && State<Counted>(c.meshState).uses == 1);
+        CHECK(!c.textureState);   // one area's state is not another's
+        CHECK(!watch.expired());
+    }
+    CHECK(watch.expired());
+}
+
 int main() {
     TestYaml();
+    TestBigFiles();
     TestScene();
     TestMissing();
     TestSettings();

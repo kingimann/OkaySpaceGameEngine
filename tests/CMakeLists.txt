@@ -4245,10 +4245,19 @@ add_test(NAME scene_diff COMMAND test_scene_diff)
 add_executable(test_scene_merge test_scene_merge.cpp)
 target_link_libraries(test_scene_merge PRIVATE okay::engine)
 add_test(NAME scene_merge COMMAND test_scene_merge)
-# Unity project import (okay/Scene/UnityFiles.hpp): the YAML reader, every converted component, templates, the Z mirror.
-add_executable(test_unity_files test_unity_files.cpp)
-target_link_libraries(test_unity_files PRIVATE okay::engine)
-add_test(NAME unity_files COMMAND test_unity_files)
+# Unity project import (okay/Scene/UnityFiles.hpp). test_unity_files.cpp checks the core (the YAML reader, the first
+# converters, templates, the Z mirror); each area of the importer (engine/src/Scene/UnityFiles<Area>.cpp) has a test
+# file of its own, test_unity_<area>.cpp. They are found by name, so a new area's test needs no line here: the test
+# test_unity_mesh.cpp becomes the program test_unity_mesh and the test "unity_mesh".
+file(GLOB _unity_tests CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/test_unity_*.cpp)
+list(SORT _unity_tests)
+foreach(_unity_src ${_unity_tests})
+    get_filename_component(_unity_prog ${_unity_src} NAME_WE)
+    string(REGEX REPLACE "^test_" "" _unity_case ${_unity_prog})
+    add_executable(${_unity_prog} ${_unity_src})
+    target_link_libraries(${_unity_prog} PRIVATE okay::engine)
+    add_test(NAME ${_unity_case} COMMAND ${_unity_prog})
+endforeach()
 # Project cloud sync's scene merge hook (okay::projectsync::SceneMergeHook) on the engine's real SceneMerge: a clean merge is
 # taken, a clash is refused (then the sync keeps both copies).
 add_executable(test_mobile_backend_scene test_mobile_backend_scene.cpp)

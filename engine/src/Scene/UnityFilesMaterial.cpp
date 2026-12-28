@@ -57,9 +57,8 @@ const Material& LoadMaterial(Ctx& c, const Node& ref) {
         m.color = Col(base.IsNull() ? Prop(colors, "_Color") : base);
         auto tex = [&](std::initializer_list<const char*> names) {
             for (const char* n : names) {
-                const std::string g = Prop(texs, n)["m_Texture"]["guid"].Str();
-                const std::string p = g.empty() ? std::string() : c.index->PathOf(g);
-                if (!p.empty()) { UseAsset(c, p); return p; }
+                const std::string p = TexturePath(c, Prop(texs, n)["m_Texture"]);
+                if (!p.empty()) return p;
             }
             return std::string();
         };

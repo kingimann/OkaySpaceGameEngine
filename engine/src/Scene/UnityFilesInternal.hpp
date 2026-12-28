@@ -9,11 +9,14 @@
 //
 // It is laid out in SECTIONS, one per source file, each under a banner. Add your lines under the banner of the file
 // you work in and nowhere else, and keep the blank line that ends each section: then work on different areas merges
-// without conflicts. The two tables in UnityFiles.cpp (kConverters, kScriptConverters) are grouped the same way.
+// without conflicts. The tables in UnityFiles.cpp (kConverters, kScriptConverters, and the steps of a whole-project
+// import, kBeforeScenes and kAfterScenes) are grouped the same way.
 //
 // To convert one more kind of part: declare its converter under your banner here, define it in your file, and add
 // one line to the table in UnityFiles.cpp, under your file's comment line there. A source file that is new also gets
-// its line in engine/CMakeLists.txt, under the comment that names it there.
+// its line in engine/CMakeLists.txt, under the comment that names it there. What an area must remember for a whole
+// import goes in a struct of its own in its own source file, reached through its slot in Ctx (State<T>). A test of
+// an area is a file of its own, tests/test_unity_<area>.cpp: tests/CMakeLists.txt finds it by that name.
 
 #include "okay/Scene/UnityFiles.hpp"
 
@@ -23,10 +26,13 @@
 #include "okay/Math/Vec3.hpp"
 #include "okay/Scene/GameObject.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -58,6 +64,9 @@ namespace okay::unityfiles::detail {
 // The guids Unity writes for what it has built in.
 inline constexpr const char* kBuiltinMeshGuid = "0000000000000000e000000000000000";    // its own shapes (Cube ...)
 inline constexpr const char* kBuiltinExtraGuid = "0000000000000000f000000000000000";   // default material, etc.
+
+/// How deep templates may be placed inside templates before the import gives up on one.
+inline constexpr int kMaxTemplateDepth = 16;
 
 /// The file id of a reference `{fileID: N, guid: G, type: T}`, as text (ids are 64-bit and may be negative).
 std::string Id(const Node& ref);
@@ -115,8 +124,9 @@ struct FileScope {
 
 /// One import: what the converters share. ImportText makes one for its text. ImportProject makes ONE for all the
 /// scenes of a project, so what was read or made for one scene is there for the next. An area keeps what it needs for
-/// a whole import in `files` and `written` where it can: a new member here is a line every area shares, so two areas
-/// that add one at the same time have to be merged by hand.
+/// a whole import in its own state slot (see the slots at the end, and State<T>), and the files it has made in
+/// `written`: a new member anywhere else here is a line every area shares, so two areas that add one at the same
+/// time have to be merged by hand.
 struct Ctx {
     Ctx(const ProjectIndex* projectIndex, Report& importReport) : index(projectIndex), report(importReport) {}
     Ctx(const Ctx&) = delete;   // the jobs below keep a reference to their Ctx
@@ -154,7 +164,43 @@ struct Ctx {
     /// The files already made through writeFile: a key the maker chooses (for example guid + ":" + fileID) -> the
     /// relative path written, so a second scene does not make the same file again.
     std::unordered_map<std::string, std::string> written;
+
+    /// The scenes a whole-project import has converted and saved so far, in the order they were done (ImportProject
+    /// only; empty in ImportText).
+    struct SceneDone {
+        std::string from;   ///< the Unity scene, relative to the Unity project ("Assets/Levels/One.unity")
+        std::string to;     ///< our scene, relative to outDir ("Assets/Levels/One.okayscene")
+    };
+    std::vector<SceneDone> scenesDone;
+
+    // What an area remembers for the length of one import (what it has read or made already): a struct of its own,
+    // defined in its own source file and reached with State<T>(c.<area>State). One slot per source file, so two areas
+    // never add a member at the same place. It lives as long as the Ctx: for ImportProject, across all the scenes. Do
+    // not keep a pointer from Docs or FindDoc in it (c.files is emptied after every scene); keep a copy.
+    std::shared_ptr<void> meshState;          // UnityFilesMesh.cpp
+    std::shared_ptr<void> materialState;      // UnityFilesMaterial.cpp
+    std::shared_ptr<void> textureState;       // UnityFilesTexture.cpp
+    std::shared_ptr<void> lightState;         // UnityFilesLight.cpp
+    std::shared_ptr<void> environmentState;   // UnityFilesEnvironment.cpp
+    std::shared_ptr<void> physicsState;       // UnityFilesPhysics.cpp
+    std::shared_ptr<void> audioState;         // UnityFilesAudio.cpp
+    std::shared_ptr<void> textState;          // UnityFilesText.cpp
+    std::shared_ptr<void> skinState;          // UnityFilesSkin.cpp
+    std::shared_ptr<void> animState;          // UnityFilesAnim.cpp
+    std::shared_ptr<void> scriptsState;       // UnityFilesScripts.cpp
+    std::shared_ptr<void> templatesState;     // UnityFilesTemplates.cpp
+    std::shared_ptr<void> worldState;         // UnityFilesWorld.cpp
+    std::shared_ptr<void> projectState;       // UnityFilesProject.cpp
+    std::shared_ptr<void> reportState;        // UnityFilesReport.cpp
 };
+
+/// The struct an area keeps in its slot of Ctx, made the first time it is asked for:
+/// `MeshState& s = State<MeshState>(c.meshState);`. Always ask one slot for the same type.
+template <class T>
+T& State(std::shared_ptr<void>& slot) {
+    if (!slot) slot = std::make_shared<T>();
+    return *static_cast<T*>(slot.get());
+}
 
 /// List a project file the import uses (a path relative to the Unity project), so ImportProject copies it. Each file
 /// is listed once per import, however often it is used.
@@ -202,6 +248,69 @@ using ScriptConverter = bool (*)(Ctx& c, GameObject& go, const Document& d, cons
 /// order; empty with `error` when the text is not a Unity text file.
 std::vector<GameObject*> ImportInto(Ctx& c, Scene& scene, const std::string& text, std::string* error);
 
+/// Make the objects of one file (the documents of a scene or a template) with their parts, and parent them: `made`
+/// gets its objects by file id and its top-level objects. c.scene must be set (ImportInto does it; a project step that
+/// converts a file on its own sets and clears it itself). `depth` is 0 for the file that was asked for, and one more
+/// for every template placed inside it. It makes this file the current one (c.file) for the time of the call and
+/// runs its c.afterFile jobs; it does not run c.atEnd.
+bool ImportDocs(Ctx& c, const std::vector<Document>& docs, int depth, Made& made);
+
+/// A step of a whole-project import (ImportProject only: ImportText runs none). kBeforeScenes steps run before the
+/// first scene is converted, kAfterScenes steps when every scene is saved and before the listed files are copied, each
+/// table in its own order. A step may read any project file (c.index), write files (c.writeFile), list files to copy
+/// (UseAsset) and add to the report. c.scene is null: a step that makes objects fills a Scene of its own. c.files is
+/// emptied after every step.
+using ProjectStep = void (*)(Ctx& c);
+
+// Big files (meshes, pictures, clips) are read without building a Node tree: a megabyte line of hex digits or a
+// million keys would be copied many times over on the way into one. SplitRaw finds the documents of a text, RawLines
+// walks the lines of one, and the helpers below read values straight out of the text. Everything is a view into the
+// text given to SplitRaw, which has to outlive it. (Small files go through ReadDocuments / Docs as before.)
+
+/// One document of a Unity text file: `--- !u!<classId> &<fileId> [stripped]`, then `ClassName:`, then its lines.
+struct RawDocument {
+    int classId = 0;
+    std::string_view fileId;       ///< as written: ids are 64-bit and may be negative
+    bool stripped = false;
+    std::string_view className;    ///< "Mesh" (empty when the document has no lines)
+    std::size_t begin = 0;         ///< its lines, after the `ClassName:` line: text[begin, end)
+    std::size_t end = 0;
+};
+/// The documents of `text`, in file order. Only the start of each line is looked at, so megabyte lines cost a search
+/// for their end and nothing more. Empty when the text has no `--- ` line.
+std::vector<RawDocument> SplitRaw(const std::string& text);
+
+/// One line of a document.
+struct RawLine {
+    int indent = 0;           ///< the column its key (or its value, when it has no key) starts at, a `- ` skipped
+    bool item = false;        ///< it starts a list item (`- key: value`, `- value`, or a bare `-`)
+    std::string_view key;     ///< "m_VertexCount", "image data"; empty for an item with no key (`- 12`, `- {x: 1}`)
+    std::string_view value;   ///< the text after `key: `, spaces trimmed; empty when the value is on the lines below
+};
+/// Walks the lines of one document (blank lines are skipped). The keys of one mapping all have the same indent, the
+/// first of a list item included, so a reader follows the nesting by comparing indents.
+struct RawLines {
+    RawLines(const std::string& text, const RawDocument& d) : m_text(&text), m_pos(d.begin), m_end(d.end) {}
+    RawLines(const std::string& text, std::size_t begin, std::size_t end) : m_text(&text), m_pos(begin), m_end(end) {}
+    bool Next(RawLine& line);
+    std::size_t Position() const { return m_pos; }   ///< where the next line starts (to come back to with the 2nd form)
+
+private:
+    const std::string* m_text;
+    std::size_t m_pos, m_end;
+};
+
+/// A number: the whole of `v` (a plain decimal, or one with an exponent). False for anything else, `out` unchanged.
+bool RawNumber(std::string_view v, double& out);
+/// A whole number, sign allowed, the whole of `v`; `d` for anything else. Ids need all 64 bits, so no double is used.
+std::int64_t RawInt(std::string_view v, std::int64_t d = 0);
+/// The text of one entry of a one-line mapping: RawField("{x: 1, y: -2}", "y") is "-2", and a nested `{...}` comes
+/// back whole. Empty when `flow` is not such a mapping or has no such entry.
+std::string_view RawField(std::string_view flow, std::string_view name);
+/// Hex digits to bytes: writes at most `room` bytes to `out` and returns how many. Stops at the first character
+/// that is not a hex digit (Unity ends some of these lines with a stray letter) and at an odd last digit.
+std::size_t RawHex(std::string_view hex, std::uint8_t* out, std::size_t room);
+
 // ---------------------------------------------------------------------------------------------------------------
 // UnityFilesMesh.cpp: the MeshFilter part (Unity's built-in shapes, meshes taken from model files).
 // ---------------------------------------------------------------------------------------------------------------
@@ -219,8 +328,13 @@ const Material& LoadMaterial(Ctx& c, const Node& ref);
 bool ConvertMeshRenderer(Ctx& c, GameObject& go, const Document& d);
 
 // ---------------------------------------------------------------------------------------------------------------
-// UnityFilesTexture.cpp: pictures stored in Unity .asset files.
+// UnityFilesTexture.cpp: the pictures a material names (picture files, and pictures stored in Unity .asset files).
 // ---------------------------------------------------------------------------------------------------------------
+
+/// The picture a texture reference `{fileID, guid}` names, as a relative path to store through OutPath. A picture
+/// file of the project (.png, .jpg ...) is listed to be copied (UseAsset). Empty when the reference is empty or names
+/// nothing we can use.
+std::string TexturePath(Ctx& c, const Node& ref);
 
 // ---------------------------------------------------------------------------------------------------------------
 // UnityFilesLight.cpp: the Light part.
@@ -266,12 +380,24 @@ bool ConvertAudioSource(Ctx& c, GameObject& go, const Document& d);
 // ---------------------------------------------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------------------------------------------
-// UnityFilesScripts.cpp: script parts and their data.
+// UnityFilesScripts.cpp: script parts and their data, and the parts no converter takes.
 // ---------------------------------------------------------------------------------------------------------------
 
+/// A script part (a MonoBehaviour document) that no line of kScriptConverters takes: the game's own scripts, and
+/// library scripts nothing converts yet. `scriptClass` is what ScriptClass gives (empty when unknown).
+bool ConvertOtherScript(Ctx& c, GameObject& go, const Document& d, const std::string& scriptClass);
+/// A part of a Unity class that no line of kConverters takes.
+bool ConvertOtherPart(Ctx& c, GameObject& go, const Document& d);
+
 // ---------------------------------------------------------------------------------------------------------------
-// UnityFilesTemplates.cpp: templates saved as files.
+// UnityFilesTemplates.cpp: templates (prefabs) placed in a file, and templates saved as files.
 // ---------------------------------------------------------------------------------------------------------------
+
+/// Expands one placed template (the PrefabInstance document `d` of the file being converted): makes the template's
+/// objects with the changes this file made to them, adds its top objects to `made.roots`, and keeps what it made by
+/// the template's own file ids in `instances[d.fileId]` (ImportDocs resolves the stand-ins and the parent from that).
+/// A template whose source is a model file comes in through our model readers. `depth` is that of the placing file.
+void ExpandInstance(Ctx& c, const Document& d, int depth, Made& made, std::unordered_map<std::string, Made>& instances);
 
 // ---------------------------------------------------------------------------------------------------------------
 // UnityFilesWorld.cpp: streamed world cells.

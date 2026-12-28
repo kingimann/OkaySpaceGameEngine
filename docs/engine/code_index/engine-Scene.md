@@ -2,7 +2,7 @@
 
 # Code index: engine-Scene
 
-Back to the [code index](../code_index.md). 34 headers, 226 names.
+Back to the [code index](../code_index.md). 34 headers, 227 names.
 
 ## `engine/include/okay/Scene/ClearSpawn.hpp`
 
@@ -261,6 +261,7 @@ Back to the [code index](../code_index.md). 34 headers, 226 names.
 - `ReadDocuments` function, line 55: Split a Unity text file into its documents. False (and 'error') if it is not one (no '%YAML'/'--- !u!' header).
 - `ProjectIndex` class, line 58: The guid -> file map of a Unity project, read from its '.meta' files.
 - `Report` struct, line 79: What an import made and what it could not convert, in plain words (one line per kind of thing).
+- `ScenesReplacedBy` function, line 109: The scenes already in 'outDir' that ImportProject would write over (relative paths), so a person can be asked first.
 
 ## `engine/include/okay/Scene/VehicleBuilder.hpp`
 

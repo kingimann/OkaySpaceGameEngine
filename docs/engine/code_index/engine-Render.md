@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 82 headers, 818 names.
+Back to the [code index](../code_index.md). 82 headers, 819 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -229,8 +229,9 @@ Back to the [code index](../code_index.md). 82 headers, 818 names.
 
 - `LightingPresetInfo` struct, line 26
 - `LightingPresetList` function, line 28
-- `ApplyDefaultSceneLighting` function, line 100: The sun, sky and look a new 3D scene starts with (the editor's File > New 3D Scene; the renderer tests draw the same).
-- `ApplyLightingPreset` function, line 134: Apply the preset called 'name' (one of LightingPresetList). Returns false for an unknown name and changes nothing.
+- `ApplyDefaultSky` function, line 95: The default sky and the ambient light it gives: a new 3D scene's, and an imported Unity scene's that used its default sky.
+- `ApplyDefaultSceneLighting` function, line 117: The sun, sky and look a new 3D scene starts with (the editor's File > New 3D Scene; the renderer tests draw the same).
+- `ApplyLightingPreset` function, line 140: Apply the preset called 'name' (one of LightingPresetList). Returns false for an unknown name and changes nothing.
 
 ## `engine/include/okay/Render/LocalShadowMath.hpp`
 

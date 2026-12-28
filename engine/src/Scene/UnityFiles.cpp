@@ -1,24 +1,24 @@
 // Unity project import (see okay/Scene/UnityFiles.hpp for what it reads and what it was written from).
 //
+// This file is the core: the reader of Unity's text files, the project index, the report, and the loop that makes
+// the objects of a scene or template and hands each of their parts to its converter. The converters are in one
+// source file per area (UnityFiles<Area>.cpp: the two tables below name them); what they share is declared in
+// UnityFilesInternal.hpp.
+//
 // Written from: the YAML 1.1 specification (block mappings and sequences by indentation, flow `{}` / `[]`
 // collections, plain and quoted scalars) and the observable layout of Unity's text asset files (one document
-// per object, `--- !u!<class id> &<file id>`, references `{fileID, guid, type}`, guids in `.meta` files).
-// The built-in mesh ids (10202 Cube ...) and the sizes of those shapes are facts about the files, checked by
-// the tests. No Unity code or tool was used.
+// per object, `--- !u!<class id> &<file id>`, references `{fileID, guid, type}`, guids in `.meta` files, the
+// `m_Component` list of an object, the `m_EditorClassIdentifier` of a script part). No Unity code or tool was used.
 
 #include "okay/Scene/UnityFiles.hpp"
 
-#include "okay/Components/AudioSource.hpp"
-#include "okay/Components/Camera.hpp"
-#include "okay/Components/Light.hpp"
+#include "UnityFilesInternal.hpp"
+
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Core/FileCopy.hpp"
+#include "okay/Core/PathSafety.hpp"
 #include "okay/Core/StringUtil.hpp"
-#include "okay/Physics/Collider3D.hpp"
-#include "okay/Physics/Rigidbody3D.hpp"
-#include "okay/Render/LightingPresets.hpp"
 #include "okay/Render/ModelImport.hpp"
-#include "okay/Render/Mesh.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
@@ -427,14 +427,10 @@ std::string Report::Summary() const {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Converter
+// Converter: what the area files share (declared in UnityFilesInternal.hpp)
 // ---------------------------------------------------------------------------------------------------------------
 
-namespace {
-
-constexpr const char* kBuiltinMeshGuid = "0000000000000000e000000000000000";
-constexpr const char* kBuiltinExtraGuid = "0000000000000000f000000000000000";   // default material, etc.
-constexpr int kMaxTemplateDepth = 16;
+namespace detail {
 
 std::string Id(const Node& ref) { return ref["fileID"].Str(); }
 bool IsZero(const std::string& id) { return id.empty() || id == "0"; }
@@ -442,7 +438,7 @@ bool IsZero(const std::string& id) { return id.empty() || id == "0"; }
 // Unity is left-handed (its camera looks down +Z); ours is right-handed (camera down -Z). Mirroring Z keeps
 // what is on screen the same: position z negates, and a rotation (x, y, z, w) becomes (-x, -y, z, w).
 Vec3 Pos(const Node& v) { return Vec3{(float)v["x"].Num(), (float)v["y"].Num(), -(float)v["z"].Num()}; }
-Vec3 Size(const Node& v, float d = 1.0f) {
+Vec3 Size(const Node& v, float d) {
     return Vec3{(float)v["x"].Num(d), (float)v["y"].Num(d), (float)v["z"].Num(d)};
 }
 Quat Rot(const Node& v) {
@@ -451,7 +447,7 @@ Quat Rot(const Node& v) {
 Color Col(const Node& v) {
     return Color((float)v["r"].Num(1), (float)v["g"].Num(1), (float)v["b"].Num(1), (float)v["a"].Num(1));
 }
-bool On(const Node& v, bool d = true) { return v.IsNull() ? d : v.Num(d ? 1 : 0) != 0.0; }
+bool On(const Node& v, bool d) { return v.IsNull() ? d : v.Num(d ? 1 : 0) != 0.0; }
 
 // A material property list (m_Colors, m_Floats, m_TexEnvs) is a sequence of one-key mappings.
 const Node& Prop(const Node& list, const char* name) {
@@ -460,290 +456,240 @@ const Node& Prop(const Node& list, const char* name) {
     return list[name];   // older files wrote these lists as plain mappings
 }
 
-struct Material {
-    bool known = false;
-    Color color = Color::White;
-    std::string texture, normalMap;
-    Color emissive = Color::Black;
-    float metallic = 0.0f;
-    float roughness = -1.0f;   // -1 = the file does not say
-    Vec2 tiling{1.0f, 1.0f};
-};
-
-struct Ctx {
-    Scene& scene;
-    const ProjectIndex* index;
-    Report& report;
-    std::unordered_map<std::string, Material> materials;
-    std::set<std::string> assets;
-    std::vector<std::pair<GameObject*, Node>> lights;   // made last, by AddLights
-};
-
 void UseAsset(Ctx& c, const std::string& rel) {
     if (!rel.empty() && c.assets.insert(rel).second) c.report.assets.push_back(rel);
 }
 
-const Material& LoadMaterial(Ctx& c, const Node& ref) {
-    const std::string guid = ref["guid"].Str();
-    auto it = c.materials.find(guid);
-    if (it != c.materials.end()) return it->second;
-    Material& m = c.materials[guid];
-    if (guid.empty() || guid == kBuiltinExtraGuid || !c.index) return m;
-    const std::string path = c.index->PathOf(guid);
-    std::string text;
-    std::vector<Document> docs;
-    if (path.empty() || !c.index->ReadText(path, text) || !ReadDocuments(text, docs)) {
-        c.report.Note("a material that was not found or not readable" + (path.empty() ? "" : ": " + path));
-        return m;
+// The editor keeps full paths in its scenes (a short one only opens when the program starts in the project's folder).
+std::string OutPath(const Ctx& c, const std::string& relPath) {
+    if (c.outDir.empty() || relPath.empty() || !fs::path(relPath).is_relative()) return relPath;
+    std::error_code ec;
+    return (fs::absolute(c.outDir, ec) / relPath).lexically_normal().generic_string();
+}
+
+// The name of a file the import makes can come from text inside the Unity project's files, so the shared rule for
+// names from outside (okay/Core/PathSafety.hpp) decides whether it stays in the folder.
+bool WriteUnder(const std::string& outDir, const std::string& relPath, const std::string& bytes) {
+    fs::path to;
+    if (!pathsafety::StaysInside(fs::path(outDir), relPath, &to)) return false;
+    std::error_code ec;
+    fs::create_directories(to.parent_path(), ec);
+    std::ofstream f(to, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    f.close();
+    return !f.fail();
+}
+
+const std::vector<Document>* Docs(Ctx& c, const std::string& guid) {
+    if (guid.empty() || !c.index) return nullptr;
+    auto it = c.files.find(guid);
+    if (it == c.files.end()) {
+        // Read once. A file that is unknown or not readable is kept as "none", so it is not read again at every use.
+        std::shared_ptr<const std::vector<Document>> kept;
+        const std::string path = c.index->PathOf(guid);
+        std::string text;
+        auto docs = std::make_shared<std::vector<Document>>();
+        if (!path.empty() && c.index->ReadText(path, text) && ReadDocuments(text, *docs)) kept = std::move(docs);
+        it = c.files.emplace(guid, std::move(kept)).first;
     }
-    for (const Document& d : docs) {
-        if (d.className != "Material") continue;
-        const Node& saved = d.body["m_SavedProperties"];
-        const Node& colors = saved["m_Colors"];
-        const Node& floats = saved["m_Floats"];
-        const Node& texs = saved["m_TexEnvs"];
-        m.known = true;
-        const Node& base = Prop(colors, "_BaseColor");
-        m.color = Col(base.IsNull() ? Prop(colors, "_Color") : base);
-        auto tex = [&](std::initializer_list<const char*> names) {
-            for (const char* n : names) {
-                const std::string g = Prop(texs, n)["m_Texture"]["guid"].Str();
-                const std::string p = g.empty() ? std::string() : c.index->PathOf(g);
-                if (!p.empty()) { UseAsset(c, p); return p; }
-            }
-            return std::string();
-        };
-        m.texture = tex({"_BaseMap", "_MainTex", "_BaseColorMap"});
-        m.normalMap = tex({"_BumpMap", "_NormalMap"});
-        m.metallic = (float)Prop(floats, "_Metallic").Num(0);
-        // A material moved to a newer shader keeps the old property too, so the newer name goes first.
-        const Node& smooth = Prop(floats, "_Smoothness");
-        const Node& gloss = smooth.IsNull() ? Prop(floats, "_Glossiness") : smooth;
-        if (!gloss.IsNull()) m.roughness = std::clamp(1.0f - (float)gloss.Num(0.5), 0.0f, 1.0f);
-        for (const char* n : {"_BaseMap", "_MainTex", "_BaseColorMap"}) {
-            const Node& t = Prop(texs, n);
-            if (t["m_Texture"]["guid"].Str().empty()) continue;
-            m.tiling = {(float)t["m_Scale"]["x"].Num(1), (float)t["m_Scale"]["y"].Num(1)};
-            if (t["m_Offset"]["x"].Num(0) != 0 || t["m_Offset"]["y"].Num(0) != 0)
-                c.report.Note("a material's texture offset (the texture starts at the corner)");
-            break;
+    return it->second.get();
+}
+
+const Document* FindDoc(Ctx& c, const std::string& guid, const std::string& fileId) {
+    if (const std::vector<Document>* docs = Docs(c, guid))
+        for (const Document& d : *docs)
+            if (d.fileId == fileId) return &d;
+    return nullptr;
+}
+
+std::string ScriptClass(const Ctx& c, const Node& monoBehaviourBody) {
+    // Unity 6: `m_EditorClassIdentifier: <assembly>::<full class name>`.
+    const std::string named = monoBehaviourBody["m_EditorClassIdentifier"].Str();
+    const std::size_t sep = named.find("::");
+    const std::string fromPart = sep == std::string::npos ? named : named.substr(sep + 2);
+    if (!fromPart.empty()) return fromPart;
+    // Before that: a C# file holds the class it is named after. Any other kind of file (a library) does not say.
+    const std::string guid = monoBehaviourBody["m_Script"]["guid"].Str();
+    const fs::path file = (c.index && !guid.empty()) ? fs::path(c.index->PathOf(guid)) : fs::path();
+    return str::LowerAscii(file.extension().string()) == ".cs" ? file.stem().string() : std::string();
+}
+
+namespace {
+
+// The parts on the same object as `part`, in the object's own order: the first one `match` takes (never `part`
+// itself, and never a stand-in for a part inside a template, which holds no values).
+template <class Match>
+const Document* FindSibling(const Ctx& c, const Document& part, Match match) {
+    if (!c.file) return nullptr;
+    const std::string ownerId = Id(part.body["m_GameObject"]);
+    if (IsZero(ownerId)) return nullptr;
+    auto takes = [&](const Document& d) { return !d.stripped && d.fileId != part.fileId && match(d); };
+    const auto& byId = c.file->byId;
+    const auto owner = byId.find(ownerId);
+    const Node* list = owner == byId.end() ? nullptr : &owner->second->body["m_Component"];
+    if (list && !list->seq.empty()) {
+        // The object lists its parts, `- component: {fileID: N}` (older files wrote the part's class id as the key).
+        for (const Node& entry : list->seq) {
+            if (entry.kind != Node::Kind::Map || entry.map.empty()) continue;
+            const auto it = byId.find(Id(entry.map[0].second));
+            if (it != byId.end() && takes(*it->second)) return it->second;
         }
-        // Emission counts only when the material turned it on (the _EMISSION keyword).
-        const std::string kw = d.body["m_ShaderKeywords"].Str() + " " + [&] {
-            std::string s;
-            for (const Node& k : d.body["m_ValidKeywords"].seq) s += k.Str() + " ";
-            return s;
-        }();
-        if (kw.find("_EMISSION") != std::string::npos) m.emissive = Col(Prop(colors, "_EmissionColor"));
-        break;
+        return nullptr;
     }
-    return m;
+    // No list: the object is a stand-in for one inside a template, or the file was written by hand. Every part names
+    // its object, so the file's documents are searched instead, in file order.
+    if (!c.file->docs) return nullptr;
+    for (const Document& d : *c.file->docs)
+        if (Id(d.body["m_GameObject"]) == ownerId && takes(d)) return &d;
+    return nullptr;
 }
 
-// The built-in shapes by their file id, sized as Unity's are (a 1 unit cube, a 10 x 10 plane, ...).
-bool BuiltinMesh(const std::string& fileId, Mesh& out) {
-    if (fileId == "10202") out = Mesh::Cube(1.0f);
-    else if (fileId == "10206") out = Mesh::Cylinder(0.5f, 2.0f, 24);
-    else if (fileId == "10207") out = Mesh::Sphere(0.5f, 12, 24);
-    else if (fileId == "10208") out = Mesh::Capsule(0.5f, 2.0f, 16, 8);
-    else if (fileId == "10209") out = Mesh::Plane(10.0f);
-    else if (fileId == "10210") out = Mesh::Quad(1.0f);
-    else return false;
-    return true;
+}  // namespace
+
+const Document* Sibling(const Ctx& c, const Document& part, const char* className) {
+    if (!className) return nullptr;
+    return FindSibling(c, part, [&](const Document& d) { return d.className == className; });
 }
 
-bool IsModelFile(const std::string& ext) {
-    if (ext.empty()) return false;
-    const std::string list = " " + ImportableExtensions() + " ";
-    return list.find(" " + ext + " ") != std::string::npos;
+const Document* SiblingScript(const Ctx& c, const Document& part, const std::string& scriptClass) {
+    if (scriptClass.empty()) return nullptr;
+    return FindSibling(c, part, [&](const Document& d) {
+        return d.className == "MonoBehaviour" && ScriptClass(c, d.body) == scriptClass;
+    });
 }
 
-// Unity turns a model file into its own (left-handed) space by mirroring X when it imports it; our model readers keep
-// the file's right-handed space. Followed by our Z mirror of Unity's space, the two add up to a half turn about Y:
-// (x, y, z) -> (-x, y, -z). A turn keeps the winding, so only positions and normals change.
-void MirrorModelMesh(Mesh& m) {
-    for (Vec3& v : m.vertices) { v.x = -v.x; v.z = -v.z; }
-    for (Vec3& n : m.normals) { n.x = -n.x; n.z = -n.z; }
-}
+// ---------------------------------------------------------------------------------------------------------------
+// Converter: the two tables, and the loop that makes a file's objects
+// ---------------------------------------------------------------------------------------------------------------
 
-void SetMesh(Ctx& c, GameObject& go, const Node& ref) {
-    auto* mr = go.GetOrAddComponent<MeshRenderer>();
-    const std::string guid = ref["guid"].Str();
-    if (guid == kBuiltinMeshGuid) {
-        if (!BuiltinMesh(Id(ref), mr->mesh)) { mr->mesh = Mesh::Cube(1.0f); c.report.Note("a built-in mesh we do not have (shown as a cube)"); }
-        return;
-    }
-    const std::string path = (c.index && !guid.empty()) ? c.index->PathOf(guid) : std::string();
-    const std::string ext = str::LowerAscii(fs::path(path).extension().string());
-    const std::string full = c.index ? (fs::path(c.index->Root()) / path).string() : path;
-    if (!path.empty() && IsModelFile(ext)) {
-        // Any other model format our own readers take (FBX, glTF, ...): the file's mesh, merged. The scene keeps the
-        // geometry itself (meshgeo), so it loads without the model file. Unity names one part of the file by an id we
-        // cannot map to a part, so a file with several meshes comes in whole: that is reported.
-        bool ok = false;
-        Mesh m = ImportModel(full, &ok);
-        if (ok && !m.vertices.empty()) {
-            m.name.clear();
-            mr->mesh = std::move(m);
-            MirrorModelMesh(mr->mesh);
-            c.report.Note("meshes taken from a model file (the whole file's mesh is used; check models with several parts)");
-            return;
-        }
-    }
-    // Nothing we can read: no mesh is drawn (never a stand-in shape), and the report says which file.
-    mr->mesh = Mesh{};
-    c.report.Note(path.empty() ? std::string("a mesh whose file was not found (nothing is drawn)")
-                               : "a mesh in a file we cannot read: " + path + " (nothing is drawn)");
-}
+namespace {
 
-// A component made from `b`, switched off when it was off in Unity (a kind with no switch, such as a body, is on).
-template <class T>
-T* AddFrom(GameObject& go, const Node& b) {
-    T* made = go.AddComponent<T>();
-    made->enabled = On(b["m_Enabled"]);
-    return made;
-}
+constexpr int kMaxTemplateDepth = 16;
 
-// Lights go in last. Ours shine along their object's Forward (+Z) but our cameras look along -Z, and Pos and Rot mirror for
-// the camera, so a light needs a half turn about Y. An object that is only a light is turned itself; one with a shape,
-// children or other parts keeps its rotation and gets the light on a child.
-void AddLights(Ctx& c) {
-    const Quat half(0.0f, 1.0f, 0.0f, 0.0f);   // 180 degrees about Y
-    for (const auto& [owner, b] : c.lights) {
-        GameObject* go = owner;
-        const auto& parts = go->Components();
-        const bool onlyLight = go->transform->ChildCount() == 0 &&
-                               std::all_of(parts.begin(), parts.end(), [&](const auto& p) { return p.get() == go->transform; });
-        if (!onlyLight) {
-            go = c.scene.CreateGameObject(owner->name + " light");
-            go->transform->SetParent(owner->transform, false);
-            go->transform->localRotation = half;
-        } else {
-            go->transform->localRotation = (go->transform->localRotation * half).Normalized();
-        }
-        auto* l = AddFrom<Light>(*go, b);
-        switch ((int)b["m_Type"].Num(1)) {   // 0 spot, 1 directional, 2 point, 3 rectangle, 4 disc
-            case 0: l->type = Light::Type::Spot; break;
-            case 2: l->type = Light::Type::Point; break;
-            case 3: case 4: l->type = Light::Type::Area; break;
-            default: l->type = Light::Type::Directional; break;
-        }
-        l->color = Col(b["m_Color"]);
-        l->intensity = (float)b["m_Intensity"].Num(1);
-        l->range = (float)b["m_Range"].Num(10);
-        l->spotAngle = (float)b["m_SpotAngle"].Num(30);
-    }
-}
+struct ConverterEntry {
+    const char* className;   // the Unity class of the document ("MeshFilter")
+    Converter convert;
+};
+struct ScriptConverterEntry {
+    const char* scriptClass;   // what ScriptClass gives for the part
+    ScriptConverter convert;
+};
 
+// The parts the importer converts, by Unity class name. One group per source file, in the order of the sections of
+// UnityFilesInternal.hpp; a group with no line yet waits for its file. Add your line under your own file's comment
+// line and keep the blank line that ends the group, so that two areas never change the same lines.
+const ConverterEntry kConverters[] = {
+    // UnityFilesMesh.cpp
+    {"MeshFilter", ConvertMeshFilter},
+
+    // UnityFilesMaterial.cpp
+    {"MeshRenderer", ConvertMeshRenderer},
+
+    // UnityFilesTexture.cpp
+
+    // UnityFilesLight.cpp
+    {"Light", ConvertLight},
+
+    // UnityFilesEnvironment.cpp
+    {"Camera", ConvertCamera},
+
+    // UnityFilesPhysics.cpp
+    {"Rigidbody", ConvertRigidbody},
+    {"BoxCollider", ConvertBoxCollider},
+    {"SphereCollider", ConvertSphereCollider},
+    {"CapsuleCollider", ConvertCapsuleCollider},
+    {"CharacterController", ConvertCharacterController},
+    {"MeshCollider", ConvertMeshCollider},
+
+    // UnityFilesAudio.cpp
+    {"AudioSource", ConvertAudioSource},
+
+    // UnityFilesText.cpp
+
+    // UnityFilesSkin.cpp
+
+    // UnityFilesAnim.cpp
+
+    // UnityFilesScripts.cpp
+
+    // UnityFilesTemplates.cpp
+
+    // UnityFilesWorld.cpp
+
+    // UnityFilesProject.cpp
+
+    // UnityFilesReport.cpp
+
+};
+
+// Script parts (MonoBehaviour documents) by script class (see ScriptClass). Empty today. Grouped like kConverters.
+const ScriptConverterEntry kScriptConverters[] = {
+    // UnityFilesMesh.cpp
+
+    // UnityFilesMaterial.cpp
+
+    // UnityFilesTexture.cpp
+
+    // UnityFilesLight.cpp
+
+    // UnityFilesEnvironment.cpp
+
+    // UnityFilesPhysics.cpp
+
+    // UnityFilesAudio.cpp
+
+    // UnityFilesText.cpp
+
+    // UnityFilesSkin.cpp
+
+    // UnityFilesAnim.cpp
+
+    // UnityFilesScripts.cpp
+
+    // UnityFilesTemplates.cpp
+
+    // UnityFilesWorld.cpp
+
+    // UnityFilesProject.cpp
+
+    // UnityFilesReport.cpp
+
+    {nullptr, nullptr},   // not a line of the table (the lookup skips it): an array must hold something. Leave it last.
+};
+
+// Hands one part to its converter. One that has none leaves a line in the report.
 void ConvertComponent(Ctx& c, GameObject& go, const Document& d) {
-    const Node& b = d.body;
     const std::string& k = d.className;
-    if (k == "MeshFilter") {
-        SetMesh(c, go, b["m_Mesh"]);
-    } else if (k == "MeshRenderer") {
-        auto* mr = go.GetOrAddComponent<MeshRenderer>();
-        mr->enabled = On(b["m_Enabled"]);
-        const int cast = (int)b["m_CastShadows"].Num(1);
-        mr->castShadows = cast != 0;
-        mr->receiveShadows = On(b["m_ReceiveShadows"]);
-        const Node& mats = b["m_Materials"];
-        if (!mats.seq.empty()) {
-            const Material& m = LoadMaterial(c, mats.seq[0]);
-            if (m.known) {
-                mr->color = m.color;
-                mr->texture = m.texture;
-                mr->normalMap = m.normalMap;
-                mr->emissive = m.emissive;
-                mr->metallic = m.metallic;
-                mr->roughness = m.roughness;
-                mr->tiling = m.tiling;
+    if (k == "MonoBehaviour") {
+        const std::string scriptClass = ScriptClass(c, d.body);
+        for (const ScriptConverterEntry& e : kScriptConverters)
+            if (e.scriptClass && scriptClass == e.scriptClass) {
+                if (e.convert(c, go, d, scriptClass)) ++c.report.components;
+                return;
             }
-            if (mats.seq.size() > 1) c.report.Note("more than one material on a mesh (the first is used)");
-        }
-    } else if (k == "Camera") {
-        auto* cam = AddFrom<Camera>(go, b);
-        cam->projection = On(b["orthographic"], false) ? Camera::Projection::Orthographic : Camera::Projection::Perspective;
-        cam->orthographicSize = (float)b["orthographic size"].Num(5);
-        cam->fieldOfView = (float)b["field of view"].Num(60);
-        cam->nearClip = (float)b["near clip plane"].Num(0.3);
-        cam->farClip = (float)b["far clip plane"].Num(1000);
-        const Node& r = b["m_NormalizedViewPortRect"];
-        cam->rectX = (float)r["x"].Num(0);
-        cam->rectY = (float)r["y"].Num(0);
-        cam->rectW = (float)r["width"].Num(1);
-        cam->rectH = (float)r["height"].Num(1);
-    } else if (k == "Light") {
-        c.lights.emplace_back(&go, b);   // after the scene's own changes to the object's rotation (AddLights)
-    } else if (k == "Rigidbody") {
-        auto* rb = AddFrom<Rigidbody3D>(go, b);
-        rb->mass = (float)b["m_Mass"].Num(1);
-        // Unity 6 renamed these two (m_Drag -> m_LinearDamping, m_AngularDrag -> m_AngularDamping).
-        rb->drag = (float)b["m_LinearDamping"].Num(b["m_Drag"].Num(0));
-        rb->angularDrag = (float)b["m_AngularDamping"].Num(b["m_AngularDrag"].Num(0.05));
-        if (!On(b["m_UseGravity"])) rb->gravityScale = 0.0f;
-        if (On(b["m_IsKinematic"], false)) rb->bodyType = Rigidbody3D::BodyType::Kinematic;
-        rb->continuousCollision = b["m_CollisionDetection"].Num(0) != 0;
-        const int f = (int)b["m_Constraints"].Num(0);   // bits: 2 4 8 position x y z, 16 32 64 rotation x y z
-        rb->freezeX = (f & 2) != 0;
-        rb->freezeY = (f & 4) != 0;
-        rb->freezeZ = (f & 8) != 0;
-        rb->freezeRotation = (f & 112) == 112;
-        if ((f & 112) != 0 && (f & 112) != 112) c.report.Note("a body with only some turning axes locked (all left free)");
-    } else if (k == "BoxCollider") {
-        auto* bc = AddFrom<BoxCollider3D>(go, b);
-        bc->size = Size(b["m_Size"]);
-        bc->offset = Pos(b["m_Center"]);
-        bc->isTrigger = On(b["m_IsTrigger"], false);
-    } else if (k == "SphereCollider") {
-        auto* sc = AddFrom<SphereCollider3D>(go, b);
-        sc->radius = (float)b["m_Radius"].Num(0.5);
-        sc->offset = Pos(b["m_Center"]);
-        sc->isTrigger = On(b["m_IsTrigger"], false);
-    } else if (k == "CapsuleCollider") {
-        auto* cc = AddFrom<CapsuleCollider3D>(go, b);
-        cc->radius = (float)b["m_Radius"].Num(0.5);
-        cc->height = (float)b["m_Height"].Num(2);
-        cc->axis = std::clamp((int)b["m_Direction"].Num(1), 0, 2);
-        cc->offset = Pos(b["m_Center"]);
-        cc->isTrigger = On(b["m_IsTrigger"], false);
-    } else if (k == "CharacterController") {
-        // Unity's only moves when a script says so; ours also reads the keyboard, which would make every walker answer the
-        // player. So the body it collides with is kept and the report says what to add.
-        auto* cc = AddFrom<CapsuleCollider3D>(go, b);
-        cc->radius = (float)b["m_Radius"].Num(0.5);
-        cc->height = (float)b["m_Height"].Num(2);
-        cc->offset = Pos(b["m_Center"]);
-        c.report.Note("character controllers (their capsule collider is kept; add a Character Controller to the one the player moves)");
-    } else if (k == "MeshCollider") {
-        auto* mc = AddFrom<MeshCollider3D>(go, b);
-        mc->isTrigger = On(b["m_IsTrigger"], false);
-    } else if (k == "AudioSource") {
-        auto* a = AddFrom<AudioSource>(go, b);
-        const std::string g = b["m_audioClip"]["guid"].Str();
-        if (c.index && !g.empty()) { a->clipPath = c.index->PathOf(g); UseAsset(c, a->clipPath); }
-        a->volume = (float)b["m_Volume"].Num(1);
-        a->pitch = (float)b["m_Pitch"].Num(1);
-        a->loop = On(b["Loop"], false);
-        a->playOnAwake = On(b["m_PlayOnAwake"]);
-        a->minDistance = (float)b["MinDistance"].Num(1);
-    } else if (k == "MonoBehaviour") {
-        const std::string g = b["m_Script"]["guid"].Str();
+        const std::string g = d.body["m_Script"]["guid"].Str();
         const std::string p = (c.index && !g.empty()) ? c.index->PathOf(g) : std::string();
         c.report.Note("C# script components, which use Unity's script API" +
                       (p.empty() ? std::string() : ": " + fs::path(p).filename().string()));
         return;
-    } else {
-        c.report.Note(k + " components");
-        return;
     }
-    ++c.report.components;
+    for (const ConverterEntry& e : kConverters)
+        if (k == e.className) {
+            if (e.convert(c, go, d)) ++c.report.components;
+            return;
+        }
+    c.report.Note(k + " components");
 }
 
-// What one file made: its objects by file id (GameObjects and their Transforms both point at the object).
-struct Made {
-    std::unordered_map<std::string, GameObject*> byId;
-    std::vector<GameObject*> roots;
-};
+// Run the jobs from `first` on, in the order they were added, then take them off the list.
+void RunWaitingJobs(std::vector<std::function<void()>>& jobs, std::size_t first) {
+    for (std::size_t i = first; i < jobs.size(); ++i) {
+        const std::function<void()> job = std::move(jobs[i]);   // taken out first: a job may add jobs (the list may move)
+        if (job) job();
+    }
+    jobs.resize(first);
+}
 
 bool ImportDocs(Ctx& c, const std::vector<Document>& docs, int depth, Made& made);
 
@@ -754,7 +700,7 @@ bool ImportDocs(Ctx& c, const std::vector<Document>& docs, int depth, Made& made
 void ExpandModelInstance(Ctx& c, const Document& d, const std::string& path, Made& made,
                          std::unordered_map<std::string, Made>& instances) {
     bool ok = false;
-    GameObject* root = ImportModelScene(c.scene, (fs::path(c.index->Root()) / path).string(), &ok);
+    GameObject* root = ImportModelScene(*c.scene, (fs::path(c.index->Root()) / path).string(), &ok);
     if (!ok || !root) {
         c.report.Note("a model placed in the scene that our readers could not read: " + path);
         return;
@@ -762,6 +708,12 @@ void ExpandModelInstance(Ctx& c, const Document& d, const std::string& path, Mad
     UseAsset(c, path);
     ++c.report.templates;
     ++c.report.objects;
+    // The model's own pictures: a path the model reader left short is stored as one under the folder the import writes
+    // into, as ImportProject has always stored every short picture path of a finished scene.
+    for (MeshRenderer* mr : root->GetComponentsInChildren<MeshRenderer>(true)) {
+        mr->texture = OutPath(c, mr->texture);
+        mr->normalMap = OutPath(c, mr->normalMap);
+    }
     // The model's own top transform is turned a half turn about Y to match Unity's import (see MirrorModelMesh), then
     // the instance's own values are written over its position, rotation and size by the changes below.
     Transform& t = *root->transform;
@@ -863,37 +815,32 @@ void ExpandInstance(Ctx& c, const Document& d, int depth, Made& made,
     instances[d.fileId] = std::move(inner);
 }
 
-// The scene's own fog and light from the sky (the RenderSettings document, which belongs to no object).
-void ConvertSceneSettings(Ctx& c, const Node& b) {
-    Scene::RenderSettings& rs = c.scene.renderSettings;
-    if (On(b["m_Fog"], false)) {
-        rs.fog = true;
-        rs.fogMatchSky = false;
-        rs.fogColor = Col(b["m_FogColor"]);
-        const int mode = (int)b["m_FogMode"].Num(3);   // 1 linear, 2 exponential, 3 exponential squared
-        rs.fogMode = mode == 1 ? Scene::RenderSettings::FogLinear : Scene::RenderSettings::FogExponential;
-        rs.fogStart = (float)b["m_LinearFogStart"].Num(0);
-        rs.fogEnd = (float)b["m_LinearFogEnd"].Num(300);
-        rs.fogDensity = (float)b["m_FogDensity"].Num(0.01);
-        if (mode == 3) c.report.Note("exponential squared fog (plain exponential fog is used: check how thick it looks)");
-    }
-    if (b.Has("m_AmbientMode")) {   // 0 the sky, 1 three colours, 3 one colour
-        if ((int)b["m_AmbientMode"].Num(0) == 0) ApplyDefaultSky(rs);   // drawn from the sun, as Unity's default sky is
-        else c.report.Note("ambient light set by colour (our default ambient light is used)");
-    }
-    if (!IsZero(Id(b["m_SkyboxMaterial"])) && b["m_SkyboxMaterial"]["guid"].Str() != kBuiltinExtraGuid)
-        c.report.Note("the sky's material (our default sky is used)");
-}
-
+// Make the objects of one file (a scene or a template) with their parts, and parent them. `made` gets its objects by
+// file id and its top-level objects.
 bool ImportDocs(Ctx& c, const std::vector<Document>& docs, int depth, Made& made) {
-    std::unordered_map<std::string, const Document*> byId;
-    for (const Document& d : docs) byId[d.fileId] = &d;
+    // This file is the one being converted (c.file) until the function returns, on every path: then the file that
+    // placed it is again, and any job of this file that did not run is dropped with it.
+    FileScope scope;
+    scope.docs = &docs;
+    scope.made = &made;
+    scope.depth = depth;
+    for (const Document& d : docs) scope.byId[d.fileId] = &d;
+    struct Current {
+        Ctx& c;
+        FileScope* outer;
+        std::size_t firstJob;   // c.afterFile from here on belongs to this file
+        ~Current() {
+            c.afterFile.resize(firstJob);
+            c.file = outer;
+        }
+    } current{c, c.file, c.afterFile.size()};
+    c.file = &scope;
 
     // 1. Objects.
     std::vector<GameObject*> created;
     for (const Document& d : docs) {
         if (d.className != "GameObject" || d.stripped) continue;
-        GameObject* go = c.scene.CreateGameObject(d.body["m_Name"].Str());
+        GameObject* go = c.scene->CreateGameObject(d.body["m_Name"].Str());
         go->active = On(d.body["m_IsActive"]);
         const std::string tag = d.body["m_TagString"].Str();
         if (!tag.empty() && tag != "Untagged") go->SetTag(tag);
@@ -978,21 +925,34 @@ bool ImportDocs(Ctx& c, const std::vector<Document>& docs, int depth, Made& made
     for (GameObject* g : created)
         if (!parented.count(g)) made.roots.push_back(g);
     for (GameObject* g : instanceRoots) made.roots.push_back(g);
+
+    // 6. What waited for this file's finished objects (c.afterFile, only the jobs added during this call).
+    RunWaitingJobs(c.afterFile, current.firstJob);
     return true;
 }
 
 }  // namespace
 
-std::vector<GameObject*> ImportText(const std::string& text, Scene& scene, const ProjectIndex* index, Report* report,
-                                    std::string* error) {
+std::vector<GameObject*> ImportInto(Ctx& c, Scene& scene, const std::string& text, std::string* error) {
     std::vector<Document> docs;
     if (!ReadDocuments(text, docs, error)) return {};
-    Report local;
-    Ctx c{scene, index, report ? *report : local, {}, {}, {}};
+    Scene* const before = c.scene;
+    c.scene = &scene;
+    ++c.sceneNumber;
     Made made;
     ImportDocs(c, docs, 0, made);
-    AddLights(c);
+    RunWaitingJobs(c.atEnd, 0);   // lights: template instances have their changes by now
+    c.scene = before;             // null again: the caller's scene may be gone before the next one is converted
     return made.roots;
+}
+
+}  // namespace detail
+
+std::vector<GameObject*> ImportText(const std::string& text, Scene& scene, const ProjectIndex* index, Report* report,
+                                    std::string* error) {
+    Report local;
+    detail::Ctx c(index, report ? *report : local);   // it writes nowhere: no outDir, no writeFile
+    return detail::ImportInto(c, scene, text, error);
 }
 
 namespace {
@@ -1042,11 +1002,6 @@ std::string SceneTarget(const fs::path& scene, const std::string& unityRoot) {
     return fs::relative(scene, unityRoot, ec).replace_extension(".okayscene").generic_string();
 }
 
-void FullPath(const std::string& outDir, std::string& rel) {
-    std::error_code ec;
-    if (!rel.empty() && fs::path(rel).is_relative()) rel = (fs::absolute(outDir, ec) / rel).lexically_normal().generic_string();
-}
-
 }  // namespace
 
 std::vector<std::string> ScenesReplacedBy(const std::string& unityRoot, const std::string& outDir) {
@@ -1067,6 +1022,13 @@ int ImportProject(const std::string& unityRoot, const std::string& outDir, Repor
         if (error) *error = unityRoot + " is not a Unity project (no Assets folder with .meta files)";
         return 0;
     }
+    // One import for all the scenes: what is read or made for one scene (a material, a file the import makes itself,
+    // the list of files to copy) is there for the next. The paths it stores are full paths under outDir (OutPath).
+    detail::Ctx c(&index, rep);
+    c.outDir = outDir;
+    c.writeFile = [&outDir](const std::string& relPath, const std::string& bytes) {
+        return detail::WriteUnder(outDir, relPath, bytes);
+    };
     std::error_code ec;
     int written = 0;
     for (const fs::path& s : SceneFiles(unityRoot)) {
@@ -1074,14 +1036,11 @@ int ImportProject(const std::string& unityRoot, const std::string& outDir, Repor
         const std::string rel = fs::relative(s, unityRoot, ec).generic_string();
         if (!ReadWhole(s, text)) { rep.Note("a scene that could not be read: " + rel); continue; }
         Scene scene(s.stem().string());
-        if (ImportText(text, scene, &index, &rep, &why).empty() && !why.empty()) {
+        const bool nothing = detail::ImportInto(c, scene, text, &why).empty();
+        c.files.clear();   // the project files read for this scene: let go, so memory stays bounded
+        if (nothing && !why.empty()) {
             rep.Note("a scene that is not a text file (set Asset Serialization to Force Text): " + rel);
             continue;
-        }
-        // The editor keeps full paths in its scenes (a short one only opens when the program starts in the project's folder).
-        for (const auto& go : scene.Objects()) {
-            if (auto* mr = go->GetComponent<MeshRenderer>()) { FullPath(outDir, mr->texture); FullPath(outDir, mr->normalMap); }
-            if (auto* a = go->GetComponent<AudioSource>()) FullPath(outDir, a->clipPath);
         }
         const fs::path out = fs::path(outDir) / SceneTarget(s, unityRoot);
         fs::create_directories(out.parent_path(), ec);

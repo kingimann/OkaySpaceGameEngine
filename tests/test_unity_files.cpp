@@ -12,10 +12,14 @@
 #include "okay/Render/ModelImport.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Scene/UnityFiles.hpp"
+#include "../engine/src/Scene/UnityFilesInternal.hpp"   // what the importer's source files share (TestShared)
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 
 using namespace okay;
 namespace uf = okay::unityfiles;
@@ -311,11 +315,13 @@ static void Meta(const fs::path& asset, const std::string& guid) {
 }
 
 // A top-level object at the origin, turned and sized as Unity makes a new one: the GameObject is `id`, its Transform `id + 1`.
-static std::string PlainObject(int id, const std::string& name) {
+// With `father` (a Transform's id) it hangs under that one instead.
+static std::string PlainObject(int id, const std::string& name, int father = 0) {
     const std::string n = std::to_string(id), t = std::to_string(id + 1);
     return "--- !u!1 &" + n + "\nGameObject:\n  m_Name: " + name + "\n  m_IsActive: 1\n--- !u!4 &" + t +
            "\nTransform:\n  m_GameObject: {fileID: " + n + "}\n  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}\n"
-           "  m_LocalPosition: {x: 0, y: 0, z: 0}\n  m_LocalScale: {x: 1, y: 1, z: 1}\n  m_Children: []\n  m_Father: {fileID: 0}\n";
+           "  m_LocalPosition: {x: 0, y: 0, z: 0}\n  m_LocalScale: {x: 1, y: 1, z: 1}\n  m_Children: []\n  m_Father: {fileID: " +
+           std::to_string(father) + "}\n";
 }
 
 static void TestProject() {
@@ -504,6 +510,401 @@ static void TestLamp() {
     if (light) CHECK(light->gameObject->transform->Parent() == lamp->transform);
 }
 
+// A template placed in a scene or in another template (a PrefabInstance document): `id` is the instance, `parent` the
+// Transform it hangs under (0 = none) and `changes` what the placing file changed (see Change).
+static std::string Placed(int id, const std::string& guid, int parent, const std::string& changes) {
+    return "--- !u!1001 &" + std::to_string(id) + "\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {fileID: " +
+           std::to_string(parent) + "}\n    m_Modifications:\n" + changes +
+           "    m_RemovedComponents: []\n  m_SourcePrefab: {fileID: 100100000, guid: " + guid + ", type: 3}\n";
+}
+
+// One change to a placed template: the property `path` of the template's document `target` gets `value`.
+static std::string Change(int target, const std::string& guid, const std::string& path, const std::string& value) {
+    return "    - target: {fileID: " + std::to_string(target) + ", guid: " + guid + ", type: 3}\n      propertyPath: " + path +
+           "\n      value: " + value + "\n      objectReference: {fileID: 0}\n";
+}
+
+// The placing file's stand-in `id` for the Transform `source` inside the placed template `instance` (a stripped document):
+// what the placing file hangs its own objects under.
+static std::string TransformStandIn(int id, int source, const std::string& guid, int instance) {
+    return "--- !u!4 &" + std::to_string(id) + " stripped\nTransform:\n  m_CorrespondingSourceObject: {fileID: " +
+           std::to_string(source) + ", guid: " + guid + ", type: 3}\n  m_PrefabInstance: {fileID: " + std::to_string(instance) + "}\n";
+}
+
+static const char* kYamlHead = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
+static const char* kScriptLine = "C# script components, which use Unity's script API";
+
+// One picture of a material file: the property it is for, the picture's guid, how often it repeats and where it starts.
+static std::string Picture(const std::string& property, const std::string& guid, const std::string& repeat, const std::string& start) {
+    return "    - " + property + ":\n        m_Texture: {fileID: 2800000, guid: " + guid + ", type: 3}\n        m_Scale: {" + repeat +
+           "}\n        m_Offset: {" + start + "}\n";
+}
+
+// A material file: its pictures (see Picture) and then its other saved properties, as written.
+static std::string MaterialText(const std::string& name, const std::string& picturesThenRest) {
+    return std::string(kYamlHead) + "--- !u!21 &2100000\nMaterial:\n  m_Name: " + name + "\n  m_SavedProperties:\n    m_TexEnvs:\n" +
+           picturesThenRest;
+}
+
+// A script part with no converter leaves the same line in the report whichever way the file names its class (Unity 6
+// writes the class in the part itself), and is not counted as converted. So does a part of a class we do not convert.
+static void TestScriptParts() {
+    RUN_SUITE("script parts: the report line");
+    uf::ProjectIndex idx;
+    idx.Add("cccc0000cccc0000cccc0000cccc0000", "Assets/Scripts/Thing.cs");
+    idx.Add("dddd0000dddd0000dddd0000dddd0000", "Assets/Scripts/Mover.cs");
+    const std::string scene = kYamlHead + PlainObject(10, "Scripted") +
+        // The class named in the part.
+        "--- !u!114 &12\nMonoBehaviour:\n  m_GameObject: {fileID: 10}\n  m_Enabled: 1\n"
+        "  m_Script: {fileID: 11500000, guid: cccc0000cccc0000cccc0000cccc0000, type: 3}\n  m_Name: \n"
+        "  m_EditorClassIdentifier: Assembly-CSharp::Thing\n  speed: 4\n"
+        // Only the script's guid (files from before Unity 6 leave the name empty).
+        "--- !u!114 &13\nMonoBehaviour:\n  m_GameObject: {fileID: 10}\n  m_Enabled: 1\n"
+        "  m_Script: {fileID: 11500000, guid: dddd0000dddd0000dddd0000dddd0000, type: 3}\n  m_Name: \n"
+        "  m_EditorClassIdentifier: \n"
+        // A class from a package: named in the part, its script file not in the project.
+        "--- !u!114 &14\nMonoBehaviour:\n  m_GameObject: {fileID: 10}\n  m_Enabled: 1\n"
+        "  m_Script: {fileID: 11500000, guid: eeee1111eeee1111eeee1111eeee1111, type: 3}\n"
+        "  m_EditorClassIdentifier: Unity.RenderPipelines.Core.Runtime::UnityEngine.Rendering.Volume\n"
+        "--- !u!114 &15\nMonoBehaviour:\n  m_GameObject: {fileID: 10}\n"
+        "  m_Script: {fileID: 11500000, guid: cccc0000cccc0000cccc0000cccc0000, type: 3}\n"
+        "  m_EditorClassIdentifier: Assembly-CSharp::Thing\n"
+        "--- !u!95 &16\nAnimator:\n  m_GameObject: {fileID: 10}\n  m_Enabled: 1\n";
+    Scene s("Scripts");
+    uf::Report rep;
+    CHECK(uf::ImportText(scene, s, &idx, &rep).size() == 1);
+    CHECK(rep.objects == 1 && rep.components == 0);
+    const std::vector<std::string> lines = {std::string(kScriptLine) + ": Thing.cs (x2)", std::string(kScriptLine) + ": Mover.cs",
+                                            kScriptLine, "Animator components"};
+    CHECK(rep.notes == lines);
+    GameObject* go = s.Find("Scripted");
+    CHECK(go && go->Components().size() == 1);   // its transform only: nothing was made from the parts
+}
+
+// A template that is only a lamp, placed three times: as saved, turned by the scene, and with an object of the scene
+// hung under it. Lights are made at the very end of the import, when the scene's changes are in place and it is known
+// what else each object has: only then can a light be turned to shine as in Unity.
+static void TestTemplateLamps() {
+    RUN_SUITE("lamps from a template: lights are made last");
+    const std::string guid = "9999000099990000999900009999abcd";
+    uf::ProjectIndex idx;
+    idx.Add(guid, "Assets/Prefabs/Lamp.prefab");
+    idx.AddText("Assets/Prefabs/Lamp.prefab", kYamlHead + PlainObject(100, "Lamp") +
+        "--- !u!108 &102\nLight:\n  m_GameObject: {fileID: 100}\n  m_Enabled: 1\n  m_Type: 0\n  m_SpotAngle: 50\n");
+    const std::string scene = kYamlHead +
+        Placed(10, guid, 0, Change(100, guid, "m_Name", "Lamp A")) +
+        Placed(20, guid, 0, Change(100, guid, "m_Name", "Lamp B") + Change(101, guid, "m_LocalRotation.y", "0.70710677") +
+                                Change(101, guid, "m_LocalRotation.w", "0.70710677") + Change(101, guid, "m_LocalPosition.z", "3")) +
+        Placed(30, guid, 0, Change(100, guid, "m_Name", "Lamp C")) + TransformStandIn(31, 101, guid, 30) + PlainObject(40, "Shade", 31);
+    Scene s("Lamps");
+    uf::Report rep;
+    CHECK(uf::ImportText(scene, s, &idx, &rep).size() == 3);
+    CHECK(rep.templates == 3 && rep.objects == 4 && rep.components == 3 && rep.notes.empty());
+    GameObject* a = s.Find("Lamp A");
+    GameObject* b = s.Find("Lamp B");
+    GameObject* c = s.Find("Lamp C");
+    CHECK(a && b && a->GetComponent<Light>() && b->GetComponent<Light>());
+    if (a && b && a->GetComponent<Light>() && b->GetComponent<Light>()) {
+        CHECK(b->GetComponent<Light>()->type == Light::Type::Spot && b->GetComponent<Light>()->spotAngle == 50.0f);
+        // Each is only a lamp, so the object itself is turned. Unity's spot shines along its +Z, which is our -Z; turned
+        // 90 degrees about Y in Unity it shines along +X there, and +X here.
+        CHECK(a->transform->ChildCount() == 0 && b->transform->ChildCount() == 0);
+        CHECK(Near(a->transform->Forward(), Vec3{0, 0, -1}));
+        CHECK(Near(b->transform->Forward(), Vec3{1, 0, 0}));
+        CHECK(Near(b->transform->localPosition, Vec3{0, 0, -3}));
+    }
+    // The third has a child by the end (the scene's Shade), so it keeps its own turn and its light is on a child of its
+    // own, named after the name the scene gave the lamp.
+    GameObject* shade = s.Find("Shade");
+    GameObject* lightC = s.Find("Lamp C light");
+    CHECK(c && shade && lightC);
+    if (c && shade && lightC) {
+        CHECK(!c->GetComponent<Light>() && lightC->GetComponent<Light>());
+        CHECK(shade->transform->Parent() == c->transform && lightC->transform->Parent() == c->transform);
+        CHECK(Near(c->transform->Forward(), Vec3{0, 0, 1}));
+        CHECK(Near(lightC->transform->Forward(), Vec3{0, 0, -1}));
+    }
+}
+
+// A template placed inside another template: each file's objects are made with their own file ids, and the stand-ins of
+// the outer file point into the inner one.
+static void TestNestedTemplates() {
+    RUN_SUITE("a template inside a template");
+    const std::string crate = "eeee0000eeee0000eeee0000eeee0000", shelf = "8888000088880000888800008888abcd";
+    uf::ProjectIndex idx = MakeIndex();
+    idx.Add(shelf, "Assets/Prefabs/Shelf.prefab");
+    // The shelf: its own object, the crate template under it (renamed and raised), and a label under the crate's lid.
+    idx.AddText("Assets/Prefabs/Shelf.prefab", kYamlHead + PlainObject(300, "Shelf") +
+        Placed(310, crate, 301, Change(100, crate, "m_Name", "Shelf Crate") + Change(101, crate, "m_LocalPosition.y", "1")) +
+        TransformStandIn(311, 201, crate, 310) + PlainObject(320, "Label", 311));
+    const std::string scene = kYamlHead + PlainObject(10, "Room") +
+        Placed(20, shelf, 11, Change(300, shelf, "m_Name", "Shelf 1") + Change(301, shelf, "m_LocalPosition.z", "2"));
+    Scene s("Nested");
+    uf::Report rep;
+    const std::vector<GameObject*> roots = uf::ImportText(scene, s, &idx, &rep);
+    CHECK(roots.size() == 1 && roots[0]->name == "Room");
+    CHECK(rep.templates == 2);
+    CHECK(rep.objects == 5);      // Room, Shelf, Crate, Lid, Label
+    CHECK(rep.components == 1);   // the crate's shape
+    CHECK(rep.notes.empty());
+    GameObject* room = s.Find("Room");
+    GameObject* shelf1 = s.Find("Shelf 1");
+    GameObject* crate1 = s.Find("Shelf Crate");
+    GameObject* lid = s.Find("Lid");
+    GameObject* label = s.Find("Label");
+    CHECK(room && shelf1 && crate1 && lid && label);
+    if (room && shelf1 && crate1 && lid && label) {
+        CHECK(shelf1->transform->Parent() == room->transform && Near(shelf1->transform->localPosition, Vec3{0, 0, -2}));
+        CHECK(crate1->transform->Parent() == shelf1->transform && Near(crate1->transform->localPosition, Vec3{0, 1, 0}));
+        CHECK(lid->transform->Parent() == crate1->transform);
+        CHECK(label->transform->Parent() == lid->transform);
+        CHECK(crate1->GetComponent<MeshRenderer>() && crate1->GetComponent<MeshRenderer>()->mesh.name == "Cube");
+    }
+}
+
+// Two scenes of one project that use the same material: the project is converted as one import, so the material file is
+// read once, and still both scenes get its look, each scene's report lines are counted, and the paths are full paths.
+static void TestTwoScenes() {
+    RUN_SUITE("two scenes, one material");
+    const fs::path tmp = fs::temp_directory_path() / ("okay_unity_two_" + std::to_string(std::rand()));
+    const fs::path unity = tmp / "UnityGame", out = tmp / "OkayGame";
+    const std::string wallGuid = "bbbb0000bbbb0000bbbb0000bbbb0000", moverGuid = "cccc0000cccc0000cccc0000cccc0000";
+    // The picture starts off the corner, which we do not keep: the report says so.
+    Write(unity / "Assets/Materials/Wall.mat",
+          MaterialText("Wall", Picture("_BaseMap", "aaaa0000aaaa0000aaaa0000aaaa0000", "x: 4, y: 2", "x: 0.5, y: 0") +
+                               Picture("_BumpMap", "aaaa1111aaaa1111aaaa1111aaaa1111", "x: 1, y: 1", "x: 0, y: 0") +
+                               "    m_Floats:\n    - _Smoothness: 0.75\n    m_Colors:\n    - _BaseColor: {r: 0.2, g: 0.4, b: 0.6, a: 1}\n"));
+    Meta(unity / "Assets/Materials/Wall.mat", wallGuid);
+    Write(unity / "Assets/Textures/brick.png", "not really a png");
+    Meta(unity / "Assets/Textures/brick.png", "aaaa0000aaaa0000aaaa0000aaaa0000");
+    Write(unity / "Assets/Textures/bump.png", "not really a png either");
+    Meta(unity / "Assets/Textures/bump.png", "aaaa1111aaaa1111aaaa1111aaaa1111");
+    Write(unity / "Assets/Audio/hum.wav", "not really a wav");
+    Meta(unity / "Assets/Audio/hum.wav", "dddd0000dddd0000dddd0000dddd0000");
+    Write(unity / "Assets/Scripts/Mover.cs", "// script");
+    Meta(unity / "Assets/Scripts/Mover.cs", moverGuid);
+    // A wall: a cube with the shared material.
+    auto wall = [&](int id, const std::string& name) {
+        const std::string n = std::to_string(id);
+        return PlainObject(id, name) +
+               "--- !u!33 &" + std::to_string(id + 2) + "\nMeshFilter:\n  m_GameObject: {fileID: " + n + "}\n"
+               "  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}\n"
+               "--- !u!23 &" + std::to_string(id + 3) + "\nMeshRenderer:\n  m_GameObject: {fileID: " + n + "}\n  m_Enabled: 1\n"
+               "  m_Materials:\n  - {fileID: 2100000, guid: " + wallGuid + ", type: 2}\n";
+    };
+    auto script = [&](int id, int owner) {
+        return "--- !u!114 &" + std::to_string(id) + "\nMonoBehaviour:\n  m_GameObject: {fileID: " + std::to_string(owner) + "}\n"
+               "  m_Script: {fileID: 11500000, guid: " + moverGuid + ", type: 3}\n";
+    };
+    // The first scene uses the material twice, and has a sound and a script; the second uses the material and the script.
+    Write(unity / "Assets/Scenes/One.unity", kYamlHead + wall(10, "Wall A") + wall(20, "Wall A2") + PlainObject(30, "Radio") +
+        "--- !u!82 &32\nAudioSource:\n  m_GameObject: {fileID: 30}\n"
+        "  m_audioClip: {fileID: 8300000, guid: dddd0000dddd0000dddd0000dddd0000, type: 3}\n  m_Volume: 1\n" + script(33, 30));
+    Meta(unity / "Assets/Scenes/One.unity", "ffff0000ffff0000ffff0000ffff0001");
+    Write(unity / "Assets/Scenes/Two.unity", kYamlHead + wall(10, "Wall B") + script(14, 10));
+    Meta(unity / "Assets/Scenes/Two.unity", "ffff0000ffff0000ffff0000ffff0002");
+
+    uf::Report rep;
+    std::string err;
+    CHECK(uf::ImportProject(unity.string(), out.string(), &rep, &err) == 2);
+    CHECK(rep.objects == 4 && rep.templates == 0);
+    CHECK(rep.components == 7);   // 3 shapes, 3 renderers, 1 sound; the scripts are not converted
+    // What could not be kept is said once for each scene that has it, as when each scene was imported on its own: the
+    // offset is one line per scene (not per use, and not once for the whole project), and so is the script.
+    const std::vector<std::string> lines = {"a material's texture offset (the texture starts at the corner) (x2)",
+                                            std::string(kScriptLine) + ": Mover.cs (x2)"};
+    CHECK(rep.notes == lines);
+    for (const char* used : {"Assets/Textures/brick.png", "Assets/Textures/bump.png", "Assets/Audio/hum.wav"}) {
+        CHECK(std::find(rep.assets.begin(), rep.assets.end(), used) != rep.assets.end());
+        CHECK(fs::exists(out / used));
+    }
+    // The full path of a project file's copy in the new project.
+    auto copy = [&](const char* rel) { return (fs::absolute(out) / rel).lexically_normal().generic_string(); };
+    int walls = 0;
+    for (const char* file : {"Assets/Scenes/One.okayscene", "Assets/Scenes/Two.okayscene"}) {
+        Scene back("Back");
+        CHECK(SceneSerializer::LoadFromFile(back, (out / file).string(), &err));
+        for (const char* name : {"Wall A", "Wall A2", "Wall B"}) {
+            GameObject* go = back.Find(name);
+            const MeshRenderer* mr = go ? go->GetComponent<MeshRenderer>() : nullptr;
+            if (!mr) continue;
+            ++walls;
+            CHECK_NEAR(mr->color.r, 0.2, 1e-6);
+            CHECK_NEAR(mr->color.b, 0.6, 1e-6);
+            CHECK_NEAR(mr->tiling.x, 4.0, 1e-6);
+            CHECK_NEAR(mr->roughness, 0.25, 1e-6);
+            // Full paths of the copies in the new project, whatever folder the program was started in.
+            CHECK(mr->texture == copy("Assets/Textures/brick.png") && fs::exists(mr->texture));
+            CHECK(mr->normalMap == copy("Assets/Textures/bump.png") && fs::exists(mr->normalMap));
+        }
+        if (GameObject* radio = back.Find("Radio")) {
+            const AudioSource* a = radio->GetComponent<AudioSource>();
+            CHECK(a && a->clipPath == copy("Assets/Audio/hum.wav") && fs::exists(a->clipPath));
+        }
+    }
+    CHECK(walls == 3);
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+}
+
+// What the importer's source files share (engine/src/Scene/UnityFilesInternal.hpp), looked at directly: the parts
+// converted today use only some of it, and the files that are added next build on all of it.
+static void TestShared() {
+    RUN_SUITE("what the importer's files share: script class, parts of one object, paths, project files, jobs");
+    namespace ufd = okay::unityfiles::detail;
+    const std::string mover = "cccc0000cccc0000cccc0000cccc0000", red = "bbbb0000bbbb0000bbbb0000bbbb0000";
+    const std::string tool = "dddd1111dddd1111dddd1111dddd1111", wall = "bbbb1111bbbb1111bbbb1111bbbb1111";
+    uf::ProjectIndex idx = MakeIndex();   // Mover.cs, Red.mat, brick.png ...
+    idx.Add(tool, "Assets/Plugins/Tools.dll");
+    idx.Add(wall, "Assets/Materials/Wall.mat");
+    idx.AddText("Assets/Materials/Wall.mat",
+                MaterialText("Wall", Picture("_BaseMap", "aaaa0000aaaa0000aaaa0000aaaa0000", "x: 4, y: 2", "x: 0.5, y: 0")));
+    uf::Report rep, repNone;
+    ufd::Ctx c(&idx, rep);
+    ufd::Ctx none(nullptr, repNone);   // an import with no project
+
+    // The class of a script part: named in the part (Unity 6), or else the name of its C# file.
+    const std::string script = "m_Script: {fileID: 11500000, guid: " + mover + ", type: 3}\n";
+    auto scriptClass = [](const ufd::Ctx& with, const std::string& body) { return ufd::ScriptClass(with, uf::ParseYaml(body)); };
+    CHECK(scriptClass(c, script + "m_EditorClassIdentifier: Assembly-CSharp::Game.Things.Thing\n") == "Game.Things.Thing");
+    CHECK(scriptClass(c, script + "m_EditorClassIdentifier: Assembly-CSharp::Thing\n") == "Thing");
+    CHECK(scriptClass(c, script + "m_EditorClassIdentifier: \n") == "Mover");
+    CHECK(scriptClass(c, script) == "Mover");
+    CHECK(scriptClass(none, script).empty());   // no project to ask for the file
+    CHECK(scriptClass(none, script + "m_EditorClassIdentifier: Assembly-CSharp::Thing\n") == "Thing");
+    CHECK(scriptClass(c, "m_Script: {fileID: 11500000, guid: " + tool + ", type: 3}\n").empty());   // a library names no class
+    CHECK(scriptClass(c, "m_Script: {fileID: 0}\n").empty());
+
+    // Another part of the same object, in the object's own order.
+    std::vector<uf::Document> docs;
+    CHECK(uf::ReadDocuments(std::string(kYamlHead) +
+        "--- !u!1 &10\nGameObject:\n  m_Component:\n  - component: {fileID: 11}\n  - component: {fileID: 13}\n"
+        "  - component: {fileID: 12}\n  - component: {fileID: 14}\n  - component: {fileID: 15}\n  - component: {fileID: 16}\n"
+        "  m_Name: Listed\n"
+        "--- !u!4 &11\nTransform:\n  m_GameObject: {fileID: 10}\n"
+        "--- !u!65 &12\nBoxCollider:\n  m_GameObject: {fileID: 10}\n"
+        "--- !u!65 &13\nBoxCollider:\n  m_GameObject: {fileID: 10}\n"
+        "--- !u!114 &14\nMonoBehaviour:\n  m_GameObject: {fileID: 10}\n  " + script +
+        "--- !u!114 &15\nMonoBehaviour:\n  m_GameObject: {fileID: 10}\n  " + script + "  m_EditorClassIdentifier: Assembly-CSharp::Thing\n"
+        "--- !u!54 &16\nRigidbody:\n  m_GameObject: {fileID: 10}\n"
+        // An object that does not list its parts (a file written by hand), and a stand-in part, which holds no values.
+        "--- !u!1 &20\nGameObject:\n  m_Name: Unlisted\n"
+        "--- !u!4 &21\nTransform:\n  m_GameObject: {fileID: 20}\n"
+        "--- !u!82 &22 stripped\nAudioSource:\n  m_GameObject: {fileID: 20}\n"
+        "--- !u!135 &23\nSphereCollider:\n  m_GameObject: {fileID: 20}\n"
+        "--- !u!54 &24\nRigidbody:\n  m_GameObject: {fileID: 20}\n"
+        // An older file: each entry's key is the part's class id.
+        "--- !u!1 &30\nGameObject:\n  m_Component:\n  - 4: {fileID: 31}\n  - 54: {fileID: 33}\n  - 65: {fileID: 32}\n  m_Name: Older\n"
+        "--- !u!4 &31\nTransform:\n  m_GameObject: {fileID: 30}\n"
+        "--- !u!65 &32\nBoxCollider:\n  m_GameObject: {fileID: 30}\n"
+        "--- !u!54 &33\nRigidbody:\n  m_GameObject: {fileID: 30}\n", docs));
+    ufd::FileScope scope;
+    scope.docs = &docs;
+    for (const uf::Document& d : docs) scope.byId[d.fileId] = &d;
+    CHECK(scope.byId.size() == 16);
+    if (scope.byId.size() == 16) {
+        auto doc = [&](const char* id) -> const uf::Document& { return *scope.byId.at(id); };
+        auto found = [](const uf::Document* d) { return d ? d->fileId : std::string("none"); };
+        CHECK(found(ufd::Sibling(c, doc("16"), "BoxCollider")) == "none");   // no file is being converted
+        c.file = &scope;
+        CHECK(found(ufd::Sibling(c, doc("16"), "BoxCollider")) == "13");     // the object's order, not the file's
+        CHECK(found(ufd::Sibling(c, doc("13"), "BoxCollider")) == "12");     // never the part itself
+        CHECK(found(ufd::Sibling(c, doc("12"), "BoxCollider")) == "13");
+        CHECK(found(ufd::Sibling(c, doc("16"), "Transform")) == "11");
+        CHECK(found(ufd::Sibling(c, doc("16"), "Rigidbody")) == "none");
+        CHECK(found(ufd::Sibling(c, doc("16"), "SphereCollider")) == "none");   // that one is on another object
+        CHECK(found(ufd::SiblingScript(c, doc("16"), "Mover")) == "14");
+        CHECK(found(ufd::SiblingScript(c, doc("16"), "Thing")) == "15");
+        CHECK(found(ufd::SiblingScript(c, doc("14"), "Mover")) == "none");
+        CHECK(found(ufd::SiblingScript(c, doc("16"), "Nobody")) == "none");
+        CHECK(found(ufd::Sibling(c, doc("24"), "SphereCollider")) == "23");
+        CHECK(found(ufd::Sibling(c, doc("24"), "AudioSource")) == "none");   // a stand-in is not a part to read
+        CHECK(found(ufd::Sibling(c, doc("24"), "BoxCollider")) == "none");
+        CHECK(found(ufd::Sibling(c, doc("33"), "BoxCollider")) == "32");
+        CHECK(found(ufd::Sibling(c, doc("32"), "Rigidbody")) == "33");
+        c.file = nullptr;
+    }
+
+    // The other files of the project: read and split once, and "none" is kept as well.
+    const std::vector<uf::Document>* mat = ufd::Docs(c, red);
+    CHECK(mat && mat->size() == 1 && (*mat)[0].className == "Material");
+    CHECK(ufd::Docs(c, red) == mat);
+    const uf::Document* m = ufd::FindDoc(c, red, "2100000");
+    CHECK(m && m->body["m_Name"].Str() == "Red");
+    CHECK(!ufd::FindDoc(c, red, "5") && !ufd::FindDoc(c, "0123456789abcdef0123456789abcdef", "2100000"));
+    CHECK(!ufd::Docs(c, mover) && !ufd::Docs(c, "") && !ufd::Docs(none, red));   // Mover.cs is not a Unity text file
+    CHECK(c.files.count(red) == 1 && c.files.count(mover) == 1);
+
+    // A path to store: as it is when the import writes nowhere, the full path of the copy when it has a folder.
+    const fs::path tmp = fs::temp_directory_path() / ("okay_unity_shared_" + std::to_string(std::rand()));
+    CHECK(ufd::OutPath(c, "Assets/Textures/brick.png") == "Assets/Textures/brick.png");
+    c.outDir = (tmp / "Out").string();
+    CHECK(ufd::OutPath(c, "Assets/Textures/brick.png") ==
+          (fs::absolute(tmp) / "Out/Assets/Textures/brick.png").lexically_normal().generic_string());
+    CHECK(ufd::OutPath(c, "").empty());
+    const std::string full = (fs::absolute(tmp) / "elsewhere.png").generic_string();
+    CHECK(ufd::OutPath(c, full) == full);
+
+    // A file the import makes itself: under the folder with its own folders, and nowhere else.
+    const std::string bytes("a\0b", 3);
+    CHECK(ufd::WriteUnder(c.outDir, "Made/Pictures/a.bin", bytes));
+    std::ifstream in(tmp / "Out/Made/Pictures/a.bin", std::ios::binary);
+    CHECK(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()) == bytes);
+    CHECK(!ufd::WriteUnder(c.outDir, "../outside.bin", "x") && !fs::exists(tmp / "outside.bin"));
+    CHECK(!ufd::WriteUnder(c.outDir, "Made/../../outside.bin", "x") && !fs::exists(tmp / "outside.bin"));
+    CHECK(!ufd::WriteUnder(c.outDir, (fs::absolute(tmp) / "full.bin").string(), "x") && !fs::exists(tmp / "full.bin"));
+    CHECK(!ufd::WriteUnder(c.outDir, "", "x"));
+    c.outDir.clear();
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+
+    // One import for two scenes, as ImportProject does it: the material file is read once and each scene's report
+    // still gets its line. A job for the end of a scene runs when the scene's objects are made, in the order the jobs
+    // were added (the lamp's light is such a job), and a job may add another.
+    const std::string scene = kYamlHead + PlainObject(10, "Wall") +
+        "--- !u!33 &12\nMeshFilter:\n  m_GameObject: {fileID: 10}\n  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}\n"
+        "--- !u!23 &13\nMeshRenderer:\n  m_GameObject: {fileID: 10}\n  m_Materials:\n  - {fileID: 2100000, guid: " + wall + ", type: 2}\n" +
+        PlainObject(20, "Lamp") + "--- !u!108 &22\nLight:\n  m_GameObject: {fileID: 20}\n  m_Type: 2\n";
+    Scene one("One"), two("Two");
+    int ran = 0;
+    bool lightAtFirst = true, lightAtSecond = false, fileAtEnd = true, sceneAtEnd = false, fileJobRan = false;
+    auto lampHasLight = [&] {
+        GameObject* lamp = one.Find("Lamp");
+        return lamp && lamp->GetComponent<Light>();
+    };
+    c.atEnd.push_back([&] {   // added before the scene's own jobs: the lamp has no light yet
+        ++ran;
+        lightAtFirst = lampHasLight();
+        fileAtEnd = c.file != nullptr;
+        sceneAtEnd = c.scene == &one;
+        c.atEnd.push_back([&] {
+            ++ran;
+            lightAtSecond = lampHasLight();
+        });
+    });
+    c.afterFile.push_back([&] { fileJobRan = true; });   // not added while a file was converted: no file runs or drops it
+    std::string err;
+    CHECK(ufd::ImportInto(c, one, scene, &err).size() == 2 && err.empty());
+    CHECK(ran == 2 && !lightAtFirst && lightAtSecond && !fileAtEnd && sceneAtEnd);
+    CHECK(c.atEnd.empty() && c.file == nullptr && c.scene == nullptr && c.sceneNumber == 1);
+    CHECK(!fileJobRan && c.afterFile.size() == 1);
+    c.afterFile.clear();
+    CHECK(c.materials.size() == 1 && rep.notes.size() == 1);
+    CHECK(ufd::ImportInto(c, two, scene, &err).size() == 2);
+    CHECK(c.sceneNumber == 2 && c.materials.size() == 1 && c.atEnd.empty());
+    const std::vector<std::string> lines = {"a material's texture offset (the texture starts at the corner) (x2)"};
+    CHECK(rep.notes == lines);
+    CHECK(rep.objects == 4 && rep.components == 6);
+    CHECK((rep.assets == std::vector<std::string>{"Assets/Textures/brick.png"}));   // listed once for the whole import
+    for (Scene* s : {&one, &two}) {
+        GameObject* w = s->Find("Wall");
+        GameObject* lamp = s->Find("Lamp");
+        CHECK(w && w->GetComponent<MeshRenderer>() && w->GetComponent<MeshRenderer>()->tiling.x == 4.0f);
+        CHECK(w && w->GetComponent<MeshRenderer>() && w->GetComponent<MeshRenderer>()->texture == "Assets/Textures/brick.png");
+        CHECK(lamp && lamp->GetComponent<Light>() && lamp->GetComponent<Light>()->type == Light::Type::Point);
+    }
+}
+
 int main() {
     TestYaml();
     TestScene();
@@ -512,5 +913,10 @@ int main() {
     TestSwitchedOff();
     TestLamp();
     TestProject();
+    TestScriptParts();
+    TestTemplateLamps();
+    TestNestedTemplates();
+    TestTwoScenes();
+    TestShared();
     TEST_MAIN_RESULT();
 }

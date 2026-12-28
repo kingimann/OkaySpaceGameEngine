@@ -1149,7 +1149,25 @@ target_sources(okay_engine PRIVATE
     src/Scene/SceneMerge.cpp
     src/Scene/SceneMigration.cpp)
 # Unity project import (okay/Scene/UnityFiles.hpp): reads Unity's text scene, template and material files.
+# UnityFiles.cpp is the core; each area has its own file, one per line, in the order of the sections of
+# src/Scene/UnityFilesInternal.hpp. A file that is not written yet is named in a comment: its line goes right under
+# that comment, and the comment stays, so two new files never add at the same place.
 target_sources(okay_engine PRIVATE src/Scene/UnityFiles.cpp)
+target_sources(okay_engine PRIVATE src/Scene/UnityFilesMesh.cpp)
+target_sources(okay_engine PRIVATE src/Scene/UnityFilesMaterial.cpp)
+# UnityFilesTexture.cpp
+target_sources(okay_engine PRIVATE src/Scene/UnityFilesLight.cpp)
+target_sources(okay_engine PRIVATE src/Scene/UnityFilesEnvironment.cpp)
+target_sources(okay_engine PRIVATE src/Scene/UnityFilesPhysics.cpp)
+target_sources(okay_engine PRIVATE src/Scene/UnityFilesAudio.cpp)
+# UnityFilesText.cpp
+# UnityFilesSkin.cpp
+# UnityFilesAnim.cpp
+# UnityFilesScripts.cpp
+# UnityFilesTemplates.cpp
+# UnityFilesWorld.cpp
+# UnityFilesProject.cpp
+# UnityFilesReport.cpp
 
 # 1.1 Loop and time, second pass (docs/engine/loop_and_time.md): frame recorder / player and the rolling
 # frame-time statistics GameLoop feeds. TickPacer.hpp is header-only.

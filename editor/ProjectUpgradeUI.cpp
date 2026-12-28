@@ -312,7 +312,7 @@ void DrawGatePrompt() {
         case PromptKind::Done: {
             const okayup::Result& r = pr.result;
             ImGui::TextDisabled("UPGRADED");
-            Heading(("Upgraded " + Plural(r.scenes, "scene", "scenes") + ", " + Plural(r.prefabs, "prefab", "prefabs") + "; " +
+            Heading(("Upgraded " + Plural(r.scenes, "scene", "scenes") + ", " + Plural(r.prefabs, "Object Template", "Object Templates") + "; " +
                           (r.rewritten == 0 ? std::string("nothing needed rewriting") : Plural(r.rewritten, "file", "files") + " rewritten") + ".").c_str(), kGreen);
             ImGui::TextWrapped("Backup at %s", r.backupDir.c_str());
             ImGui::TextDisabled("%s in the backup: a complete copy of the project.", Plural((int)r.files, "file", "files").c_str());
@@ -621,7 +621,7 @@ void DrawUpgradeWindow(okay::editor::EditorState& ed) {
     ImGui::SetNextWindowSize(ImVec2(580, 0), ImGuiCond_Always);
     if (ImGui::BeginPopupModal("Restore from backup?", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
         const okayup::BackupInfo& b = g_restoreAsk;
-        ImGui::TextWrapped("Put back the %s the upgrade rewrote (scenes, prefabs and the project file) from \"%s\"?", Plural((int)b.changed.size(), "file", "files").c_str(), b.name.c_str());
+        ImGui::TextWrapped("Put back the %s the upgrade rewrote (scenes, Object Templates and the project file) from \"%s\"?", Plural((int)b.changed.size(), "file", "files").c_str(), b.name.c_str());
         ImGui::Dummy(ImVec2(0, oked::UiPx(2.0f)));
         ImGui::TextWrapped("Changes you made to those files since the upgrade are not lost: each one is kept in the project's .okay/backups folder first. "
                            "Files you made since are left alone. The editor then restarts on the project and asks about its version again.");

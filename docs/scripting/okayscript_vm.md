@@ -96,7 +96,8 @@ variables, statics, named and default arguments, events. Added in stage 2, each 
   it); floats are IEEE (x / 0.0 is inf); `print` writes the shortest text that reads back (`Value::FormatReal`, the
   native layout); `x as T` converts as natively. The thread-local `TypedNumbersOn()` (set by `LimitScope`) tells the
   lazy compiler and the conversions. Not yet: refusing the mixes the native compiler refuses (the script checker), the
-  library functions (they return engine floats). It needs 128-bit integers in the C++ compiler (GCC, Clang, MinGW).
+  library functions (they return engine floats). It works in 128-bit integers: the C++
+  compiler's own (GCC, Clang, MinGW), or `detail/PortableWide.hpp` with the same results where there are none (MSVC).
 - **Destructuring.** `var [a, b] = list`, `var {x, y} = map`, `var {x: px} = map`, `_` skips an item, and without
   `var` the same as assignments (`[a, b] = [b, a]`). One `unpack` per name (an item by index, or a key), read with the
   index rules (a missing one is 0).

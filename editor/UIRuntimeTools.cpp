@@ -249,7 +249,7 @@ void DrawUIThemeWindowBody(EditorState& ed) {
         ConsoleLog(status);
     }
     ImGui::EndDisabled();
-    if (widgets == 0 && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("This scene has no UI yet. Add some from GameObject > UI.");
+    if (widgets == 0 && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("This scene has no UI yet. Add some from Add > UI.");
     ImGui::SameLine();
     ImGui::BeginDisabled(!hasSel);
     if (ImGui::Button("Apply to selected", ImVec2(oked::UiPx(150), 0))) {

@@ -341,7 +341,7 @@ static const char* AssetTypeName(AssetIcon ic) {
         case AssetIcon::Script:   return "Script";
         case AssetIcon::Material: return "Material";
         case AssetIcon::Scene:    return "Scene";
-        case AssetIcon::Prefab:   return "Prefab";
+        case AssetIcon::Prefab:   return "Object Template";
         case AssetIcon::Image:    return "Texture";
         case AssetIcon::Audio:    return "Audio Clip";
         case AssetIcon::Mesh:     return "Model";
@@ -592,15 +592,15 @@ void SavePrefabInto(GameObject* go, const std::filesystem::path& destDir) {
     namespace fs = std::filesystem;
     if (!go) return;
     std::error_code ec;
-    if (destDir.empty() || !fs::is_directory(destDir, ec)) { ConsoleLog("Can't save prefab: no Assets folder.", 2); return; }
+    if (destDir.empty() || !fs::is_directory(destDir, ec)) { ConsoleLog("Can't save Object Template: no Assets folder.", 2); return; }
     std::string base = go->name.empty() ? std::string("Prefab") : go->name;
     fs::path out = destDir / (base + ".okayprefab");
     for (int n = 2; fs::exists(out, ec); ++n) out = destDir / (base + " " + std::to_string(n) + ".okayprefab");
     if (oked::SaveAsPrefabFile(*go, out.string())) {
-        ConsoleLog("Saved prefab " + out.filename().string() + " -> " + destDir.filename().string());
+        ConsoleLog("Saved Object Template " + out.filename().string() + " -> " + destDir.filename().string());
         go->prefabSource = out.string();   // the dragged object becomes an instance of it
     } else
-        ConsoleLog("Prefab save failed: " + out.string(), 2);
+        ConsoleLog("Could not save the Object Template: " + out.string(), 2);
 }
 
 // A drop target on the last-drawn item: an asset path is MOVED into `destDir`; a
@@ -1036,7 +1036,7 @@ void DrawProject(EditorState& ed) {
     static const int kSmartRecent = 100;
     auto smartName = [](int id) -> const char* {
         switch (id) { case 8: return "All Models"; case 2: return "All Textures"; case 7: return "All Audio";
-                      case 1: return "All Scripts"; case 3: return "All Scenes"; case 5: return "All Prefabs";
+                      case 1: return "All Scripts"; case 3: return "All Scenes"; case 5: return "All Object Templates";
                       case 4: return "All Materials"; case 6: return "All Data"; case 100: return "Recently Changed"; case 102: return "Favourites";
                       case 101: return "Unused Assets"; }
         if (id >= 200 && id < 200 + kAssetLabelCount) {
@@ -1340,7 +1340,7 @@ void DrawProject(EditorState& ed) {
         }
         {   // Unused Assets: models/textures/sounds/materials/prefabs/fonts nothing references.
             if (ImGui::Selectable("     Unused Assets", s_smart == 101)) { s_smart = s_smart == 101 ? -1 : 101; search[0] = '\0'; }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Assets no scene, prefab, material or script mentions.\nCheck before deleting: code can load files by building names at runtime.");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Assets no scene, Object Template, material or script mentions.\nCheck before deleting: code can load files by building names at runtime.");
             ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
             float cy = (mn.y + mx.y) * 0.5f, r = ImGui::GetFontSize() * 0.26f;
             ImGui::GetWindowDrawList()->AddCircle(ImVec2(mn.x + 8.0f, cy), r, IM_COL32(160, 160, 170, 255), 12, 1.5f);
@@ -1564,8 +1564,8 @@ void DrawProject(EditorState& ed) {
     };
     auto mkPrefab = [&]{   // the selected object (with its children) as a prefab, or an empty one
         const bool fromSel = ed.selected() != nullptr;
-        askCreate("New prefab", fromSel ? "Saves the selected object and its children." : "An empty object you can fill in later.",
-                  fromSel ? ed.selected()->name : std::string("New Prefab"), ".okayprefab", "prefab", [](const std::string& d, const std::string& n) {
+        askCreate("New Object Template", fromSel ? "Saves the selected object and its children." : "An empty object you can fill in later.",
+                  fromSel ? ed.selected()->name : std::string("New Object Template"), ".okayprefab", "prefab", [](const std::string& d, const std::string& n) {
             GameObject* sel = g_projEd ? g_projEd->selected() : nullptr;
             okay::Scene tmp("prefab");
             GameObject* go = sel ? sel : tmp.CreateGameObject(okaypb::paths::Utf8Stem(n));
@@ -1923,7 +1923,7 @@ void DrawProject(EditorState& ed) {
             std::string err;
             if (GameObject* r = SceneSerializer::InstantiateFromFile(ed.scene(), full, &err)) {
                 ed.Select(r); ed.dirty = true; ConsoleLog("Instantiated " + full);
-            } else ConsoleLog("Prefab load failed: " + err);
+            } else ConsoleLog("Could not load the Object Template: " + err);
             return;
         }
         if (act == "prefab:child") {
@@ -1933,7 +1933,7 @@ void DrawProject(EditorState& ed) {
             if (GameObject* r = SceneSerializer::InstantiateFromFile(ed.scene(), full, &err)) {
                 r->transform->SetParent(ed.selected()->transform, false);
                 ed.Select(r); ed.dirty = true;
-            } else ConsoleLog("Prefab load failed: " + err);
+            } else ConsoleLog("Could not load the Object Template: " + err);
             return;
         }
         if (act == "prefab:variant") {
@@ -1947,7 +1947,7 @@ void DrawProject(EditorState& ed) {
         if (act == "prefab:validate") {
             // The check PrefabTools runs on a file and everything it reaches (nested prefabs, variant bases, cycles, depth).
             const PrefabReport rep = PrefabTools::ValidateAsset(full);
-            if (rep.issues.empty()) ConsoleLog("Prefab " + fs::path(full).filename().string() + " is fine (" + std::to_string(rep.files.size()) + " file" + (rep.files.size() == 1 ? "" : "s") + " checked)");
+            if (rep.issues.empty()) ConsoleLog("Object Template " + fs::path(full).filename().string() + " is fine (" + std::to_string(rep.files.size()) + " file" + (rep.files.size() == 1 ? "" : "s") + " checked)");
             for (const PrefabIssue& is : rep.issues) ConsoleLog(fs::path(is.file).filename().string() + ": " + is.message, is.severity == PrefabIssue::Severity::Error ? 2 : (is.severity == PrefabIssue::Severity::Warning ? 1 : 0));
             return;
         }
@@ -2817,7 +2817,7 @@ void DrawProject(EditorState& ed) {
         ImGui::SameLine();
         ImGui::SetNextItemWidth(tbFilterW);
         ImGui::BeginDisabled(s_smart >= 0);
-        prefsChanged |= ImGui::Combo("##filter", &s_filter, "All types\0Scripts\0Images\0Scenes\0Materials\0Prefabs\0Data\0Audio\0Models\0");
+        prefsChanged |= ImGui::Combo("##filter", &s_filter, "All types\0Scripts\0Images\0Scenes\0Materials\0Templates\0Data\0Audio\0Models\0");
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show only one type of asset in this folder");
         ImGui::SameLine();

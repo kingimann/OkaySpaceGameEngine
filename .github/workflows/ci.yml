@@ -967,12 +967,12 @@ jobs:
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cmake --build build-msvc --target test_math test_scene test_serialize test_material test_actionlist test_prefs test_physics3d test_core_features test_charctrl test_transform_input"
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cmake --build build-msvc --target test_math test_scene test_serialize test_material test_actionlist test_prefs test_physics3d test_core_features test_charctrl test_transform_input test_okayscript_lang_wide"
           if ($LASTEXITCODE -ne 0) { throw "build failed" }
 
       - name: Run the tests
         shell: pwsh
-        run: ctest --test-dir build-msvc -R "^(math|scene|serialize|material|actionlist|prefs|physics3d|core_features|charctrl|transform_input)$" --output-on-failure --timeout 150
+        run: ctest --test-dir build-msvc -R "^(math|scene|serialize|material|actionlist|prefs|physics3d|core_features|charctrl|transform_input|okayscript_lang_wide)$" --output-on-failure --timeout 150
 
   # OkayLink, our own linker (tools/okayms, docs/platform/okaylink.md), against Microsoft's link.exe. NOT required, like
   # the MSVC job beside it: the same test programs (tools/okayms/linkcompat/) are compiled with cl.exe, linked once with

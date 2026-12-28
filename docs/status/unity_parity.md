@@ -39,7 +39,7 @@ to build and which test proves it.
 
 | Row | What | PR |
 |---|---|---|
-| AS-unity-import | Unity project import: scenes, templates, materials, models through our own readers (`okay scene import-unity`) | branch `claude/tender-tesla-e2zje2`, not merged |
+| AS-unity-import | Unity project import: scenes, templates, materials, models through our own readers (`okay scene import-unity`) | merged; tested on handwritten Unity files only, not yet compared with real Unity |
 | ED-density | The editor's sizes brought to Unity's proportions (text, rows, tabs, padding) on the owner's request (2026-12-14: "less compact like unity") | branch `claude/tender-tesla-e2zje2`, not merged |
 | SP-61, SP-62 | Script settings: one engine reader (`OkayScriptSettings`, `SettingLineFor`) for OkayScript, Lua and JavaScript; every top-level variable shows; the `// setting` line gives group, label, tip, unit and range; test `okay_api` "Script settings" | branch `claude/tender-tesla-e2zje2`, not merged |
 
@@ -114,7 +114,7 @@ Status words: **Done** (same depth or better, wired, tested), **Partial** (exist
 | ED-16 | Handle position: pivot or centre | Pivot / Center toggle | Not present (only in mesh edit, `g_mePivot`) | Missing | `pivotMode` in `ToolbarState::State`; gizmo at bounds centre of selection; rotate/scale around it | S | - |
 | ED-17 | Global / local handle axes | Toggle | `ToolbarState::gizmoLocal` | Done | - | - | - |
 | ED-18 | Increment snapping | Separate move (per axis), rotate and scale steps; Ctrl snaps | One `snapSize` for all three (`ToolbarState.hpp:19`) | Partial | `moveStep` (x, y, z), `rotateStep` (degrees), `scaleStep`; Snap popup with presets; saved per project | S | Ctrl snaps while held already |
-| ED-19 | Snap selection to grid | Align button | GameObject > Snap Position to Grid (`MenuBarModel.hpp`) | Done | Per-axis choice | S | - |
+| ED-19 | Snap selection to grid | Align button | Add > Snap Position to Grid (`MenuBarModel.hpp`) | Done | Per-axis choice | S | - |
 | ED-20 | Vertex snapping | Hold V and drag | `SceneViews.cpp:4366` | Done | - | - | - |
 | ED-21 | Surface snapping | Ctrl+Shift drag: land on collider surface, optional align to normal | Only mesh shrinkwrap in modeling (`main.cpp:3482`); new objects land on surface (`SceneViews.cpp:426`) | Partial | While moving: raycast under cursor, put pivot or bottom on the hit, optional rotate to normal; one undo step | S | Placement on create already lands on the surface |
 | ED-22 | Scene grid | Grid plane XY/XZ/YZ, size, opacity, colour | `g_showGrid` on/off (`MainShared.hpp:448`) | Partial | Grid popup: plane, size (follows snap step), opacity, colour, move grid to selection | S | - |

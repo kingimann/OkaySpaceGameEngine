@@ -54,7 +54,7 @@ bool AddAntiCheatMenuItem(EditorState& ed, okay::GameObject* go) {
     if (!ImGui::MenuItem("Anti-Cheat (one click, safe preset)", nullptr, false, !have)) {
         if (have && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("This scene already has an Anti-Cheat Config.");
         else if (ImGui::IsItemHovered()) ImGui::SetTooltip("Adds an Anti-Cheat Config next to the Network Manager with the Casual co-op preset: server authority, encryption, "
-                                                           "spawn list from your networked prefabs, and the detection engine watching without kicking anyone. Change the preset in the Inspector.");
+                                                           "spawn list from your networked Object Templates, and the detection engine watching without kicking anyone. Change the preset in the Inspector.");
         return false;
     }
     const as::AddResult r = as::AddAntiCheat(ed.scene(), go, as::Preset::CasualCoop, ed.projectDir());
@@ -73,7 +73,7 @@ void DrawNetworkManagerAntiCheat(EditorState& ed, okay::NetworkManager* nm) {
         if (r.added) ed.dirty = true;
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Turns on server-side anti-cheat for this game in one click: the server refuses moving other players' objects, spawning prefabs that are not on the list, "
+        ImGui::SetTooltip("Turns on server-side anti-cheat for this game in one click: the server refuses moving other players' objects, spawning Object Templates that are not on the list, "
                           "writing the server's variables, and moving too fast. Players on an older build of your game are not affected until you ship the update.");
     Wrapped(as::Info(g_preset).blurb, true);
 }
@@ -87,7 +87,7 @@ void DrawAntiCheatPresetPicker(EditorState& ed, okay::AntiCheatConfig* ac) {
         ed.dirty = true;
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Replaces the numbers below with the preset's, fills \"Prefabs clients may spawn\" from your project's networked prefabs, and turns the detection engine on in "
+        ImGui::SetTooltip("Replaces the numbers below with the preset's, fills \"Object Templates clients may spawn\" from your project's networked Object Templates, and turns the detection engine on in "
                           "observe mode (it never kicks). Keeps your ticket key, weapons and client-writable variables. The Rules file field is left alone.");
     Wrapped(as::Info(g_preset).blurb, true);
     ImGui::Spacing();

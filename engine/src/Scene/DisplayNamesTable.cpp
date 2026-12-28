@@ -150,7 +150,7 @@ field heightShadows: Depth Shadows | The high parts of the Height Picture shade 
 field heightClipEdges: Cut Off At Edges | Cuts the surface off where the depth runs past the texture's edge, so the edge of a panel shows its real outline. Leave off where the texture wraps around the object.
 field alphaCutoff: Cut-Out Level | Parts of the colour picture less opaque than this are cut away: they are not drawn, cast no shadow and hide nothing (leaves, fences, grass). The rest is solid. 0 leaves it off, and the picture's see-through parts blend as before.
 field emissiveNits: Glow Brightness (nits) | The glow in real-world units: nits are candela per square metre (a phone screen is about 500), on the same scale as lights in lux and lumens. 0 leaves it off.
-field roughness: Roughness | 0 is a mirror, 1 is fully rough (no sharp reflection). -1 takes it from the highlight size (shininess).
+field roughness: Roughness | 0 is a mirror, 1 is fully rough (no sharp reflection). Auto takes it from the highlight size (shininess).
 field normalMap: Bump Picture | A special picture that makes a flat surface look bumpy (a normal map).
 field shader: Style | How the surface is drawn: lit, cartoon, flat colour and more (the shader).
 

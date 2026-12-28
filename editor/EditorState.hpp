@@ -263,7 +263,7 @@ public:
         std::string after;
     };
     /// The undo command that carries file edits (an ICommand for PushUndo(name, alsoUndo); the edits are already written when it is recorded).
-    static std::unique_ptr<ICommand> MakeFileUndo(std::vector<FileEdit> edits, const std::string& name = "Edit Prefab");
+    static std::unique_ptr<ICommand> MakeFileUndo(std::vector<FileEdit> edits, const std::string& name = "Edit Object Template");
     /// Tie file edits that are already written to the step the last PushUndo opened (opens one if none is), through the same
     /// PushUndo(name, command) path: one Undo / Redo moves the files and the scene together. No-op (false) while undo is suppressed or Play runs.
     bool AttachUndoFiles(std::vector<FileEdit> edits);

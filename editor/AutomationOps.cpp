@@ -144,7 +144,7 @@ std::vector<OpMenu>& Menus() {
                          s.clipboardHasObject = all || (MenuStateOf(ed).clipboardHasObject);
                          return sceneadd::BuildMenu(s);
                      }});
-        m.push_back({"gameobject.ui", "GameObject > UI", false,
+        m.push_back({"gameobject.ui", "Add > UI", false,
                      [](EditorState&, GameObject*, bool) { return uimenu::UIMenuFull(menuactions::UIScreenGroups()); }});
         m.push_back({"toolbar", "the toolbar and the Scene view's tools", false,
                      [](EditorState& ed, GameObject*, bool all) { return toolbar::Entries(ed, all); }});
@@ -175,6 +175,7 @@ const Dialog kDialogs[] = {
     {"file.newproject", "the New Project dialog", nullptr, nullptr, nullptr},
     {"file.openproject", "a folder picker", nullptr, nullptr, nullptr},
     {"file.import", "a file picker and the import settings", nullptr, nullptr, nullptr},
+    {"file.importunity", "a folder picker and the import window", nullptr, nullptr, nullptr},
     {"file.merge", "a file picker", nullptr, nullptr, nullptr},
     {"go.arraydup", "the Array Duplicate dialog", nullptr, nullptr, nullptr},
     {"h.saveprefab", "the prefab name box", nullptr, nullptr, nullptr},

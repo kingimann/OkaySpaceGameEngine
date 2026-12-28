@@ -412,11 +412,11 @@ static void FoliageInspector(EditorState& ed, Foliage* f) {
     ImGui::SeparatorText("What to plant");
     ImGui::SetNextItemWidth(oked::UiPx(170));
     if (ImGui::Combo("Prop##fol", &prop, kProps, kPropCount)) { f->mesh = kProps[prop]; shape = true; }
-    Tip("A built-in plant or rock. Used when no mesh file or prefab is set below.");
+    Tip("A built-in plant or rock. Used when no mesh file or Object Template is set below.");
     if (PathField("Mesh File##fol", f->meshPath, "model")) shape = true;
     Tip("A .obj or .okaymesh file to plant instead of the prop.");
-    if (PathField("Prefab##fol", f->prefabPath, "prefab")) shape = true;
-    Tip("A prefab to plant (its meshes are merged into one shape). Wins over the prop and the mesh file.");
+    if (PathField("Object Template##fol", f->prefabPath, "prefab")) shape = true;
+    Tip("An Object Template to plant (its meshes are merged into one shape). Wins over the prop and the mesh file.");
     if (Mesh::NameHasVariants(f->mesh) && f->meshPath.empty() && f->prefabPath.empty()) {
         if (ImGui::SliderInt("Shapes##fol", &f->variants, 1, 8)) shape = true;
         Tip("How many different shapes of the prop are mixed (each copy picks one).");

@@ -244,7 +244,7 @@ Outcome Run(EditorState& ed, const std::string& id, GameObject* row, Env& env, A
     else if (id == "edit.selectall" || id == "h.selectall") SelectAll(ed);
     else if (id == "edit.deselect" || id == "h.deselect") ed.Select(nullptr);
     // GameObject, and the Hierarchy's empty space and [+] popup
-    else if (id == "go.empty" || id == "h.createempty") { ed.Select(ed.CreateEmpty()); Say(env, "Created empty GameObject"); ed.Achievement("FIRST_OBJECT"); }
+    else if (id == "go.empty" || id == "h.createempty") { ed.Select(ed.CreateEmpty()); Say(env, "Created an empty object"); ed.Achievement("FIRST_OBJECT"); }
     else if (id == "go.emptychild" || id == "h.emptychild") { if (sel) EmptyChildOf(ed, env, sel, true); }
     else if (id == "go.emptyparent") {
         if (!sel) return Outcome::Done;

@@ -52,7 +52,7 @@ bool FitCombo(const char* label, int* current, const char* const* items, int cou
 bool FitCombo(const char* label, int* current, const char* zeroSeparatedItems);
 // SameLine() when an item `w` wide still fits on this line (okaypanels::FitsOnLine); otherwise the next item starts a new row.
 void SameLineIfFits(float w);
-// A button's width for SameLineIfFits.
+// A button's width for SameLineIfFits: the width Button / SmallButton draw it at.
 float ButtonWidth(const char* label, bool small = false);
 
 // A size written for 100% at the editor's UI scale (the display's times Edit > Appearance > UI scale), in whole pixels

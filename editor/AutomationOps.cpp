@@ -144,7 +144,7 @@ std::vector<OpMenu>& Menus() {
                          s.clipboardHasObject = all || (MenuStateOf(ed).clipboardHasObject);
                          return sceneadd::BuildMenu(s);
                      }});
-        m.push_back({"gameobject.ui", "GameObject > UI", false,
+        m.push_back({"gameobject.ui", "Add > UI", false,
                      [](EditorState&, GameObject*, bool) { return uimenu::UIMenuFull(menuactions::UIScreenGroups()); }});
         m.push_back({"toolbar", "the toolbar and the Scene view's tools", false,
                      [](EditorState& ed, GameObject*, bool all) { return toolbar::Entries(ed, all); }});

@@ -470,8 +470,9 @@ void SameLineIfFits(float w) {
     if (okaypanels::FitsOnLine(ImGui::GetItemRectMax().x, spacing, w, regionRight)) ImGui::SameLine();
 }
 float ButtonWidth(const char* label, bool small) {
-    (void)small;   // a small button only loses its vertical padding
-    return VisibleTextWidth(label) + 2.0f * ImGui::GetStyle().FramePadding.x;
+    // The width the button is drawn at (OkayUI's own rule), not text + 2 x FramePadding.x: that was 12 px short at 100%,
+    // so a row that "fitted" ran past the panel's edge (the Inspector's Save button at 1280x800).
+    return small ? ImGui::SmallButtonAutoWidth(label) : ImGui::ButtonAutoWidth(label);
 }
 
 extern float g_uiScaleAll;   // main.cpp (MainShared.hpp)

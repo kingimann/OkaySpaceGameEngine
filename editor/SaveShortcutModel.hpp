@@ -54,8 +54,8 @@ inline std::string FileName(const std::string& path) {
 }
 inline const char* Tooltip(const char* which) {   // File menu tips, one wording
     const std::string w = which;
-    if (w == "save") return "Save what you are working on (a scene, prefab, script or visual script).\nWorks while a text box is being edited.";
-    if (w == "saveas") return "Save the scene or prefab under a new name.";
+    if (w == "save") return "Save what you are working on (a scene, Object Template, script or visual script).\nWorks while a text box is being edited.";
+    if (w == "saveas") return "Save the scene or Object Template under a new name.";
     return "Save everything that changed: scene, scripts, visual scripts, project and build settings.";
 }
 

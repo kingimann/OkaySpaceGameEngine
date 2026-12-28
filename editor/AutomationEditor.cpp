@@ -279,7 +279,7 @@ GameObject* CreateKind(EditorState& ed, const std::string& kind, const std::stri
 }
 
 void AddObjectCommands(Registry& r) {
-    r.Add(EditorCommand("object.create", "Create an object as GameObject > Create and the Scene view's add menu do: empty, a shape (with a fitted collider), a light, a camera, a sprite, a terrain (80 m of rolling hills) or water (an 80 m lake); it is selected. object.kinds lists every kind.",
+    r.Add(EditorCommand("object.create", "Create an object as the Add menu and the Scene view's add menu do: empty, a shape (with a fitted collider), a light, a camera, a sprite, a terrain (80 m of rolling hills) or water (an 80 m lake); it is selected. object.kinds lists every kind.",
               {Arg("kind", ParamType::String, "What to make: empty, cube, sphere, plane, cylinder, pyramid, camera, sprite, terrain, water, or an id object.kinds lists (\"mesh:Torus\", \"light:point\", \"2d:sprite\"). Default empty."),
                Arg("name", ParamType::String, "Its name (default: the kind's name)."),
                Arg("parent", ParamType::String, "Put it under this object (default: at the top of the scene)."),

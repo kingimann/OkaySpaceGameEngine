@@ -153,7 +153,7 @@ inline std::vector<Item> CreateItems(const State& st) {
     v.push_back(Sep());
     v.push_back(Head("Scenes and objects"));
     v.push_back(Cmd("create:scene", "Scene", "", ok, no, "An empty level with a camera."));
-    v.push_back(Cmd("create:prefab", st.hierarchySelection ? "Prefab from Selection" : "Prefab", "", ok, no,
+    v.push_back(Cmd("create:prefab", st.hierarchySelection ? "Object Template from Selection" : "Object Template", "", ok, no,
                     st.hierarchySelection ? "Saves the object selected in the Hierarchy, with its children." : "An empty object you can fill in later."));
     v.push_back(Sep());
     v.push_back(Head("Story and AI"));
@@ -240,18 +240,18 @@ inline std::vector<Item> ItemMenu(const State& s) {
 
     // ---- Open ----
     {
-        const char* openLabel = isDir ? "Open Folder" : (s.kind == Kind::Prefab ? "Open Prefab" : "Open");
+        const char* openLabel = isDir ? "Open Folder" : (s.kind == Kind::Prefab ? "Open Object Template" : "Open");
         v.push_back(Cmd("open", openLabel, tree ? "" : "Enter", !many && s.canOpen && !s.gone,
                         many ? "Select one item to open it." : (s.gone ? goneWhy : "No editor window opens this type. Use Open with Default App."),
-                        s.kind == Kind::Prefab ? "Edit this prefab on its own: the Scene view shows only the prefab, and Save updates every instance." : ""));
+                        s.kind == Kind::Prefab ? "Edit this Object Template on its own: the Scene view shows only the Object Template, and Save updates every copy." : ""));
         if (one && s.kind == Kind::Prefab) {
-            v.push_back(Cmd("prefab:place", "Place in Scene", "", true, "", "Adds a copy of this prefab to the open scene."));
+            v.push_back(Cmd("prefab:place", "Place in Scene", "", true, "", "Adds a copy of this Object Template to the open scene."));
             v.push_back(Cmd("prefab:child", "Place as Child of Selected", "", s.hierarchySelection, "Select an object in the Hierarchy first.",
-                            "Adds a copy of this prefab under the object selected in the Hierarchy."));
+                            "Adds a copy of this Object Template under the object selected in the Hierarchy."));
             v.push_back(Cmd("prefab:variant", "Create Variant", "", !ro, noProject,
-                            "Make a variant of this prefab next to it. Place it in a scene and change it; the variant keeps only the differences."));
-            v.push_back(Cmd("prefab:validate", "Validate Prefab", "", true, "",
-                            "Check this prefab and every prefab it holds or is based on: missing files, cycles, stale overrides. The result is in the Console."));
+                            "Make a variant of this Object Template next to it. Place it in a scene and change it; the variant keeps only the differences."));
+            v.push_back(Cmd("prefab:validate", "Validate Object Template", "", true, "",
+                            "Check this Object Template and every Object Template it holds or is based on: missing files, cycles, stale overrides. The result is in the Console."));
         }
         if (one && s.kind == Kind::Scene) {
             v.push_back(Cmd("scene:add", "Add to Open Scene", "", true, "", "Load its objects into the scene you have open (additive), instead of switching scenes."));

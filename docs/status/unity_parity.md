@@ -114,7 +114,7 @@ Status words: **Done** (same depth or better, wired, tested), **Partial** (exist
 | ED-16 | Handle position: pivot or centre | Pivot / Center toggle | Not present (only in mesh edit, `g_mePivot`) | Missing | `pivotMode` in `ToolbarState::State`; gizmo at bounds centre of selection; rotate/scale around it | S | - |
 | ED-17 | Global / local handle axes | Toggle | `ToolbarState::gizmoLocal` | Done | - | - | - |
 | ED-18 | Increment snapping | Separate move (per axis), rotate and scale steps; Ctrl snaps | One `snapSize` for all three (`ToolbarState.hpp:19`) | Partial | `moveStep` (x, y, z), `rotateStep` (degrees), `scaleStep`; Snap popup with presets; saved per project | S | Ctrl snaps while held already |
-| ED-19 | Snap selection to grid | Align button | GameObject > Snap Position to Grid (`MenuBarModel.hpp`) | Done | Per-axis choice | S | - |
+| ED-19 | Snap selection to grid | Align button | Add > Snap Position to Grid (`MenuBarModel.hpp`) | Done | Per-axis choice | S | - |
 | ED-20 | Vertex snapping | Hold V and drag | `SceneViews.cpp:4366` | Done | - | - | - |
 | ED-21 | Surface snapping | Ctrl+Shift drag: land on collider surface, optional align to normal | Only mesh shrinkwrap in modeling (`main.cpp:3482`); new objects land on surface (`SceneViews.cpp:426`) | Partial | While moving: raycast under cursor, put pivot or bottom on the hit, optional rotate to normal; one undo step | S | Placement on create already lands on the surface |
 | ED-22 | Scene grid | Grid plane XY/XZ/YZ, size, opacity, colour | `g_showGrid` on/off (`MainShared.hpp:448`) | Partial | Grid popup: plane, size (follows snap step), opacity, colour, move grid to selection | S | - |

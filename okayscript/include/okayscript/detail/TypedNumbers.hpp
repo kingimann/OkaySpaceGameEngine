@@ -14,13 +14,14 @@
 //   - a value stored in a typed variable must fit its type ("3000000000 does not fit in int").
 // Where the native compiler refuses a mix (an int with an unsigned int, an int variable with a float), this model does
 // not check it yet (the script checker is step 7 of the unification); it gives the wider or the double result.
-// It needs a compiler with 128-bit integers (GCC, Clang, MinGW); built with one that has none, it is not there (the
-// engine's rules run). Written for this project from the native compiler's rules (okayscript/native/src/Check.cpp: Unify and Binary; its
+// It works in 128-bit integers: the compiler's own (GCC, Clang, MinGW), or detail/PortableWide.hpp with the same results
+// where there are none (MSVC). Written for this project from the native compiler's rules (okayscript/native/src/Check.cpp: Unify and Binary; its
 // panic messages) and IEEE 754; only the standalone value (okayscript::Value) has these numbers.
 #include "okayscript/Environment.hpp"
 #include "okayscript/Error.hpp"
 #include "okayscript/Token.hpp"
 #include "okayscript/Value.hpp"
+#include "okayscript/detail/PortableWide.hpp"
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -40,8 +41,16 @@ struct TypedNumbersScope {
     TypedNumbersScope& operator=(const TypedNumbersScope&) = delete;
 };
 
-#if defined(__SIZEOF_INT128__)   // GCC, Clang and MinGW (every compiler the okayscript command is built with)
-using Wide = __int128;   // every value of every whole-number type, and their sums and differences
+// Wide: every value of every whole-number type, and their sums and differences; UWide: its bits, unsigned.
+// OKAYSCRIPT_PORTABLE_WIDE (tests only, for the whole build) uses the portable type on a compiler that has its own.
+#if defined(__SIZEOF_INT128__) && !defined(OKAYSCRIPT_PORTABLE_WIDE)   // GCC, Clang and MinGW
+__extension__ typedef __int128 Wide;   // __extension__: no -Wpedantic warning
+__extension__ typedef unsigned __int128 UWide;
+inline bool MulOverflows(Wide a, Wide b, Wide& r) { return __builtin_mul_overflow(a, b, &r); }
+#else   // MSVC
+using Wide = PortableWide<true>;
+using UWide = PortableWide<false>;
+#endif
 
 struct IntInfo { const char* name; int bits; bool isSigned; };
 inline IntInfo InfoOf(IntKind k) {
@@ -70,20 +79,20 @@ inline bool Fits(Wide v, IntKind k) {
 /// v cut to the type's width (two's complement), as its value.
 inline Wide WrapTo(Wide v, IntKind k) {
     const IntInfo i = InfoOf(k);
-    const unsigned __int128 mask = i.bits >= 64 ? (unsigned __int128)UINT64_MAX : (((unsigned __int128)1 << i.bits) - 1);
-    unsigned __int128 u = (unsigned __int128)v & mask;
+    const UWide mask = i.bits >= 64 ? (UWide)UINT64_MAX : (((UWide)1 << i.bits) - 1);
+    UWide u = (UWide)v & mask;
     if (i.isSigned && (u >> (i.bits - 1)) & 1) return (Wide)u - ((Wide)1 << i.bits);
     return (Wide)u;
 }
 inline std::string Dec(Wide v) {
     if (v == 0) return "0";
     const bool neg = v < 0;
-    unsigned __int128 u = neg ? (unsigned __int128)0 - (unsigned __int128)v : (unsigned __int128)v;
+    UWide u = neg ? (UWide)0 - (UWide)v : (UWide)v;
     std::string s;
     while (u) { s.insert(s.begin(), (char)('0' + (int)(u % 10))); u /= 10; }
     return neg ? "-" + s : s;
 }
-inline Value MakeTypedInt(Wide v, IntKind k) { return Value::Int((std::int64_t)(std::uint64_t)(unsigned __int128)v, k); }
+inline Value MakeTypedInt(Wide v, IntKind k) { return Value::Int((std::int64_t)(std::uint64_t)(UWide)v, k); }
 [[noreturn]] inline void DoesNotFit(Wide v, IntKind k) { throw RuntimeError(Dec(v) + " does not fit in " + InfoOf(k).name, 0); }
 [[noreturn]] inline void Overflow(IntKind k, const char* what) {
     throw PanicError(std::string("integer overflow in ") + InfoOf(k).name + " " + what, 0);
@@ -186,7 +195,7 @@ inline bool TypedBinary(Tok op, const Value& a, const Value& b, Value& out) {
         case Tok::Plus: r = x.i + y.i; break;
         case Tok::Minus: r = x.i - y.i; break;
         case Tok::Star:
-            if (__builtin_mul_overflow(x.i, y.i, &r)) Overflow(range, "multiplication");
+            if (MulOverflows(x.i, y.i, r)) Overflow(range, "multiplication");
             break;
         case Tok::Slash:
             if (y.i == 0) throw PanicError("division by zero", 0);
@@ -206,7 +215,7 @@ inline bool TypedBinary(Tok op, const Value& a, const Value& b, Value& out) {
             if (y.i < 0 || y.i >= width)
                 throw PanicError("shift past the width of " + std::string(InfoOf(range).name) + " (count " + Dec(y.i) + ")", 0);
             const int n = (int)y.i;
-            if (op == Tok::Shl) r = WrapTo((Wide)(((unsigned __int128)WrapTo(x.i, range)) << n), range);
+            if (op == Tok::Shl) r = WrapTo((Wide)(((UWide)WrapTo(x.i, range)) << n), range);
             else r = WrapTo(x.i, range) >> n;   // arithmetic for a signed type; an unsigned value is not negative
             out = MakeTypedInt(r, k);
             return true;
@@ -364,17 +373,6 @@ inline bool TypedRange(Value& lo, Value& hi, bool repeat) {
     hi = MakeTypedInt(b.i, k);
     return true;
 }
-
-#else   // no 128-bit integers (MSVC): the typed number model is not available, the engine's rules run instead
-inline bool TypedBinary(Tok, const Value&, const Value&, Value&) { return false; }
-inline bool TypedRange(Value&, Value&, bool) { return false; }
-inline bool TypedUnary(Tok, Value&) { return false; }
-inline bool TypedCoerce(unsigned char, const Value&, Value&) { return false; }
-inline void SettleLiteral(Value&) {}
-inline bool TypedCast(const std::string&, const Value&, Value&) { return false; }
-inline bool TypedTypeName(const Value&, std::string&) { return false; }
-inline bool TypedWrapping(Tok, const Value&, const Value&, Value&) { return false; }
-#endif
 
 } // namespace detail
 } // namespace okayscript

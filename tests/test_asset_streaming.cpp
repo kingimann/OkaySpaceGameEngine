@@ -304,6 +304,46 @@ int main() {
         SetEngineJobs(nullptr);
     }
 
+    // --- Cells being left are removed while others still load: a load backlog must not hold them in memory -----
+    // (asset_streaming_stress, 2026-12-28: loads took the whole frame budget every frame, so a camera the loading could
+    // not keep up with never got rid of what it left behind, and objects piled up until the backlog ended.)
+    {
+        am.ResetStreamingForTests();
+        JobSystem js(0);
+        SetEngineJobs(&js);
+        StreamSettings s; s.frameBudgetMs = 2.0;
+        am.SetStreamSettings(s);
+        Scene scene("backlog");
+        double now = 0.0;
+        scene.SetStreamClock([&now] { now += 0.05; return now; });
+        Scene::AsyncLoadOptions o; o.additive = true; o.stream = true;
+        const int leaving = scene.BeginAsyncLoad(cellA, o);
+        RunFrames(scene, [&] { return scene.IsLoaded(leaving); });
+        CHECK(scene.IsLoaded(leaving));
+        const int perCell = 2 * kChildren + 1;
+        std::vector<int> backlog;
+        for (int i = 0; i < 4; ++i) backlog.push_back(scene.BeginAsyncLoad(cellA, o));
+        CHECK(scene.UnloadAdditiveSpread(leaving));
+        int framesLeaving = 0, framesLoading = 0, framesWithoutLoad = 0, peak = 0;
+        double maxMs = 0.0;
+        while (scene.AnyLoading() && framesLoading < 5000) {
+            if (scene.GetLoadPhase(leaving) == Scene::LoadPhase::Unloading) ++framesLeaving;
+            scene.Update(0.016f);
+            ++framesLoading;
+            if (scene.LastStreamFrame().created == 0) ++framesWithoutLoad;
+            maxMs = std::max(maxMs, scene.LastStreamFrame().ms);
+            peak = std::max(peak, CountNamed(scene, "cellA"));
+        }
+        for (int h : backlog) CHECK(scene.IsLoaded(h));
+        CHECK(framesLeaving < framesLoading / 2);              // gone long before the backlog is
+        CHECK(peak <= 4 * perCell);                            // never the four new cells and the old one at once
+        CHECK(framesWithoutLoad == 0);                         // and the loads still move every frame
+        CHECK(maxMs <= 2.0 + 0.3);                             // both within the one budget
+        std::cout << "  load backlog: the left cell was gone after " << framesLeaving << " of " << framesLoading
+                  << " loading frames, peak " << peak << " objects, " << maxMs << " ms (fake clock)\n";
+        SetEngineJobs(nullptr);
+    }
+
     // --- Meshes a cell names are decoded on a job thread through the streamer, then copied, not read again ----
     {
         am.ResetStreamingForTests();
